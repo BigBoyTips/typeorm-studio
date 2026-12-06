@@ -1,6 +1,6 @@
 {
   "name": "typeorm-studio",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Prisma-Studio-style data browser and editor for TypeORM",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -57,23 +57,23 @@
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.4",
-    "@codemirror/commands": "^6.11.1",
+    "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-sql": "^6.10.0",
     "@codemirror/language": "^6.13.1",
-    "@codemirror/lint": "^6.9.7",
+    "@codemirror/lint": "^6.9.8",
     "@codemirror/state": "^6.7.6",
-    "@codemirror/view": "^6.43.15",
+    "@codemirror/view": "^6.44.2",
     "@lezer/highlight": "^1.2.5",
-    "@types/node": "^26.6.6",
-    "better-sqlite3": "^12.11.1",
+    "@types/node": "^26.6.11",
+    "better-sqlite3": "^13.2.0",
     "codemirror": "^6.0.2",
     "esbuild": "^0.28.2",
     "mongodb": "^6.22.0",
     "mssql": "^11.0.2",
-    "mysql2": "^3.24.6",
+    "mysql2": "^3.26.1",
     "pg": "^8.23.1",
     "tsx": "^4.23.15",
-    "typeorm": "^0.3.0",
+    "typeorm": "^0.3.31",
     "typescript": "5.6"
   },
   "bin": {
@@ -89,5 +89,14 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ],
+    "overrides": {
+      "glob": ">=14.0.6",
+      "minimatch": ">=11.0.8"
+    }
   }
 }
