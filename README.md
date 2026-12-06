@@ -1,5 +1,12 @@
 # TypeORM Studio
 
+[![npm version](https://img.shields.io/npm/v/typeorm-studio)](https://www.npmjs.com/package/typeorm-studio)
+[![Socket security](https://socket.dev/api/badge/npm/package/typeorm-studio)](https://socket.dev/npm/package/typeorm-studio)
+[![Bundle size](https://img.shields.io/bundlephobia/minzip/typeorm-studio)](https://bundlephobia.com/package/typeorm-studio)
+[![Package health](https://snyk.io/advisor/npm-package/typeorm-studio/badge.svg)](https://snyk.io/advisor/npm-package/typeorm-studio)
+[![Dependencies](https://img.shields.io/badge/dependencies-npmgraph-blue)](https://npmgraph.js.org/?q=typeorm-studio)
+[![License: MIT](https://img.shields.io/npm/l/typeorm-studio)](LICENSE)
+
 A visual editor for **TypeORM** projects that works like Prisma Studio. Point it
 at your `DataSource`, and you can browse, filter, edit and link through your
 data in the browser. It also has a schema visualizer, an operations console, a
