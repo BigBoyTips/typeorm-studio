@@ -4,6 +4,29 @@ All notable changes to this project are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Development dependencies updated: `@codemirror/commands` 6.11.2,
+  `@codemirror/lint` 6.9.8, `@codemirror/view` 6.44.2, `@types/node` 26.6.11,
+  `mysql2` 3.26.1 and `better-sqlite3` 13.2.0.
+- The `typeorm` peer dependency range is now `^0.3.31` (was `^0.3.0`).
+- pnpm only runs install scripts for `esbuild`.
+
+### Security
+
+- Fixed advisories in development dependencies, reported by `pnpm audit`:
+  - `glob` 10.5.0 (absolute `ignore` pattern bypassed when the path contains
+    braces; `AbortSignal` cancellation bypass) is now pinned to 15.0.0 or later.
+  - `minimatch` 9.0.9 (denial of service through globparts amplification;
+    `minimatch.escape()` output matching more or less than the literal input)
+    is now pinned to 11.0.10 or later.
+- Dropped the deprecated `prebuild-install` by moving to `better-sqlite3` 13.
+- These packages are only used while developing and testing Studio and are not
+  shipped. The published package depends only on `reflect-metadata`, so users
+  were not affected.
+
 ## [1.2.1]
 
 ### Removed
