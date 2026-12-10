@@ -82,7 +82,8 @@
     pinned: store.get("pinned", {}),
     widths: store.get("widths", {}),
     hidden: store.get("hidden", {}), // entity id -> hidden grid column keys
-    views: store.get("views", {}), // entity id -> saved views [{ name, filter, sort, search, hidden }]
+    views: store.get("views", {}), // entity id -> saved views [{ name, filter, sort, search, hidden, joins }]
+    joins: store.get("joins", {}), // entity id -> joined related columns, as "relation.column" paths
     focus: null, // { r, c } display-row / visible-column indexes
     anchor: null,
     reqId: 0,
@@ -137,6 +138,8 @@
       return { column, direction: direction === "desc" ? "desc" : "asc" };
     });
     try { S.filter = p.get("filter") ? JSON.parse(p.get("filter")) : emptyGroup(); } catch { S.filter = emptyGroup(); }
+    // a shared link brings its joined columns along
+    if (S.table && p.has("join")) storeJoins(S.table, p.get("join").split(",").filter(Boolean));
   }
   function writeHash(push = false) {
     const p = new URLSearchParams();
@@ -149,6 +152,7 @@
       if (S.search) p.set("search", S.search);
       if (S.sort.length) p.set("sort", S.sort.map((s) => `${s.column}:${s.direction}`).join(","));
       if (S.filter.filters.length) p.set("filter", JSON.stringify(S.filter));
+      if (joinKeys().length) p.set("join", joinKeys().join(","));
     }
     const hash = "#" + p.toString();
     if (hash === location.hash) return;
@@ -194,10 +198,72 @@
       .filter((r) => r.kind === "one-to-many" || r.kind === "many-to-many" || (r.kind === "one-to-one" && !r.joinColumns.length))
       .sort((a, b) => a.name.localeCompare(b.name));
   }
-  /** Every column the grid can show (data columns + relation columns), before hiding and pinning. */
+  /* ---------- joined (related-row) columns: LEFT JOIN through to-one relations ---------- */
+  const MAX_JOINED = 24, MAX_JOIN_DEPTH = 3;
+  const canJoin = () => !isMongo() && S.caps.joinedColumns !== false;
+  /** Relations that point at one row at most, so joining them never repeats a row. */
+  const joinableRelations = (t) => t.relations.filter((r) => r.kind === "many-to-one" || r.kind === "one-to-one").sort((a, b) => a.name.localeCompare(b.name));
+  const joinKeys = (id = S.table) => (canJoin() && id ? S.joins[id] || [] : []);
+  /** "author.profile.bio" on Post → Profile's bio column, as a read-only grid column named by its path. */
+  function joinedColumn(t, key) {
+    const parts = String(key).split(".");
+    const name = parts.pop();
+    if (!parts.length || parts.length > MAX_JOIN_DEPTH) return null;
+    let cur = t;
+    const via = [];
+    for (const part of parts) {
+      const r = joinableRelations(cur).find((x) => x.name === part);
+      cur = r && S.tables.get(r.target);
+      if (!cur) return null;
+      via.push(cur.tableName);
+    }
+    const c = cur.columns.find((x) => x.name === name);
+    if (!c) return null;
+    return { ...c, name: key, propertyPath: key, isPrimary: false, isGenerated: false, isManaged: false, defaultValue: null, nullable: true, fk: null, joined: { path: parts.join("."), column: name, via } };
+  }
+  const joinedColumns = (t = T()) => joinKeys(t.id).map((k) => joinedColumn(t, k)).filter(Boolean);
+  /** A table column or a joined column, by the name filters and sort orders use. */
+  const columnByName = (name, t = T()) => t.columns.find((c) => c.name === name) || (String(name).includes(".") ? joinedColumn(t, name) : null);
+  function storeJoins(id, keys) {
+    const t = S.tables.get(id);
+    const valid = [...new Set(keys)].filter((k) => t && joinedColumn(t, k)).slice(0, MAX_JOINED);
+    if (valid.length) S.joins[id] = valid;
+    else delete S.joins[id];
+    store.set("joins", S.joins);
+  }
+  /** Change the joined columns of the open table and reload its rows. */
+  function setJoins(keys) {
+    const before = joinKeys();
+    storeJoins(S.table, keys);
+    const removed = before.filter((k) => !joinKeys().includes(k));
+    if (removed.length) {
+      const hidden = hiddenKeys().filter((k) => !removed.includes(k));
+      if (hidden.length) S.hidden[S.table] = hidden; else delete S.hidden[S.table];
+      store.set("hidden", S.hidden);
+      S.sort = S.sort.filter((x) => !removed.includes(x.column));
+    }
+    S.focus = null;
+    S.anchor = null;
+    writeHash();
+    load();
+  }
+
+  /** Every column the grid can show (data, joined and relation columns), before hiding and pinning. */
   function allGridColumns(t = T()) {
+    // joined columns sit right after the foreign key they come through (authorId, then author.name)
+    const joined = joinedColumns(t).map((c) => ({ key: c.name, col: c, joined: true }));
+    const viaFk = (gc) => {
+      const r = t.relations.find((x) => x.name === gc.col.joined.path.split(".")[0]);
+      return r && r.joinColumns.length ? r.joinColumns[r.joinColumns.length - 1].column : null;
+    };
+    const data = [];
+    for (const c of orderedColumns(t)) {
+      data.push({ key: c.name, col: c });
+      data.push(...joined.filter((gc) => viaFk(gc) === c.name));
+    }
     return [
-      ...orderedColumns(t).map((c) => ({ key: c.name, col: c })),
+      ...data,
+      ...joined.filter((gc) => !data.includes(gc)),
       ...relationColumns(t).map((r) => ({ key: "→" + r.name, rel: r })),
     ];
   }
@@ -219,7 +285,7 @@
     return e && key in e ? e[key] : dr.data[key];
   }
   function cellEditable(dr, gc) {
-    if (!gc.col || isReadOnly()) return false;
+    if (!gc.col || gc.joined || isReadOnly()) return false;
     if (dr.kind === "new") return true; // any column may be set explicitly on insert
     return !(gc.col.isGenerated && gc.col.isPrimary);
   }
@@ -440,6 +506,7 @@
       const r = await call("query", {
         table: S.table, pageIndex: page, pageSize: S.size,
         sortOrder: S.sort, filter: S.filter, search: S.search || undefined,
+        joins: joinKeys().length ? joinKeys() : undefined,
       });
       if (id !== S.reqId) return;
       S.rows = append ? S.rows.concat(r.rows) : r.rows;
@@ -558,6 +625,7 @@
         const si = S.sort.findIndex((s) => s.column === c.name);
         const sorted = si >= 0 ? S.sort[si].direction : null;
         const pinned = !!gc.pinned;
+        if (gc.joined) return joinedHeader(gc, i, pinClass(i), pinStyle(i));
         return el("th", { class: pinClass(i), style: pinStyle(i), title: `${c.propertyPath}: ${c.type}${c.dbType && c.dbType !== c.type ? ` (${c.dbType})` : ""}${c.nullable ? " (nullable)" : ""}${c.defaultValue ? ` · default ${c.defaultValue}` : ""}${c.fk ? ` · → ${c.fk.entity}.${c.fk.column}` : ""}${c.group === "datetime" && c.type !== "date" ? ` · shown in local time (${tzLabel()})` : ""}` },
           el("div", { class: "h" },
             c.isPrimary ? ico("key", "pk") : c.fk ? ico("key", "fk") : isRequired(c) ? el("span", { class: "req", text: "*", title: "required" }) : null,
@@ -586,6 +654,24 @@
     grid.replaceChildren(el("colgroup", {}, widths.map((w) => el("col", { style: { width: w + "px" } }))), el("thead", {}, head), body);
     grid.classList.toggle("selectable", !ro);
     renderEmptyNote(drs.length);
+  }
+  /** Header of a joined column: the relation path, muted, then the column; sortable and pinnable, never editable. */
+  function joinedHeader(gc, i, cls, style) {
+    const c = gc.col;
+    const si = S.sort.findIndex((s) => s.column === c.name);
+    const sorted = si >= 0 ? S.sort[si].direction : null;
+    const pinned = !!gc.pinned;
+    return el("th", { class: [cls, "joined"].filter(Boolean).join(" "), style, title: `${c.name}: ${c.dbType || c.type} from ${c.joined.via.join(" → ")} (LEFT JOIN, read-only)` },
+      el("div", { class: "h" },
+        ico("link", "jn"),
+        sorted ? ico(sorted === "asc" ? "up" : "down", "sorted") : null,
+        el("span", { class: "name" }, el("span", { class: "via", text: c.joined.path + "." }), c.joined.column),
+        el("span", { class: "type", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }),
+        el("span", { class: "hctl" + (pinned || sorted ? " on" : "") },
+          el("button", { class: pinned ? "on" : "", title: pinned ? "Unpin column" : "Pin column", "aria-label": pinned ? "Unpin column" : "Pin column", onclick: (e) => { e.stopPropagation(); togglePin(gc.key); } }, ico("pin")),
+          el("button", { class: sorted ? "on" : "", title: "Sort (Shift: add to sort)", "aria-label": sorted === "asc" ? "Sort descending" : sorted === "desc" ? "Clear sort" : "Sort ascending", onclick: (e) => { e.stopPropagation(); toggleSort(c.name, e.shiftKey); } }, ico(sorted === "asc" ? "down" : "up")),
+          el("button", { title: "Remove joined column", "aria-label": `Remove joined column ${c.name}`, onclick: (e) => { e.stopPropagation(); setJoins(joinKeys().filter((k) => k !== c.name)); } }, ico("x")))),
+      resizeHandle(gc.key));
   }
   const hasSqlFilter = (g) => g.filters.some((f) => f.kind === "SqlFilter" || (f.kind === "FilterGroup" && hasSqlFilter(f)));
   function renderEmptyNote(shownRows) {
@@ -630,13 +716,14 @@
     const set = dr.kind === "new" && c.name in dr.data;
     const td = el("td", {
       ...base,
-      class: [pinCls, edited && "edited", set && "set", !editable && "readonly", focused && "focus", inRange && "in-range"].filter(Boolean).join(" "),
+      class: [pinCls, edited && "edited", set && "set", !editable && "readonly", gc.joined && "joined", focused && "focus", inRange && "in-range"].filter(Boolean).join(" "),
       title: asDate(c, v) ? `${localStamp(asDate(c, v))} (local, ${tzLabel()})\n${new Date(v).toISOString()} (UTC)` : asText(v, c).slice(0, 400),
       onmousedown: onDown,
       ondblclick: () => editable && beginEdit(r, ci),
     });
     let content;
-    if (dr.kind === "new" && !set) content = c.isGenerated || c.isManaged || c.defaultValue !== null ? "(default value)" : c.nullable ? "NULL" : c.group === "string" ? "(empty string)" : "(required)";
+    if (gc.joined && dr.kind === "new") content = "";
+    else if (dr.kind === "new" && !set) content = c.isGenerated || c.isManaged || c.defaultValue !== null ? "(default value)" : c.nullable ? "NULL" : c.group === "string" ? "(empty string)" : "(required)";
     else content = format(c, v);
     if (c.fk && v !== null && v !== undefined && dr.kind === "row") {
       td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("button", { class: "go fk-go", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: () => followFk(c, v) }, ico("arrow"))));
@@ -991,13 +1078,14 @@
   }
 
   /* ---------- copy as ---------- */
+  const dataColumns = () => [...orderedColumns(T()), ...joinedColumns()];
   function selectedRowObjects() {
-    const cols = orderedColumns(T());
+    const cols = dataColumns();
     return [...S.selected].sort((a, b) => a - b).map((ri) => Object.fromEntries(cols.map((c) => [c.name, cellValue({ kind: "row", ri, data: S.rows[ri] }, c.name) ?? null])));
   }
   function copyAs(format) {
     const objs = selectedRowObjects();
-    const cols = orderedColumns(T()).map((c) => c.name);
+    const cols = dataColumns().map((c) => c.name);
     let text;
     if (format === "json") text = JSON.stringify(objs, null, 2);
     else if (format === "csv") text = toCsv(cols, objs);
@@ -1055,6 +1143,8 @@
       const hidden = hiddenKeys().filter((k) => all.some((c) => c.key === k));
       m.replaceChildren(el("div", { class: "m-items" },
         el("div", { class: "m-group", text: hidden.length ? `${hidden.length} of ${all.length} columns hidden` : "Columns" }),
+        canJoin() && joinableRelations(T()).length ? el("button", { class: "m-item", onclick: () => openJoinMenu() }, ico("link"), el("span", { text: "Join related columns…" }), el("span", { class: "hint", text: joinKeys().length ? `${joinKeys().length} joined` : "LEFT JOIN" })) : null,
+        canJoin() && joinableRelations(T()).length ? el("div", { class: "m-sep" }) : null,
         all.map((gc) => el("label", { class: "m-item m-check" },
           el("input", { type: "checkbox", checked: !hidden.includes(gc.key), "aria-label": `Show ${gc.col ? gc.col.name : gc.rel.name}`, onchange: (e) => {
             const next = e.target.checked ? hidden.filter((k) => k !== gc.key) : [...hidden, gc.key];
@@ -1063,7 +1153,7 @@
             draw();
           } }),
           el("span", { class: "mono", text: gc.col ? gc.col.name : gc.rel.name }),
-          el("span", { class: "hint", text: gc.col ? (gc.col.dbType || gc.col.type) : `→ ${gc.rel.target}` }))),
+          el("span", { class: "hint", text: gc.joined ? `joined · ${gc.col.dbType || gc.col.type}` : gc.col ? (gc.col.dbType || gc.col.type) : `→ ${gc.rel.target}` }))),
         el("div", { class: "m-sep" }),
         el("button", { class: "m-item", disabled: !hidden.length, onclick: () => { setHidden([]); draw(); } }, ico("eye"), el("span", { text: "Show all columns" }))));
     };
@@ -1072,11 +1162,70 @@
     place(m, $("#columns-btn"), { width: 320 });
   }
 
+  /**
+   * Pick columns of related rows to show beside each row (user LEFT JOIN role → role.name).
+   * Relations expand into their table's columns, and into their own to-one relations,
+   * up to three relations deep.
+   */
+  function openJoinMenu() {
+    const t = T();
+    const m = $("#menu");
+    const open = new Set(joinKeys().map((k) => k.split(".").slice(0, -1).join(".")).flatMap((p) => p.split(".").map((_, i, a) => a.slice(0, i + 1).join("."))));
+    let query = "";
+    const draw = () => {
+      const keys = joinKeys();
+      const q = query.trim().toLowerCase();
+      const rows = [];
+      const walk = (table, prefix, depth) => {
+        for (const r of joinableRelations(table)) {
+          const target = S.tables.get(r.target);
+          if (!target) continue;
+          const path = prefix ? `${prefix}.${r.name}` : r.name;
+          const expanded = open.has(path) || !!q;
+          const cols = orderedColumns(target).filter((c) => !q || `${path}.${c.name}`.toLowerCase().includes(q) || target.tableName.toLowerCase().includes(q));
+          if (q && !cols.length && depth >= MAX_JOIN_DEPTH) continue;
+          rows.push(el("button", { class: "m-item jn-rel", style: { paddingLeft: 10 + (depth - 1) * 16 + "px" }, "aria-expanded": String(expanded),
+            onclick: () => { if (open.has(path)) open.delete(path); else open.add(path); draw(); } },
+            ico("chevron", expanded ? "open" : ""), el("span", { class: "mono", text: path }),
+            el("span", { class: "hint", text: `${r.kind === "many-to-one" ? "n:1" : "1:1"} → ${target.tableName}` })));
+          if (!expanded) continue;
+          for (const c of cols) {
+            const key = `${path}.${c.name}`;
+            const on = keys.includes(key);
+            rows.push(el("label", { class: "m-item m-check", style: { paddingLeft: 26 + (depth - 1) * 16 + "px" } },
+              el("input", { type: "checkbox", checked: on, "aria-label": `Show ${key}`, onchange: (e) => {
+                if (e.target.checked && keys.length >= MAX_JOINED) { e.target.checked = false; toast(`At most ${MAX_JOINED} joined columns`, true); return; }
+                setJoins(e.target.checked ? [...keys, key] : keys.filter((k) => k !== key));
+                draw();
+              } }),
+              el("span", { class: "mono", text: c.name }),
+              el("span", { class: "hint", text: c.dbType || c.type })));
+          }
+          if (depth < MAX_JOIN_DEPTH) walk(target, path, depth + 1);
+        }
+      };
+      walk(t, "", 1);
+      const search = el("input", { type: "text", class: "jn-search", placeholder: "Filter relations and columns", "aria-label": "Filter relations and columns", value: query, autocomplete: "off",
+        oninput: (e) => { query = e.target.value; draw(); const s = m.querySelector(".jn-search"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); } });
+      m.replaceChildren(el("div", { class: "m-items jn" },
+        el("button", { class: "m-item", onclick: () => openColumnsMenu() }, ico("prev"), el("span", { text: "Columns" })),
+        el("div", { class: "m-group", text: "Join related columns", title: `${t.tableName} LEFT JOIN its many-to-one and one-to-one relations` }),
+        search,
+        rows.length ? rows : el("div", { class: "m-empty", text: q ? "Nothing matches" : `${t.tableName} has no many-to-one or one-to-one relations` }),
+        el("div", { class: "m-sep" }),
+        el("div", { class: "note jn-note", text: "Joined columns are read-only. Rows without a related row stay, showing NULL. Sort, filter and search work on them too." }),
+        el("button", { class: "m-item", disabled: !keys.length, onclick: () => { setJoins([]); draw(); } }, ico("x"), el("span", { text: "Remove all joined columns" }))));
+    };
+    draw();
+    floatingOnClose = null;
+    place(m, $("#columns-btn"), { width: 360 });
+  }
+
   /* ---------- saved views (filter, sort, search and hidden columns, per table) ---------- */
   const clone = (v) => JSON.parse(JSON.stringify(v));
   const savedViews = () => S.views[S.table] || [];
-  const viewKey = (v) => JSON.stringify([v.filter || emptyGroup(), v.sort || [], v.search || "", [...(v.hidden || [])].sort()]);
-  const currentView = () => ({ filter: S.filter, sort: S.sort, search: S.search, hidden: hiddenKeys() });
+  const viewKey = (v) => JSON.stringify([v.filter || emptyGroup(), v.sort || [], v.search || "", [...(v.hidden || [])].sort(), [...(v.joins || [])].sort()]);
+  const currentView = () => ({ filter: S.filter, sort: S.sort, search: S.search, hidden: hiddenKeys(), joins: joinKeys() });
   const activeView = () => { const k = viewKey(currentView()); return savedViews().find((v) => viewKey(v) === k) || null; };
   const isDefaultView = () => viewKey(currentView()) === viewKey({});
   function describeView(v) {
@@ -1085,6 +1234,7 @@
     if (n) parts.push(plural(n, "filter"));
     if (v.sort && v.sort.length) parts.push("sorted");
     if (v.search) parts.push("search");
+    if (v.joins && v.joins.length) parts.push(`${v.joins.length} joined`);
     if (v.hidden && v.hidden.length) parts.push(`${v.hidden.length} hidden`);
     return parts.join(" · ") || "all rows";
   }
@@ -1136,6 +1286,7 @@
   }
   function applyView(v) {
     if (!confirmDiscard()) return;
+    if (canJoin()) storeJoins(S.table, v.joins || []);
     const keys = new Set(allGridColumns().map((c) => c.key));
     const hidden = (v.hidden || []).filter((k) => keys.has(k));
     if (hidden.length) S.hidden[S.table] = hidden;
@@ -1196,8 +1347,9 @@
     const btn = $("#export-btn");
     btn.disabled = true;
     try {
-      const r = await call("export", { table: t.id, sortOrder: S.sort, filter: S.filter, search: S.search || undefined });
-      const cols = orderedColumns(t).map((c) => c.name).filter((c) => r.columns.includes(c));
+      const joins = joinKeys();
+      const r = await call("export", { table: t.id, sortOrder: S.sort, filter: S.filter, search: S.search || undefined, joins: joins.length ? joins : undefined });
+      const cols = dataColumns().map((c) => c.name).filter((c) => r.columns.includes(c));
       const objs = r.rows.map((row) => Object.fromEntries(cols.map((c) => [c, row[c] ?? null])));
       if (format === "json") download(`${t.tableName}.json`, JSON.stringify(objs, null, 2), "application/json");
       else download(`${t.tableName}.csv`, toCsv(cols, objs, true), "text/csv");
@@ -1445,6 +1597,7 @@
         : { label: "SQL WHERE clause", hint: "Raw SQL", icon: "code", onSelect: () => addPill({ kind: "SqlFilter", id: uid(), sql: "", after: "and" }) });
     }
     orderedColumns(t).forEach((c, i) => items.push({ label: c.name, hint: c.dbType || c.type, icon: "db", sepBefore: i === 0 && items.length > 0, onSelect: () => addPill({ kind: "ColumnFilter", id: uid(), column: c.name, operator: null, value: "", after: "and" }) }));
+    joinedColumns(t).forEach((c, i) => items.push({ label: c.name, hint: `joined · ${c.dbType || c.type}`, icon: "link", sepBefore: i === 0, onSelect: () => addPill({ kind: "ColumnFilter", id: uid(), column: c.name, operator: null, value: "", after: "and" }) }));
     openSearchMenu($("#filter-btn"), "Select column to filter…", items);
   }
   function addPill(p) {
@@ -1493,9 +1646,9 @@
             onkeydown: (e) => { if (e.key === "Enter") applyPills(); } }),
           apply, remove));
       } else {
-        const c = T().columns.find((x) => x.name === p.column);
+        const c = columnByName(p.column);
         nodes.push(el("div", { class: "pill" + (p.dirty ? " dirty" : ""), "data-id": p.id },
-          el("span", { class: "col" }, ico("db"), p.column),
+          el("span", { class: "col" }, ico(T().columns.some((x) => x.name === p.column) ? "db" : "link"), p.column),
           el("button", { class: "op" + (p.operator ? "" : " unset"), onclick: () => openOperatorMenu(p) }, p.operator ? opLabel(p.operator) : "Select operator…"),
           p.operator && NO_VALUE.has(p.operator) ? null : el("input", {
             class: "val", type: c && c.group === "datetime" ? "text" : "text", value: p.value ?? "",
@@ -1528,7 +1681,7 @@
       if (p.kind === "SqlFilter") return !!p.sql.trim();
       if (p.kind !== "ColumnFilter" || !p.operator) return false;
       if (NO_VALUE.has(p.operator) || String(p.value ?? "").trim() !== "") return true;
-      const c = T().columns.find((x) => x.name === p.column);
+      const c = columnByName(p.column);
       return !!c && c.group === "string" && !["in", "like"].includes(p.operator);
     };
     const ready = S.pills.filter(complete);
@@ -1945,7 +2098,18 @@
     document.querySelectorAll(".sidebar-toggle").forEach((b) => (b.onclick = toggleSidebar));
     $("#scrim").onclick = closeDrawer;
     $("#side-close").onclick = closeDrawer;
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("#app").classList.contains("drawer-open")) closeDrawer(); });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      // Escape closes an open menu or popover first, and gives focus back to the button that opened it
+      if (floatingAnchor) {
+        const back = floatingAnchor.anchor;
+        if (floatingOnClose) floatingOnClose();
+        closeFloating();
+        if (back && back.isConnected && back.focus) back.focus();
+        return;
+      }
+      if ($("#app").classList.contains("drawer-open")) closeDrawer();
+    });
     wireSidebarResize();
     document.querySelectorAll("#views a").forEach((a) => (a.onclick = (e) => { e.preventDefault(); setView(a.dataset.view); }));
     $("#schema").onchange = (e) => { S.schema = e.target.value; renderSidebar(); if (S.view === "visualizer") { vz.fitted = false; renderErd(); } };
