@@ -6,6 +6,10 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-11
+
+This release has breaking changes, marked **Breaking** below.
+
 ### Security
 
 - **Breaking: DNS-rebinding protection is now on by default** for the embedded
@@ -20,8 +24,17 @@ All notable changes to this project are listed here. The format follows
     entry starting with `.` also allows subdomains. `allowedHosts: "all"`
     turns the check off (only behind a proxy that checks `Host`).
   - Refused requests get a 403 whose message names the option to set.
-  - Because this can break existing embedded setups, release it as a major
-    version.
+- **Breaking: the `typeorm` peer dependency is now `^0.3.31 || ^1.0.0`**
+  (it was `^0.3.31` in 1.2.2 and `^0.3.0` before). TypeORM releases before
+  0.3.31 have published advisories: SQL injection through
+  `repository.save`/`update` (GHSA-q2pj-6v73-8rgj, high), SQL injection in
+  update/soft-delete `orderBy` on MySQL/MariaDB (GHSA-9ggv-8w38-r7pm) and code
+  injection in `migration:generate` (GHSA-2rp8-mm9q-fp49). Upgrade TypeORM in
+  your project if npm reports a peer conflict.
+- **TypeORM 1.x is supported.** TypeORM 0.3 pins the MongoDB driver to 6.x or
+  older, which has a critical advisory (GHSA-qmhq-mh7j-xr7c: SRV records can
+  redirect database traffic). MongoDB projects should move to TypeORM 1 with
+  `mongodb` 7.8 or newer.
 - The UI page sends `X-Frame-Options: SAMEORIGIN`, a Content-Security-Policy
   (`frame-ancestors 'self'`, scripts and connections only from Studio) and
   `Referrer-Policy: no-referrer`, so other sites can't frame Studio to trick
@@ -35,18 +48,6 @@ All notable changes to this project are listed here. The format follows
   view hides its Reset button there.
 - A request body over 10 MiB now gets a 413 response instead of a dropped
   connection.
-- **Breaking: the `typeorm` peer dependency is now `^0.3.31 || ^1.0.0`**
-  (it was `^0.3.0`). TypeORM releases before 0.3.31 have published advisories:
-  SQL injection through `repository.save`/`update` (GHSA-q2pj-6v73-8rgj, high),
-  SQL injection in update/soft-delete `orderBy` on MySQL/MariaDB
-  (GHSA-9ggv-8w38-r7pm) and code injection in `migration:generate`
-  (GHSA-2rp8-mm9q-fp49). Upgrade TypeORM in your project if npm reports a
-  peer conflict.
-- **TypeORM 1.x is supported.** TypeORM 0.3 pins the MongoDB driver to 6.x or
-  older, which has a critical advisory (GHSA-qmhq-mh7j-xr7c: SRV records can
-  redirect database traffic). MongoDB projects should move to TypeORM 1 with
-  `mongodb` 7.8 or newer. Studio's own development setup now uses TypeORM 1.1
-  and `mongodb` 7.10, and `pnpm audit` reports no known vulnerabilities.
 
 ### Added
 
@@ -60,29 +61,10 @@ All notable changes to this project are listed here. The format follows
     copies.
   - The `query` and `export` procedures take `joins: ["relation.column", …]`.
     Filters and sort orders can name the same paths.
-- Escape now closes any open menu or popover and returns focus to its button.
-
-### Performance
-
-Measured on 1M rows (Postgres and SQLite). `bench/README.md` has the scripts and results.
-
-- **Paging reuses the total.** Moving between pages, changing the page size, infinite scroll
-  and re-sorting no longer recount every matching row. The count is over 90 % of a page's cost:
-  on Postgres, p50 falls from 27 ms to 1.9 ms. Refresh, edits, filters and search still count.
-  The `query` procedure takes `count: false`.
-- **Joined columns are joined after paging**, so only the rows shown are joined: a deep page
-  went from 1.1 s to 45 ms. The row count joins only what its filter or search needs:
-  368 ms → 18 ms on SQLite.
-- **Exports count once and page by key** in the default order: 100k rows with two joined
-  columns went from 10.9 s to 0.9 s on Postgres, and from 8.5 s to 0.3 s on SQLite.
-- **Infinite scroll appends rows** instead of rebuilding the grid: 1.7 s → 0.35 s per append
-  with 3,000 rows loaded. The grid also no longer forces a layout after each render.
-- **Sorting adds the primary key as a tie-breaker**, so pages sorted by a column with repeated
-  values never repeat or skip rows.
+  - Up to 24 joined columns at a time. To-many relations can't be joined, and
+    MongoDB data sources don't offer joined columns.
 - **Export**: download every row that matches the table view's filters, search
-  and sort as CSV or JSON, through the new `export` procedure. Exports page
-  through the table with the primary key as a tie-breaker, so a sort on a
-  column with duplicate values neither repeats nor skips rows. One export
+  and sort as CSV or JSON, through the new `export` procedure. One export
   stops at 100,000 rows and reports how many rows matched. It is allowed in
   read-only mode, but not with SQL filters.
 - **Import**: add rows from a CSV, TSV or JSON file as draft rows to review
@@ -94,6 +76,7 @@ Measured on 1M rows (Postgres and SQLite). `bench/README.md` has the scripts and
 - **Show and hide columns** from a menu in the toolbar, remembered per table.
 - **Saved views**: name and reapply a table's filters, sort, search and hidden
   columns. The toolbar shows which saved view is active.
+- Escape now closes any open menu or popover and returns focus to its button.
 
 ### Changed
 
@@ -120,15 +103,45 @@ Measured on 1M rows (Postgres and SQLite). `bench/README.md` has the scripts and
   relation buttons are lighter. A checkbox outline shows where to select rows.
 - The filter button shows the number of applied filters, and "active" toolbar
   buttons use a filled style instead of the keyboard-focus ring.
-- **Export** and **Import** are separate, labelled buttons (Import used to
-  hide behind a download icon), and **Columns** is labelled too. The labels
-  collapse to icons when the toolbar is narrow.
+- **Export** and **Import** are separate, labelled buttons, and **Columns** is
+  labelled too. The labels collapse to icons when the toolbar is narrow.
 - Saving a view uses an in-app dialog that lists what the view keeps, instead
   of the browser's prompt.
 - The sidebar shows each table's row count, and the Studio views use the UI
   font with icons. The SQL view explains its empty results area and shows
   query errors in place. The Visualizer opens at a readable zoom (the fit
   button still fits everything).
+- Development setup: `typeorm` 1.1.4, `mongodb` 7.10 and `mssql` 12.8, and
+  `pnpm audit` reports no known vulnerabilities. `better-sqlite3` is back on
+  12.x (12.11.1), because 13 needs Node 22 and crashed the tests on Node 20;
+  pnpm now runs its install script, which downloads the prebuilt binary. This
+  brings back the deprecated `prebuild-install` as a development dependency.
+
+### Performance
+
+Measured on 1M rows (Postgres and SQLite). `bench/README.md` has the scripts and results.
+
+- **Paging reuses the total.** Moving between pages, changing the page size, infinite scroll
+  and re-sorting no longer recount every matching row. The count is over 90 % of a page's cost:
+  on Postgres, p50 falls from 27 ms to 1.9 ms. Refresh, edits, filters and search still count.
+  The `query` procedure takes `count: false`.
+- **Joined columns are joined after paging**, so only the rows shown are joined: a deep page
+  went from 1.1 s to 45 ms. The row count joins only what its filter or search needs:
+  368 ms → 18 ms on SQLite.
+- **Exports count once and page by key** in the default order: 100k rows with two joined
+  columns went from 10.9 s to 0.9 s on Postgres, and from 8.5 s to 0.3 s on SQLite.
+- **Infinite scroll appends rows** instead of rebuilding the grid: 1.7 s → 0.35 s per append
+  with 3,000 rows loaded. The grid also no longer forces a layout after each render.
+- **Sorting adds the primary key as a tie-breaker**, so pages sorted by a column with repeated
+  values never repeat or skip rows.
+
+## [1.2.3] - 2026-12-09
+
+### Changed
+
+- The README shows a Snyk vulnerability badge. No code changes.
+
+## [1.2.2] - 2026-12-06
 
 ### Changed
 
@@ -142,10 +155,11 @@ Measured on 1M rows (Postgres and SQLite). `bench/README.md` has the scripts and
 
 - Fixed advisories in development dependencies, reported by `pnpm audit`:
   - `glob` 10.5.0 (absolute `ignore` pattern bypassed when the path contains
-    braces; `AbortSignal` cancellation bypass) is now pinned to 15.0.0 or later.
+    braces; `AbortSignal` cancellation bypass) is now required to be 14.0.6
+    or later.
   - `minimatch` 9.0.9 (denial of service through globparts amplification;
     `minimatch.escape()` output matching more or less than the literal input)
-    is now pinned to 11.0.10 or later.
+    is now required to be 11.0.8 or later.
 - Dropped the deprecated `prebuild-install` by moving to `better-sqlite3` 13.
 - These packages are only used while developing and testing Studio and are not
   shipped. The published package depends only on `reflect-metadata`, so users
