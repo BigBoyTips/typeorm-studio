@@ -1,6 +1,7 @@
 // Browser test of the Studio UI. Needs a running Studio on the seeded example DB:
 //   npm run seed && npm run studio:example   (then)   node test/e2e/ui.e2e.js
 // BASE=http://127.0.0.1:5555/ by default. Uses Playwright (not a dependency of the package).
+const fs = require("fs");
 const { chromium } = require("playwright");
 const BASE = process.env.BASE || "http://127.0.0.1:5555/";
 
@@ -11,7 +12,9 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => m.type() === "error" && !/Failed to load resource/.test(m.text()) && errors.push(m.text()));
-  page.on("dialog", (d) => d.accept());
+  // confirm() is accepted; prompt() gets `promptAnswer` (set by the step that expects it).
+  let promptAnswer = null;
+  page.on("dialog", (d) => d.accept(d.type() === "prompt" ? (promptAnswer ?? d.defaultValue()) : undefined));
   let fails = 0;
   const step = async (name, fn) => {
     try { await fn(); console.log("ok  ", name); } catch (e) { fails++; console.log("FAIL", name, "-", e.message.split("\n")[0]); }
@@ -300,6 +303,103 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.goBack();
     await page.waitForTimeout(500);
     assert(await page.locator("#view-sql").isVisible(), "sql view restored");
+  });
+
+  await step("export downloads every matching row as CSV and JSON", async () => {
+    await go("#table=post&view=table&search=hamilton&size=10");
+    // earlier steps delete rows, so read the count rather than assuming the seed's
+    const n = Number(/of (\d+) rows/.exec(await counter())[1]);
+    assert(n > 10, "more matches than one page: " + (await counter()));
+    const grab = async (label) => {
+      await page.click("#data-btn");
+      const [dl] = await Promise.all([page.waitForEvent("download"), page.locator("#menu .m-item", { hasText: label }).click()]);
+      return { name: dl.suggestedFilename(), text: fs.readFileSync(await dl.path(), "utf8") };
+    };
+    const csv = await grab("post.csv");
+    assert(csv.name === "post.csv", csv.name);
+    const lines = csv.text.trim().split("\n");
+    assert(lines.length === n + 1 && lines[0].startsWith("id,authorId,"), `${lines.length} lines: ${lines[0]}`);
+    const json = await grab("post.json");
+    const rows = JSON.parse(json.text);
+    assert(json.name === "post.json" && rows.length === n && "title" in rows[0], `${json.name} ${rows.length}`);
+  });
+
+  await step("columns menu hides columns, persists, and shows them again", async () => {
+    await go("#table=post&view=table");
+    const heads = () => page.$$eval("#grid thead th .name", (n) => n.map((x) => x.textContent));
+    assert((await heads()).includes("title"), "title shown");
+    await page.click("#columns-btn");
+    await page.locator("#menu label", { hasText: "title" }).locator("input").uncheck();
+    assert(!(await heads()).includes("title"), "title hidden");
+    assert(await page.locator("#columns-btn.active").count() === 1, "button shows that columns are hidden");
+    await page.reload(); await page.waitForSelector("#grid tbody tr");
+    assert(!(await heads()).includes("title"), "still hidden after reload");
+    await page.click("#columns-btn");
+    await page.locator("#menu .m-item", { hasText: "Show all columns" }).click();
+    assert((await heads()).includes("title"), "title back");
+    await page.keyboard.press("Escape");
+  });
+
+  await step("saved views: save, reapply from the menu, delete", async () => {
+    await go("#table=post&view=table&search=hamilton&sort=title:desc");
+    const matching = await counter();
+    promptAnswer = "Hamilton posts";
+    await page.click("#views-btn");
+    await page.locator("#menu .m-item", { hasText: "Save current view" }).click();
+    promptAnswer = null;
+    assert((await page.textContent("#views-label")) === "Hamilton posts", await page.textContent("#views-label"));
+    await go("#table=post&view=table");
+    assert((await page.textContent("#views-label")) === "Views", "no view active");
+    await page.click("#views-btn");
+    await page.locator("#menu .m-item", { hasText: "Hamilton posts" }).click();
+    await page.waitForTimeout(600);
+    assert((await counter()) === matching, `${await counter()} (expected ${matching})`);
+    assert(/search=hamilton/.test(page.url()) && /sort=title%3Adesc/.test(page.url()), page.url());
+    assert((await page.textContent("#views-label")) === "Hamilton posts", "view active again");
+    await page.click("#views-btn");
+    await page.locator('#menu button[aria-label="Delete view Hamilton posts"]').click();
+    assert((await page.locator("#menu .m-row").count()) === 0, "deleted");
+    await page.keyboard.press("Escape");
+    assert((await page.textContent("#views-label")) === "Views", "label reset");
+  });
+
+  await step("duplicate rows become drafts and save as new rows", async () => {
+    await go("#table=tag&view=table");
+    const before = await counter();
+    const label = (await cell(0, await colIndex("label")).textContent()).trim();
+    await page.locator("#grid tbody td.rowsel").nth(0).click();
+    assert(/Duplicate 1 row/.test(await page.textContent("#duplicate-btn")), await page.textContent("#duplicate-btn"));
+    await page.click("#duplicate-btn");
+    assert(await page.locator("#grid tbody tr.new").count() === 1, "one draft");
+    assert((await cell(0, await colIndex("id")).textContent()).trim() === "(default value)", "key left to the database");
+    assert((await cell(0, await colIndex("label")).textContent()).trim() === label, "values copied");
+    await page.click("#save-btn");
+    await page.waitForTimeout(700);
+    const n = (s) => Number(/of (\d+) rows/.exec(s)[1]);
+    assert(n(await counter()) === n(before) + 1, `${before} → ${await counter()}`);
+  });
+
+  await step("import CSV and JSON files as draft rows", async () => {
+    await go("#table=tag&view=table");
+    const before = Number(/of (\d+) rows/.exec(await counter())[1]);
+    await page.setInputFiles("#import-file", { name: "tags.csv", mimeType: "text/csv", buffer: Buffer.from('id,label,bogus\n1,imported-a,x\n,"imported, b",y\n') });
+    await page.waitForSelector("#popover.import:not(.hidden)");
+    const text = await page.textContent("#popover");
+    assert(/Import 2 rows into tag/.test(text) && /Ignored \(no such column\): bogus/.test(text), text);
+    assert(!(await page.locator("#popover input[type=checkbox]").isChecked()), "generated id is not kept by default");
+    await page.click("#import-confirm");
+    assert(await page.locator("#grid tbody tr.new").count() === 2, "two drafts");
+    assert(/Save 2 rows/.test(await page.textContent("#save-btn")), await page.textContent("#save-btn"));
+    await page.click("#save-btn");
+    await page.waitForTimeout(700);
+    assert(new RegExp(`of ${before + 2} rows`).test(await counter()), await counter());
+    const labels = await page.$$eval("#grid tbody tr", (trs) => trs.map((tr) => tr.textContent));
+    assert(labels.some((t) => t.includes("imported, b")), "quoted comma kept");
+    await page.setInputFiles("#import-file", { name: "tags.json", mimeType: "application/json", buffer: Buffer.from('[{"label":"from json"}]') });
+    await page.click("#import-confirm");
+    assert(await page.locator("#grid tbody tr.new").count() === 1, "json draft");
+    await page.click("#discard-btn");
+    assert(await page.locator("#grid tbody tr.new").count() === 0, "discarded");
   });
 
   await step("sidebar collapses; dark mode; phone width has no horizontal scroll", async () => {

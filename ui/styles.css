@@ -86,6 +86,11 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .ico-last { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 6l6 6-6 6M5 6l6 6-6 6'/%3E%3C/svg%3E"); width: 14px; height: 14px; }
 .ico-prev { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 6l-6 6 6 6'/%3E%3C/svg%3E"); width: 14px; height: 14px; }
 .ico-next { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 6l6 6-6 6'/%3E%3C/svg%3E"); width: 14px; height: 14px; }
+.ico-eye { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E"); }
+.ico-bookmark { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M6 3h12v18l-6-4.5L6 21z'/%3E%3C/svg%3E"); width: 14px; height: 14px; }
+.ico-plus { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E"); width: 14px; height: 14px; }
+.ico-download { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v11M7 10l5 5 5-5M4 20h16'/%3E%3C/svg%3E"); }
+.ico-upload { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 15V4M7 9l5-5 5 5M4 20h16'/%3E%3C/svg%3E"); }
 .ico-open { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Crect x='4' y='4' width='16' height='16' rx='2'/%3E%3Cpath d='M10 9h5v5M15 9l-6 6'/%3E%3C/svg%3E"); width: 12px; height: 12px; }
 
 /* ---------- controls ---------- */
@@ -251,6 +256,23 @@ kbd { font-family: var(--sans); font-size: 10px; border: 1px solid var(--border)
 .menu .m-item .ico { color: var(--muted); }
 .menu .m-item .hint { margin-left: auto; color: var(--muted); font-size: 11px; font-family: var(--mono); }
 .menu .m-sep { height: 1px; background: var(--border); margin: 4px 0; }
+.menu .m-item:disabled { opacity: 0.45; cursor: default; background: transparent; }
+.menu .m-item > span:not(.ico):not(.hint) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu .m-check input { margin: 0; accent-color: var(--accent); }
+.menu .m-row { display: flex; align-items: center; gap: 2px; }
+.menu .m-row .m-item { flex: 1; min-width: 0; }
+.menu .m-row .icon-btn { color: var(--faint); flex: none; }
+.menu .m-row .icon-btn:hover { color: var(--danger); }
+#views-btn { gap: 6px; max-width: 220px; }
+#views-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* import dialog (in the popover) */
+.popover.import { width: 400px; }
+.imp-head { font-weight: 600; }
+.imp-cols { font-family: var(--mono); font-size: 12px; max-height: 120px; overflow: auto; word-break: break-word; }
+.imp-warn { color: var(--discard-fg); background: var(--discard-bg); border: 1px solid var(--discard-bd); border-radius: 6px; padding: 6px 8px; font-size: 12px; }
+.popover .pv-foot .btn { height: 28px; padding: 0 12px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); }
+.popover .pv-foot .btn.primary { margin-left: auto; background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.popover .pv-foot .btn:hover { filter: brightness(0.97); }
 
 /* ---------- visualizer ---------- */
 .legend { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); margin-left: 6px; }

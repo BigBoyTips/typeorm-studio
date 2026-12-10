@@ -143,10 +143,22 @@ export interface QueryResult {
   durationMs: number;
 }
 
+/** Every row of a table view (filter, search and sort applied), for download as CSV or JSON. */
+export interface ExportResult {
+  /** Database column names, in entity order. */
+  columns: string[];
+  rows: Record<string, unknown>[];
+  /** Rows matching the filter; more than `rows.length` when `truncated`. */
+  total: number;
+  /** True when the export stopped at its row limit. */
+  truncated: boolean;
+}
+
 export type StudioRequest =
   | { procedure: "introspect" }
   | { procedure: "count"; tables?: string[] }
   | ({ procedure: "query" } & QueryDetails)
+  | ({ procedure: "export"; limit?: number } & Omit<QueryDetails, "pageIndex" | "pageSize">)
   | { procedure: "insert"; table: string; rows: Record<string, unknown>[] }
   | {
       procedure: "update";

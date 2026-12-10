@@ -3,11 +3,11 @@ import * as http from "http";
 import * as path from "path";
 import * as zlib from "zlib";
 import type { DataSource } from "typeorm";
-import { StudioError, TypeormStudioAdapter } from "./adapter";
+import { MAX_PAGE_SIZE, StudioError, TypeormStudioAdapter } from "./adapter";
 import { CapturedQuery, QueryInsights, studioContext } from "./insights";
 import { MongoStudioAdapter } from "./mongo";
 import { migrationStatus, schemaDiff } from "./schema";
-import type { FilterGroup, StudioRequest, StudioResponse } from "./types";
+import type { ExportResult, FilterGroup, QueryDetails, SortOrderItem, StudioRequest, StudioResponse } from "./types";
 
 const UI_DIR = path.resolve(__dirname, "..", "ui");
 const MAX_BODY = 10 * 1024 * 1024;
@@ -41,7 +41,10 @@ export interface StudioHandlerOptions {
   allowedHosts?: string[];
 }
 
-const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "sql-schema", "insights", "schema-diff", "migrations"]);
+const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "insights", "schema-diff", "migrations"]);
+
+/** Most rows one `export` request returns; the result says when it stopped early. */
+export const EXPORT_MAX_ROWS = 100_000;
 
 /**
  * The "BFF" (backend-for-frontend) procedure dispatcher.
@@ -59,7 +62,7 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
     if (options.readOnly && !READ_ONLY_PROCEDURES.has(req.procedure)) {
       throw new StudioError("Studio is running in read-only mode");
     }
-    if (options.readOnly && req.procedure === "query" && hasSqlFilter(req.filter)) {
+    if (options.readOnly && (req.procedure === "query" || req.procedure === "export") && hasSqlFilter(req.filter)) {
       throw new StudioError("SQL filters are disabled in read-only mode");
     }
     switch (req.procedure) {
@@ -82,6 +85,8 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         return adapter.count(req.tables);
       case "query":
         return adapter.query(req);
+      case "export":
+        return exportRows(req);
       case "insert":
         return adapter.insert(req.table, req.rows);
       case "update":
@@ -105,6 +110,31 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       default:
         throw new StudioError(`Unknown procedure "${(req as { procedure: string }).procedure}"`);
     }
+  }
+
+  /**
+   * Every row matching the table view's filter, search and sort, read page by page through the
+   * same query path as the grid. Primary keys are added as tie-breakers so that offset paging
+   * neither repeats nor skips rows when the user sorts by a column with duplicate values.
+   */
+  async function exportRows(req: Omit<QueryDetails, "pageIndex" | "pageSize"> & { limit?: number }): Promise<ExportResult> {
+    const table = adapter.introspect().tables.find((t) => t.id === req.table);
+    if (!table) throw new StudioError(`Unknown entity "${req.table}"`);
+    const limit = Math.min(Math.max(1, Math.floor(Number(req.limit)) || EXPORT_MAX_ROWS), EXPORT_MAX_ROWS);
+    const sortOrder: SortOrderItem[] = [...(req.sortOrder ?? [])];
+    if (sortOrder.length) {
+      for (const pk of table.primaryKeys) if (!sortOrder.some((s) => s.column === pk)) sortOrder.push({ column: pk, direction: "asc" });
+    }
+    const rows: Record<string, unknown>[] = [];
+    let total = 0;
+    for (let pageIndex = 0; rows.length < limit; pageIndex++) {
+      const page = await adapter.query({ table: req.table, filter: req.filter, search: req.search, sortOrder, pageIndex, pageSize: MAX_PAGE_SIZE });
+      total = page.filteredRowCount;
+      rows.push(...page.rows);
+      if (page.rows.length < MAX_PAGE_SIZE) break;
+    }
+    if (rows.length > limit) rows.length = limit;
+    return { columns: table.columns.map((c) => c.name), rows, total, truncated: total > rows.length };
   }
 
   return async function dispatch(req: StudioRequest): Promise<StudioResponse> {

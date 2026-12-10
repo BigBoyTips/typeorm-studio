@@ -67,6 +67,8 @@
     selected: new Set(),
     pinned: store.get("pinned", {}),
     widths: store.get("widths", {}),
+    hidden: store.get("hidden", {}), // entity id -> hidden grid column keys
+    views: store.get("views", {}), // entity id -> saved views [{ name, filter, sort, search, hidden }]
     focus: null, // { r, c } display-row / visible-column indexes
     anchor: null,
     reqId: 0,
@@ -79,7 +81,7 @@
   /* API (every call is logged for the Console view)                  */
   /* ================================================================ */
   // Like Prisma Studio, the Console shows data operations; the background drift check is left out.
-  const LOGGED = new Set(["introspect", "query", "insert", "update", "delete", "raw"]);
+  const LOGGED = new Set(["introspect", "query", "export", "insert", "update", "delete", "raw"]);
   async function call(procedure, payload = {}) {
     let body;
     try {
@@ -176,13 +178,18 @@
       .filter((r) => r.kind === "one-to-many" || r.kind === "many-to-many" || (r.kind === "one-to-one" && !r.joinColumns.length))
       .sort((a, b) => a.name.localeCompare(b.name));
   }
-  /** Grid columns: data columns + relation columns, pinned ones first. */
-  function gridColumns() {
-    const t = T();
-    const cols = [
+  /** Every column the grid can show (data columns + relation columns), before hiding and pinning. */
+  function allGridColumns(t = T()) {
+    return [
       ...orderedColumns(t).map((c) => ({ key: c.name, col: c })),
       ...relationColumns(t).map((r) => ({ key: "→" + r.name, rel: r })),
     ];
+  }
+  const hiddenKeys = () => S.hidden[S.table] || [];
+  /** Grid columns: visible data and relation columns, pinned ones first. */
+  function gridColumns() {
+    const hidden = hiddenKeys();
+    const cols = allGridColumns().filter((c) => !hidden.includes(c.key));
     const pins = S.pinned[S.table] || [];
     const pinned = pins.map((k) => cols.find((c) => c.key === k)).filter(Boolean);
     return [...pinned.map((c) => ({ ...c, pinned: true })), ...cols.filter((c) => !pins.includes(c.key))];
@@ -224,7 +231,21 @@
     return el("span", {}, highlight(text));
   }
   function tsvEscape(s) { return /[\t\n"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
-  function parseTsv(text) {
+  /** One value as spreadsheet text: NULL is empty, objects are JSON. */
+  const cellText = (v) => (v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
+  const csvEscape = (s) => (/[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+  const toCsv = (cols, objs) => [cols.map(csvEscape).join(","), ...objs.map((o) => cols.map((c) => csvEscape(cellText(o[c]))).join(","))].join("\n");
+  function download(name, text, type) {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const a = el("a", { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  const parseTsv = (text) => parseDelimited(text, "\t");
+  /** RFC 4180-style parser: quoted cells may hold the separator, newlines and doubled quotes. */
+  function parseDelimited(text, sep) {
     const rows = [];
     let row = [], cell = "", q = false;
     for (let i = 0; i < text.length; i++) {
@@ -234,7 +255,7 @@
         else if (ch === '"') q = false;
         else cell += ch;
       } else if (ch === '"' && cell === "") q = true;
-      else if (ch === "\t") { row.push(cell); cell = ""; }
+      else if (ch === sep) { row.push(cell); cell = ""; }
       else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
       else cell += ch;
     }
@@ -397,6 +418,12 @@
     $("#copy-wrap").classList.toggle("hidden", !s);
     $("#delete-btn").classList.toggle("hidden", !s || ro);
     $("#delete-btn").textContent = `Delete ${plural(s, "row")}`;
+    $("#duplicate-btn").classList.toggle("hidden", !s || ro);
+    $("#duplicate-btn").textContent = `Duplicate ${plural(s, "row")}`;
+    const view = activeView();
+    $("#views-label").textContent = view ? view.name : "Views";
+    $("#views-btn").classList.toggle("active", !!view);
+    $("#columns-btn").classList.toggle("active", hiddenKeys().length > 0);
     $("#filter-btn").classList.toggle("active", S.filter.filters.length > 0 || S.pills.length > 0);
     $("#table-note").textContent = T().readOnly ? (T().kind === "view" ? "read-only view" : "read-only (no primary key)") : S.meta.readOnly ? "read-only" : "";
   }
@@ -610,6 +637,7 @@
   function closeFloating() {
     floatingAnchor = null;
     $("#popover").classList.add("hidden");
+    $("#popover").classList.remove("import");
     $("#popover").replaceChildren();
     $("#menu").classList.add("hidden");
     $("#menu").replaceChildren();
@@ -854,11 +882,10 @@
     const objs = selectedRowObjects();
     const cols = orderedColumns(T()).map((c) => c.name);
     let text;
-    const cell = (v) => (v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
     if (format === "json") text = JSON.stringify(objs, null, 2);
-    else if (format === "csv") text = [cols.join(","), ...objs.map((o) => cols.map((c) => { const s = cell(o[c]); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(","))].join("\n");
-    else if (format === "tsv") text = [cols.join("\t"), ...objs.map((o) => cols.map((c) => tsvEscape(cell(o[c]))).join("\t"))].join("\n");
-    else text = [`| ${cols.join(" | ")} |`, `| ${cols.map(() => "---").join(" | ")} |`, ...objs.map((o) => `| ${cols.map((c) => cell(o[c]).replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`)].join("\n");
+    else if (format === "csv") text = toCsv(cols, objs);
+    else if (format === "tsv") text = [cols.join("\t"), ...objs.map((o) => cols.map((c) => tsvEscape(cellText(o[c]))).join("\t"))].join("\n");
+    else text = [`| ${cols.join(" | ")} |`, `| ${cols.map(() => "---").join(" | ")} |`, ...objs.map((o) => `| ${cols.map((c) => cellText(o[c]).replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`)].join("\n");
     closeFloating();
     navigator.clipboard.writeText(text).then(() => toast(`Copied ${plural(objs.length, "row")} as ${format.toUpperCase()}`), () => toast("Clipboard is not available here", true));
   }
@@ -867,6 +894,273 @@
     m.replaceChildren(el("div", { class: "m-items" },
       [["csv", "CSV"], ["json", "JSON"], ["markdown", "Markdown"], ["tsv", "TSV (spreadsheet)"]].map(([f, label]) => el("button", { class: "m-item", role: "menuitem", onclick: () => copyAs(f) }, ico("copy"), label))));
     place(m, $("#copy-btn"), { width: 220 });
+  }
+
+  /* ---------- duplicate rows ---------- */
+  /** Selected rows become draft rows. Keys, generated and managed columns are left to the database. */
+  function duplicateSelected() {
+    if (isReadOnly() || !S.selected.size) return;
+    const skip = (c) => c.isPrimary || c.isGenerated || c.isManaged || c.group === "binary";
+    const cols = T().columns.filter((c) => !skip(c));
+    const drafts = [...S.selected].sort((a, b) => a - b).map((ri) => {
+      const dr = { kind: "row", ri, data: S.rows[ri] };
+      const out = {};
+      for (const c of cols) {
+        const v = cellValue(dr, c.name);
+        if (v !== undefined) out[c.name] = v && typeof v === "object" ? JSON.parse(JSON.stringify(v)) : v;
+      }
+      return out;
+    });
+    S.newRows.unshift(...drafts);
+    S.selected.clear();
+    S.focus = { r: 0, c: 0 };
+    S.anchor = null;
+    render();
+    $("#grid-wrap").scrollTo({ top: 0 });
+    $("#grid-wrap").focus({ preventScroll: true });
+    toast(`Duplicated ${plural(drafts.length, "row")} as drafts. Review them, then save.`);
+  }
+
+  /* ---------- show / hide columns ---------- */
+  function setHidden(keys) {
+    if (keys.length) S.hidden[S.table] = keys;
+    else delete S.hidden[S.table];
+    store.set("hidden", S.hidden);
+    S.focus = null;
+    S.anchor = null;
+    renderToolbar();
+    renderGrid();
+  }
+  function openColumnsMenu() {
+    const all = allGridColumns();
+    const m = $("#menu");
+    const draw = () => {
+      const hidden = hiddenKeys().filter((k) => all.some((c) => c.key === k));
+      m.replaceChildren(el("div", { class: "m-items" },
+        el("div", { class: "m-group", text: hidden.length ? `${hidden.length} of ${all.length} columns hidden` : "Columns" }),
+        all.map((gc) => el("label", { class: "m-item m-check" },
+          el("input", { type: "checkbox", checked: !hidden.includes(gc.key), "aria-label": `Show ${gc.col ? gc.col.name : gc.rel.name}`, onchange: (e) => {
+            const next = e.target.checked ? hidden.filter((k) => k !== gc.key) : [...hidden, gc.key];
+            if (next.length >= all.length) { e.target.checked = true; toast("At least one column has to stay visible", true); return; }
+            setHidden(next);
+            draw();
+          } }),
+          el("span", { class: "mono", text: gc.col ? gc.col.name : gc.rel.name }),
+          el("span", { class: "hint", text: gc.col ? (gc.col.dbType || gc.col.type) : `→ ${gc.rel.target}` }))),
+        el("div", { class: "m-sep" }),
+        el("button", { class: "m-item", disabled: !hidden.length, onclick: () => { setHidden([]); draw(); } }, ico("eye"), el("span", { text: "Show all columns" }))));
+    };
+    draw();
+    floatingOnClose = null;
+    place(m, $("#columns-btn"), { width: 320 });
+  }
+
+  /* ---------- saved views (filter, sort, search and hidden columns, per table) ---------- */
+  const clone = (v) => JSON.parse(JSON.stringify(v));
+  const savedViews = () => S.views[S.table] || [];
+  const viewKey = (v) => JSON.stringify([v.filter || emptyGroup(), v.sort || [], v.search || "", [...(v.hidden || [])].sort()]);
+  const currentView = () => ({ filter: S.filter, sort: S.sort, search: S.search, hidden: hiddenKeys() });
+  const activeView = () => { const k = viewKey(currentView()); return savedViews().find((v) => viewKey(v) === k) || null; };
+  const isDefaultView = () => viewKey(currentView()) === viewKey({});
+  function describeView(v) {
+    const parts = [];
+    const n = (v.filter && v.filter.filters.length) || 0;
+    if (n) parts.push(plural(n, "filter"));
+    if (v.sort && v.sort.length) parts.push("sorted");
+    if (v.search) parts.push("search");
+    if (v.hidden && v.hidden.length) parts.push(`${v.hidden.length} hidden`);
+    return parts.join(" · ") || "all rows";
+  }
+  function storeViews(list) {
+    if (list.length) S.views[S.table] = list;
+    else delete S.views[S.table];
+    store.set("views", S.views);
+    renderToolbar();
+  }
+  function saveCurrentView() {
+    const active = activeView();
+    const name = (prompt("Name this view. It keeps the filters, sort, search and hidden columns.", active ? active.name : "") || "").trim();
+    if (!name) return;
+    const exists = savedViews().some((v) => v.name === name);
+    if (exists && !(active && active.name === name) && !confirm(`Replace the saved view “${name}”?`)) return;
+    const list = savedViews().filter((v) => v.name !== name);
+    list.push({ name, ...clone(currentView()) });
+    list.sort((a, b) => a.name.localeCompare(b.name));
+    storeViews(list);
+    toast(`Saved view “${name}”`);
+  }
+  function applyView(v) {
+    if (!confirmDiscard()) return;
+    const keys = new Set(allGridColumns().map((c) => c.key));
+    const hidden = (v.hidden || []).filter((k) => keys.has(k));
+    if (hidden.length) S.hidden[S.table] = hidden;
+    else delete S.hidden[S.table];
+    store.set("hidden", S.hidden);
+    S.filter = clone(v.filter || emptyGroup());
+    S.sort = clone(v.sort || []);
+    S.search = v.search || "";
+    S.page = 0;
+    resetPending();
+    pillsFromFilter();
+    syncSearchUi();
+    writeHash(true);
+    renderFilterBar();
+    load();
+  }
+  function openViewsMenu() {
+    const m = $("#menu");
+    const draw = () => {
+      const list = savedViews();
+      const active = activeView();
+      m.replaceChildren(el("div", { class: "m-items" },
+        el("div", { class: "m-group", text: list.length ? `Saved views · ${T().tableName}` : `No saved views for ${T().tableName} yet` }),
+        list.map((v) => el("div", { class: "m-row" },
+          el("button", { class: "m-item" + (v === active ? " cur" : ""), title: `Apply “${v.name}”`, onclick: () => { closeFloating(); applyView(v); } },
+            ico(v === active ? "check" : "bookmark"), el("span", { text: v.name }), el("span", { class: "hint", text: describeView(v) })),
+          el("button", { class: "icon-btn bare", title: `Delete view “${v.name}”`, "aria-label": `Delete view ${v.name}`, onclick: () => { storeViews(savedViews().filter((x) => x !== v)); draw(); } }, ico("x")))),
+        el("div", { class: "m-sep" }),
+        el("button", { class: "m-item", onclick: () => { closeFloating(); saveCurrentView(); } }, ico("plus"), el("span", { text: active ? `Update “${active.name}”…` : "Save current view…" })),
+        el("button", { class: "m-item", disabled: isDefaultView(), onclick: () => { closeFloating(); applyView({}); } }, ico("x"), el("span", { text: "Reset to all rows and columns" }))));
+    };
+    draw();
+    floatingOnClose = null;
+    place(m, $("#views-btn"), { width: 340 });
+  }
+
+  /* ---------- export & import ---------- */
+  const IMPORT_MAX_ROWS = 5000;
+  function openDataMenu() {
+    const m = $("#menu");
+    const what = S.filter.filters.length || S.search ? `${plural(S.total, "matching row")}` : `all ${plural(S.total, "row")}`;
+    m.replaceChildren(el("div", { class: "m-items" },
+      el("div", { class: "m-group", text: `Export ${what}` }),
+      el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable("csv"); } }, ico("download"), el("span", { text: "CSV" }), el("span", { class: "hint", text: `${T().tableName}.csv` })),
+      el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable("json"); } }, ico("download"), el("span", { text: "JSON" }), el("span", { class: "hint", text: `${T().tableName}.json` })),
+      isReadOnly() ? null : [
+        el("div", { class: "m-sep" }),
+        el("div", { class: "m-group", text: "Import" }),
+        el("button", { class: "m-item", onclick: () => { closeFloating(); const f = $("#import-file"); f.value = ""; f.click(); } }, ico("upload"), el("span", { text: "Rows from a CSV, TSV or JSON file…" })),
+      ]));
+    floatingOnClose = null;
+    place(m, $("#data-btn"), { width: 320 });
+  }
+  /** Downloads every row of the current view (filters, search and sort applied), with all columns. */
+  async function exportTable(format) {
+    const t = T();
+    const btn = $("#data-btn");
+    btn.disabled = true;
+    try {
+      const r = await call("export", { table: t.id, sortOrder: S.sort, filter: S.filter, search: S.search || undefined });
+      const cols = orderedColumns(t).map((c) => c.name).filter((c) => r.columns.includes(c));
+      const objs = r.rows.map((row) => Object.fromEntries(cols.map((c) => [c, row[c] ?? null])));
+      if (format === "json") download(`${t.tableName}.json`, JSON.stringify(objs, null, 2), "application/json");
+      else download(`${t.tableName}.csv`, toCsv(cols, objs), "text/csv");
+      if (r.truncated) toast(`Exported the first ${r.rows.length.toLocaleString()} of ${r.total.toLocaleString()} rows, the export limit. Add filters to export the rest.`, true);
+      else toast(`Exported ${plural(r.rows.length, "row")} as ${format.toUpperCase()}${hasPending() ? " (unsaved edits not included)" : ""}`);
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  /** Reads a CSV/TSV (header row first) or a JSON array of objects into { headers, records, json }. */
+  function parseImport(text, name) {
+    text = text.replace(/^﻿/, "");
+    const head = text.trimStart()[0];
+    if (/\.json$/i.test(name) || head === "[" || head === "{") {
+      const data = JSON.parse(text);
+      const records = Array.isArray(data) ? data : [data];
+      if (!records.every((x) => x && typeof x === "object" && !Array.isArray(x))) throw new Error("expected a JSON array of objects");
+      return { headers: [...new Set(records.flatMap((x) => Object.keys(x)))], records, json: true };
+    }
+    const firstLine = text.slice(0, text.search(/\r?\n|$/));
+    const sep = /\.tsv$/i.test(name) || (!/\.csv$/i.test(name) && firstLine.includes("\t") && !firstLine.includes(",")) ? "\t" : ",";
+    const grid = parseDelimited(text, sep).filter((r) => r.some((cell) => cell !== ""));
+    if (!grid.length) throw new Error("the file is empty");
+    const headers = grid[0].map((h) => h.trim());
+    return { headers, records: grid.slice(1).map((r) => Object.fromEntries(headers.map((h, i) => [h, r[i] ?? ""]))), json: false };
+  }
+  /** A header matches a column by database name, then by entity property path (case-insensitive). */
+  function importColumn(t, header) {
+    const h = header.toLowerCase();
+    return t.columns.find((c) => c.name.toLowerCase() === h) || t.columns.find((c) => c.propertyPath.toLowerCase() === h) || null;
+  }
+  /** A file value as a draft cell value; undefined leaves the column to its default. */
+  function importValue(c, v, json) {
+    if (v === undefined) return undefined;
+    if (json) return v !== null && typeof v === "object" && c.group !== "json" && !c.isArray ? JSON.stringify(v) : v;
+    if (v === "") return undefined;
+    if (v === "NULL" && c.nullable) return null;
+    return v;
+  }
+  async function onImportFile(e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file || !T() || isReadOnly()) return;
+    let parsed;
+    try {
+      parsed = parseImport(await file.text(), file.name);
+    } catch (err) {
+      toast(`Could not read ${file.name}: ${err.message}`, true);
+      return;
+    }
+    if (!parsed.records.length) { toast(`${file.name} has no rows to import`, true); return; }
+    if (parsed.records.length > IMPORT_MAX_ROWS) { toast(`${file.name} has ${parsed.records.length.toLocaleString()} rows. Import at most ${IMPORT_MAX_ROWS.toLocaleString()} at a time.`, true); return; }
+    showImportDialog(file.name, parsed);
+  }
+  function showImportDialog(fileName, { headers, records, json }) {
+    const t = T();
+    const matched = [];
+    const ignored = [];
+    for (const h of headers) {
+      const c = importColumn(t, h);
+      if (c && !matched.some((m) => m.c === c)) matched.push({ h, c });
+      else ignored.push(h);
+    }
+    if (!matched.length) { toast(`None of the columns in ${fileName} match ${t.tableName}. Use the column names as headers.`, true); return; }
+    const auto = matched.filter((m) => m.c.isGenerated || m.c.isManaged);
+    const missing = t.columns.filter((c) => isRequired(c) && c.group !== "string" && !matched.some((m) => m.c === c));
+    const keep = el("input", { type: "checkbox" });
+    const pop = $("#popover");
+    closeFloating();
+    const add = () => {
+      const keepAuto = keep.checked;
+      const drafts = [];
+      for (const rec of records) {
+        const out = {};
+        for (const { h, c } of matched) {
+          if (!keepAuto && (c.isGenerated || c.isManaged)) continue;
+          const v = importValue(c, rec[h], json);
+          if (v !== undefined) out[c.name] = v;
+        }
+        if (Object.keys(out).length) drafts.push(out);
+      }
+      closeFloating();
+      if (!drafts.length) { toast("Every row in the file was empty", true); return; }
+      S.newRows = [...drafts, ...S.newRows];
+      S.focus = { r: 0, c: 0 };
+      S.anchor = null;
+      render();
+      $("#grid-wrap").scrollTo({ top: 0 });
+      $("#grid-wrap").focus({ preventScroll: true });
+      toast(`Added ${plural(drafts.length, "draft row")} from ${fileName}. Review them, then save.`);
+    };
+    pop.replaceChildren(el("div", { onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); closeFloating(); } } },
+      el("div", { class: "pv-body" },
+        el("div", { class: "imp-head", text: `Import ${plural(records.length, "row")} into ${t.tableName}` }),
+        el("div", { class: "note", text: `From ${fileName}. ${matched.length} of ${headers.length} columns match:` }),
+        el("div", { class: "imp-cols", text: matched.map((m) => m.c.name).join(", ") }),
+        ignored.length ? el("div", { class: "imp-warn", text: `Ignored (no such column): ${ignored.join(", ")}` }) : null,
+        missing.length ? el("div", { class: "imp-warn", text: `Required but not in the file: ${missing.map((c) => c.name).join(", ")}. Fill them in before saving.` }) : null,
+        auto.length ? el("label", { class: "check" }, keep, `Keep file values for ${auto.map((m) => m.c.name).join(", ")}`) : null,
+        auto.length ? el("div", { class: "note", text: "Off: the database fills these in. On: a row whose primary key already exists is updated instead of inserted." }) : null,
+        el("div", { class: "note", text: json ? "Rows are added as drafts. Nothing is written until you save." : "Empty cells use the column's default; NULL sets a nullable column to NULL. Rows are added as drafts. Nothing is written until you save." })),
+      el("div", { class: "pv-foot" },
+        el("button", { type: "button", class: "btn", onclick: () => closeFloating() }, "Cancel"),
+        el("button", { type: "button", class: "btn primary", id: "import-confirm", onclick: add }, `Add ${plural(records.length, "draft row")}`))));
+    pop.classList.add("import");
+    floatingOnClose = null;
+    place(pop, $("#data-btn"), { width: 400 });
+    $("#import-confirm").focus();
   }
 
   /* ---------- save / insert / delete ---------- */
@@ -1426,12 +1720,7 @@
   function exportCsv() {
     if (!lastResult || !lastResult.length) return;
     const cols = [...new Set(lastResult.flatMap((x) => Object.keys(x)))];
-    const esc = (v) => { const s = asText(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-    const csv = [cols.join(","), ...lastResult.map((r) => cols.map((c) => esc(r[c])).join(","))].join("\n");
-    const a = el("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: "query-result.csv" });
-    document.body.append(a);
-    a.click();
-    a.remove();
+    download("query-result.csv", toCsv(cols, lastResult), "text/csv");
   }
 
   /* ================================================================ */
@@ -1505,6 +1794,11 @@
     $("#save-btn").onclick = save;
     $("#discard-btn").onclick = () => { resetPending(); render(); };
     $("#delete-btn").onclick = deleteSelected;
+    $("#duplicate-btn").onclick = duplicateSelected;
+    $("#views-btn").onclick = () => T() && openViewsMenu();
+    $("#columns-btn").onclick = () => T() && openColumnsMenu();
+    $("#data-btn").onclick = () => T() && openDataMenu();
+    $("#import-file").addEventListener("change", onImportFile);
     $("#refresh-btn").onclick = () => T() && confirmDiscard() && (resetPending(), load());
 
     const goPage = (p) => { if (!confirmDiscard()) return; const pages = Math.max(1, Math.ceil(S.total / S.size)); S.page = Math.min(pages - 1, Math.max(0, p)); resetPending(); writeHash(); load(); };

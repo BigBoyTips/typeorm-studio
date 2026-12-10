@@ -52,8 +52,10 @@ filters them as ObjectIds.
 - **Toolbar**: sidebar toggle, row search that expands in place, filter menu,
   **Insert row** and refresh. Context buttons appear when needed:
   - **Save N rows** and **Discard edits** while you have pending edits;
-  - **copy as** (CSV, JSON, Markdown, TSV) and **Delete N rows** while rows are
-    selected.
+  - **copy as** (CSV, JSON, Markdown, TSV), **Duplicate N rows** and
+    **Delete N rows** while rows are selected.
+  - On the right: **Views** (saved views), a column visibility menu (eye) and
+    **Export / Import** (download arrow).
 - **Column headers** show `name type`. The type is the database's own name
   (`int4`, `varchar`, `timestamp`, `user_role_enum`…). Headers also show a key
   icon for primary and foreign keys and a red `*` for required columns. On
@@ -88,6 +90,24 @@ filters them as ObjectIds.
   an **infinite scroll** toggle.
 - **Typed values**: booleans, JSON, ISO dates and column transformers appear as
   your entities see them.
+- **Duplicate rows**: copies the selected rows into draft rows. Primary keys,
+  generated columns and create/update dates are left out, so the database fills
+  them in when you save.
+- **Show and hide columns** from the eye menu. The choice is remembered per
+  table, like pinned columns and widths.
+- **Saved views**: save the current filters, sort, search and hidden columns
+  under a name, then reapply them from the **Views** menu. The button shows the
+  view you're on. Views are kept per table in the browser's local storage.
+- **Export** every row that matches the current filters, search and sort (not
+  just the page you see) as CSV or JSON, with all columns. One export stops at
+  100,000 rows and says so.
+- **Import** a CSV, TSV (header row first) or JSON (array of objects) file.
+  Headers are matched to columns by database name or property path, and Studio
+  lists any it ignores. Rows are added as **draft rows**, so you can review and
+  edit them before **Save** writes them in one transaction. Empty cells use the
+  column's default, and `NULL` sets a nullable column to NULL. Values for
+  generated and managed columns (such as an auto-increment `id`) are skipped
+  unless you choose to keep them. Up to 5,000 rows per file.
 - **Writes go through TypeORM repositories**, so subscribers, generated values,
   create/update date columns, cascades and transformers apply.
 
@@ -206,6 +226,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 |---|---|---|
 | `introspect` | none | `{ driver, database, tables[], filterOperators[], capabilities }` |
 | `query` | `table, pageIndex, pageSize, sortOrder?, filter?, search?` | `{ rows, filteredRowCount, sql, durationMs }` |
+| `export` | `table, sortOrder?, filter?, search?, limit?` | `{ columns, rows, total, truncated }` (at most 100,000 rows) |
 | `insert` | `table, rows[]` | `{ rows }` |
 | `update` | `table, updates[{ row (pk), changes }]` | `{ rows }` |
 | `delete` | `table, rows[] (pk)` | `{ affected }` |
