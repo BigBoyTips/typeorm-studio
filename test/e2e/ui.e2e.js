@@ -12,9 +12,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => m.type() === "error" && !/Failed to load resource/.test(m.text()) && errors.push(m.text()));
-  // confirm() is accepted; prompt() gets `promptAnswer` (set by the step that expects it).
-  let promptAnswer = null;
-  page.on("dialog", (d) => d.accept(d.type() === "prompt" ? (promptAnswer ?? d.defaultValue()) : undefined));
+  page.on("dialog", (d) => d.accept());
   let fails = 0;
   const step = async (name, fn) => {
     try { await fn(); console.log("ok  ", name); } catch (e) { fails++; console.log("FAIL", name, "-", e.message.split("\n")[0]); }
@@ -35,8 +33,11 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await page.locator("#grid th .req").count()) >= 1, "required marker");
     const pub = (await cell(0, await colIndex("published")).textContent()).trim();
     assert(pub === "true" || pub === "false", "boolean " + pub);
-    const d = (await cell(0, await colIndex("createdAt")).textContent()).trim();
-    assert(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(d), "ISO date " + d);
+    const dc = cell(0, await colIndex("createdAt"));
+    const d = (await dc.textContent()).trim();
+    assert(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d{3})?$/.test(d), "local date " + d);
+    assert(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z \(UTC\)/.test(await dc.getAttribute("title")), "UTC on hover: " + (await dc.getAttribute("title")));
+    assert(/\d/.test(await page.textContent('#tables a:has-text("post") .t-count')), "row counts in the sidebar");
     assert(/1–25 of 56/.test(await counter()), await counter());
   });
 
@@ -74,6 +75,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.waitForTimeout(500);
     const n1 = await counter();
     assert(/of \d+ rows/.test(n1), n1);
+    assert((await page.textContent("#filter-count")) === "1", "filter count badge");
     await page.click("#filter-btn");
     await page.keyboard.type("published");
     await page.keyboard.press("Enter");
@@ -311,7 +313,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     const n = Number(/of (\d+) rows/.exec(await counter())[1]);
     assert(n > 10, "more matches than one page: " + (await counter()));
     const grab = async (label) => {
-      await page.click("#data-btn");
+      await page.click("#export-btn");
       const [dl] = await Promise.all([page.waitForEvent("download"), page.locator("#menu .m-item", { hasText: label }).click()]);
       return { name: dl.suggestedFilename(), text: fs.readFileSync(await dl.path(), "utf8") };
     };
@@ -343,10 +345,11 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   await step("saved views: save, reapply from the menu, delete", async () => {
     await go("#table=post&view=table&search=hamilton&sort=title:desc");
     const matching = await counter();
-    promptAnswer = "Hamilton posts";
     await page.click("#views-btn");
     await page.locator("#menu .m-item", { hasText: "Save current view" }).click();
-    promptAnswer = null;
+    assert(/Keeps: sorted · search/.test(await page.textContent("#popover")), await page.textContent("#popover"));
+    await page.fill("#popover input", "Hamilton posts");
+    await page.click("#view-save");
     assert((await page.textContent("#views-label")) === "Hamilton posts", await page.textContent("#views-label"));
     await go("#table=post&view=table");
     assert((await page.textContent("#views-label")) === "Views", "no view active");
@@ -382,6 +385,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   await step("import CSV and JSON files as draft rows", async () => {
     await go("#table=tag&view=table");
     const before = Number(/of (\d+) rows/.exec(await counter())[1]);
+    assert(await page.locator("#import-btn").isVisible() && /Import/.test(await page.textContent("#import-btn")), "labelled Import button");
     await page.setInputFiles("#import-file", { name: "tags.csv", mimeType: "text/csv", buffer: Buffer.from('id,label,bogus\n1,imported-a,x\n,"imported, b",y\n') });
     await page.waitForSelector("#popover.import:not(.hidden)");
     const text = await page.textContent("#popover");
@@ -402,6 +406,57 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.locator("#grid tbody tr.new").count() === 0, "discarded");
   });
 
+  await step("a failing query shows the error in the grid and flags the filter", async () => {
+    await go("#table=post&view=table");
+    await page.click("#filter-btn");
+    await page.keyboard.type("sql where");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("nope_col > 1");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#empty.error:not(.hidden)");
+    const text = await page.textContent("#empty");
+    assert(/Couldn't load rows/.test(text) && /nope_col/.test(text) && !/No rows match/.test(text), text);
+    assert(await page.locator(".pill.error").count() === 1, "pill flagged");
+    await page.locator("#empty button", { hasText: "Remove SQL filters" }).click();
+    await page.waitForTimeout(600);
+    assert(await page.locator("#empty").isHidden() && await page.locator(".pill").count() === 0, "recovered");
+  });
+
+  await step("Tab leaves the grid; number editor validates as you type; errors can be dismissed", async () => {
+    await go("#table=post&view=table");
+    await cell(0, await colIndex("views")).click();
+    await page.keyboard.press("Tab");
+    assert(await page.evaluate(() => document.activeElement.id !== "grid-wrap"), "Tab moved out of the grid");
+    await cell(1, await colIndex("views")).dblclick();
+    await page.waitForSelector("#popover input[inputmode=decimal]");
+    assert(await page.locator("#popover textarea").count() === 0, "single-line number field");
+    await page.fill("#popover input", "12a");
+    assert(/not a number/.test(await page.textContent("#field-err")), "inline message");
+    assert(await page.locator("#popover button", { hasText: "Save" }).isDisabled(), "Save disabled");
+    await page.fill("#popover input", "1.5");
+    assert(/whole number/.test(await page.textContent("#field-err")), "integer column");
+    await page.fill("#popover input", "12a");
+    await page.mouse.click(5, 700); // leaving an invalid edit explains why nothing changed
+    const err = page.locator(".toast.error", { hasText: "was not changed" });
+    await err.waitFor();
+    await page.waitForTimeout(3000);
+    assert(await err.isVisible(), "errors stay until dismissed");
+    await err.locator("button[aria-label=Dismiss]").click();
+    assert(await page.locator(".toast.error").count() === 0, "dismissed");
+    assert(!(await page.locator("#save-btn").isVisible()), "nothing staged");
+  });
+
+  await step("SQL view shows an empty state and errors in place", async () => {
+    await go("#view=sql");
+    await page.waitForSelector("#sql-editor .cm-editor");
+    await page.locator("#sql-editor .cm-content").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("select * from no_such_table");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await page.waitForSelector("#sql-empty.error:not(.hidden)");
+    assert(/no_such_table/.test(await page.textContent("#sql-empty")), await page.textContent("#sql-empty"));
+  });
+
   await step("sidebar collapses; dark mode; phone width has no horizontal scroll", async () => {
     await go("#table=post&view=table");
     await page.locator("#view-table .sidebar-toggle").click();
@@ -415,6 +470,20 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
       const w = await page.evaluate(() => document.documentElement.scrollWidth);
       assert(w <= 390, `${v} scrollWidth ${w}`);
     }
+  });
+
+  await step("phone: navigation is a drawer that closes after picking a table", async () => {
+    await go("#table=post&view=table");
+    assert((await page.textContent("#table-title")) === "post", "current table named in the toolbar");
+    await page.locator("#view-table .sidebar-toggle").click();
+    assert(await page.locator("#app.drawer-open").count() === 1, "drawer open");
+    await page.waitForTimeout(300); // slide-in transition
+    const tagLink = page.locator("#tables a", { has: page.locator(".t-name", { hasText: /^tag$/ }) });
+    const box = await tagLink.boundingBox();
+    assert(box && box.y + box.height < 800 && box.x >= 0, "table list visible: " + JSON.stringify(box));
+    await tagLink.click();
+    await page.waitForTimeout(500);
+    assert(await page.locator("#app.drawer-open").count() === 0 && (await page.textContent("#table-title")) === "tag", "closed on navigation");
   });
 
   console.log("page errors:", errors);

@@ -36,12 +36,26 @@
   const uid = () => Math.random().toString(36).slice(2, 9);
   const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  const compactFmt = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+  const compact = (n) => (n < 1000 ? String(n) : compactFmt.format(n));
 
+  /** Notices fade after a moment. Errors stay until dismissed or until the view changes. */
   function toast(msg, isError = false) {
-    const t = el("div", { class: "toast" + (isError ? " error" : ""), text: msg });
-    $("#toast").append(t);
-    setTimeout(() => t.remove(), isError ? 7000 : 2600);
+    const box = $("#toast");
+    let t;
+    if (isError) {
+      box.querySelectorAll(".toast.error").forEach((x) => { if (x.dataset.msg === msg) x.remove(); });
+      t = el("div", { class: "toast error", role: "alert", "data-msg": msg },
+        el("span", { text: msg }),
+        el("button", { class: "toast-x", type: "button", "aria-label": "Dismiss", title: "Dismiss", onclick: () => t.remove() }, ico("x")));
+    } else {
+      t = el("div", { class: "toast", text: msg });
+      setTimeout(() => t.remove(), 2600);
+    }
+    box.append(t);
+    while (box.children.length > 4) box.firstElementChild.remove();
   }
+  const clearErrors = () => $("#toast").querySelectorAll(".toast.error").forEach((t) => t.remove());
 
   /* ================================================================ */
   /* state                                                            */
@@ -73,6 +87,8 @@
     anchor: null,
     reqId: 0,
     loadingMore: false,
+    loadError: null, // message of the last failed page load, shown in the grid
+    counts: {}, // entity id -> row count, for the sidebar
     log: [],
   };
   function emptyGroup() { return { kind: "FilterGroup", id: "root", after: "and", filters: [] }; }
@@ -223,8 +239,22 @@
     if (i < 0) return text;
     return [text.slice(0, i), el("mark", { text: text.slice(i, i + q.length) }), text.slice(i + q.length)];
   }
+  const pad2 = (n) => String(n).padStart(2, "0");
+  /** A timestamp column value as a Date, or null when it is not one (date-only columns stay as stored). */
+  function asDate(c, v) {
+    if (!c || c.group !== "datetime" || c.type === "date" || v === null || v === undefined || v === "") return null;
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  /** Local wall-clock time, sortable and readable: 2026-12-10 09:38:05 (milliseconds only when set). */
+  function localStamp(d) {
+    const ms = d.getMilliseconds();
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}${ms ? "." + String(ms).padStart(3, "0") : ""}`;
+  }
   function format(c, v) {
     if (v === null || v === undefined) return el("span", { class: "null", text: "NULL" });
+    const d = asDate(c, v);
+    if (d) return el("span", {}, highlight(localStamp(d)));
     if (v && typeof v === "object" && "$binary" in v) return el("span", { class: "null", text: `<binary ${atob(v.$binary).length} bytes>` });
     if ((c && c.group === "boolean") || typeof v === "boolean") return String(v === true || v === 1 || v === "1" || v === "true" || v === "t");
     const text = typeof v === "object" ? JSON.stringify(v) : String(v);
@@ -281,13 +311,24 @@
       .filter((t) => !q || t.tableName.toLowerCase().includes(q) || t.id.toLowerCase().includes(q))
       .sort((a, b) => a.tableName.localeCompare(b.tableName));
     const nav = $("#tables");
-    nav.replaceChildren(...(list.length ? list.map((t) => el("a", {
-      href: "#", class: S.view === "table" && t.id === S.table ? "active" : "",
-      title: `${t.id} (${t.kind}${t.readOnly ? ", read-only" : ""})`,
-      onclick: (e) => { e.preventDefault(); openTable(t.id); },
-    }, t.tableName)) : [el("div", { class: "none", text: "No matching tables" })]));
+    nav.replaceChildren(...(list.length ? list.map((t) => {
+      const n = S.counts[t.id];
+      return el("a", {
+        href: "#", class: S.view === "table" && t.id === S.table ? "active" : "",
+        title: `${t.id} (${t.kind}${t.readOnly ? ", read-only" : ""})${n >= 0 ? ` · ${plural(n, "row")}` : ""}`,
+        onclick: (e) => { e.preventDefault(); openTable(t.id); },
+      }, el("span", { class: "t-name", text: t.tableName }), n >= 0 ? el("span", { class: "t-count", "aria-hidden": "true", text: compact(n) }) : null);
+    }) : [el("div", { class: "none", text: "No matching tables" })]));
   }
+  const isNarrow = () => window.matchMedia("(max-width: 760px)").matches;
+  const closeDrawer = () => $("#app").classList.remove("drawer-open");
   function toggleSidebar() {
+    // phones: the sidebar is a slide-over drawer
+    if (isNarrow()) {
+      const open = $("#app").classList.toggle("drawer-open");
+      if (open) ($("#tables a.active") || $("#tables a") || $("#side-close")).focus();
+      return;
+    }
     $("#app").classList.toggle("collapsed");
     store.set("collapsed", $("#app").classList.contains("collapsed"));
     if (S.view === "visualizer") requestAnimationFrame(drawLines);
@@ -313,12 +354,14 @@
     if (view === S.view && view !== "table") return;
     if (S.view === "table" && view !== "table" && hasPending() && !confirm("You have unsaved edits. Leave them pending?")) return;
     S.view = view;
+    closeDrawer();
     writeHash(true);
     showView();
   }
   function showView() {
     for (const v of ["table", "visualizer", "console", "sql", "queries"]) $("#view-" + v).classList.toggle("hidden", v !== S.view);
     closeFloating();
+    clearErrors();
     stopInsightsPolling();
     renderSidebar();
     if (S.view === "table") { if (T()) { renderFilterBar(); load(); } else renderEmptyTable(); }
@@ -329,7 +372,7 @@
   }
   function renderEmptyTable() {
     $("#grid").replaceChildren();
-    $("#empty").classList.remove("hidden");
+    $("#empty").classList.remove("hidden", "error");
     $("#empty").textContent = S.meta.tables.length ? "Select a table" : "This DataSource has no entities.";
   }
 
@@ -341,6 +384,9 @@
     S.view = "table";
     S.table = id;
     S.schema = schemaOf(T());
+    S.loadError = null;
+    closeDrawer();
+    clearErrors();
     S.page = 0;
     S.sort = [];
     S.search = opts.search || "";
@@ -386,6 +432,8 @@
       if (id !== S.reqId) return;
       S.rows = append ? S.rows.concat(r.rows) : r.rows;
       S.total = r.filteredRowCount;
+      if (S.loadError) { S.loadError = null; renderFilterBar(); }
+      if (!S.filter.filters.length && !S.search && S.counts[S.table] !== S.total) { S.counts[S.table] = S.total; renderSidebar(); }
       if (!S.infinite && S.page > 0 && !r.rows.length && S.total > 0) {
         S.page = Math.max(0, Math.ceil(S.total / S.size) - 1);
         writeHash();
@@ -393,8 +441,12 @@
       }
     } catch (e) {
       if (id !== S.reqId) return;
-      if (!append) { S.rows = []; S.total = 0; }
-      toast(e.message, true);
+      if (append) toast(e.message, true);
+      else {
+        // shown in place of the rows, so a failed query never reads as "no rows"
+        S.rows = []; S.total = 0; S.loadError = e.message;
+        renderFilterBar();
+      }
     } finally {
       if (id === S.reqId) { $("#refresh-btn").disabled = false; S.loadingMore = false; }
     }
@@ -424,7 +476,9 @@
     $("#views-label").textContent = view ? view.name : "Views";
     $("#views-btn").classList.toggle("active", !!view);
     $("#columns-btn").classList.toggle("active", hiddenKeys().length > 0);
-    $("#filter-btn").classList.toggle("active", S.filter.filters.length > 0 || S.pills.length > 0);
+    renderToolbarFilterState();
+    $("#table-title").textContent = T().tableName;
+    $("#import-btn").classList.toggle("hidden", ro);
     $("#table-note").textContent = T().readOnly ? (T().kind === "view" ? "read-only view" : "read-only (no primary key)") : S.meta.readOnly ? "read-only" : "";
   }
   function renderPager() {
@@ -492,7 +546,7 @@
         const si = S.sort.findIndex((s) => s.column === c.name);
         const sorted = si >= 0 ? S.sort[si].direction : null;
         const pinned = !!gc.pinned;
-        return el("th", { class: pinClass(i), style: pinStyle(i), title: `${c.propertyPath}: ${c.type}${c.dbType && c.dbType !== c.type ? ` (${c.dbType})` : ""}${c.nullable ? " (nullable)" : ""}${c.defaultValue ? ` · default ${c.defaultValue}` : ""}${c.fk ? ` · → ${c.fk.entity}.${c.fk.column}` : ""}` },
+        return el("th", { class: pinClass(i), style: pinStyle(i), title: `${c.propertyPath}: ${c.type}${c.dbType && c.dbType !== c.type ? ` (${c.dbType})` : ""}${c.nullable ? " (nullable)" : ""}${c.defaultValue ? ` · default ${c.defaultValue}` : ""}${c.fk ? ` · → ${c.fk.entity}.${c.fk.column}` : ""}${c.group === "datetime" && c.type !== "date" ? ` · shown in local time (${tzLabel()})` : ""}` },
           el("div", { class: "h" },
             c.isPrimary ? ico("key", "pk") : c.fk ? ico("key", "fk") : isRequired(c) ? el("span", { class: "req", text: "*", title: "required" }) : null,
             sorted ? ico(sorted === "asc" ? "up" : "down", "sorted") : null,
@@ -518,8 +572,28 @@
       body.append(el("tr", { class: dr.kind === "new" ? "new" : selected ? "selected" : "" }, rs, cols.map((gc, ci) => dataCell(dr, r, gc, ci, range, pinClass(ci), pinStyle(ci)))));
     });
     grid.replaceChildren(el("colgroup", {}, widths.map((w) => el("col", { style: { width: w + "px" } }))), el("thead", {}, head), body);
-    $("#empty").classList.toggle("hidden", drs.length > 0);
-    $("#empty").textContent = S.filter.filters.length || S.search ? "No rows match the current filters." : "No rows";
+    grid.classList.toggle("selectable", !ro);
+    renderEmptyNote(drs.length);
+  }
+  const hasSqlFilter = (g) => g.filters.some((f) => f.kind === "SqlFilter" || (f.kind === "FilterGroup" && hasSqlFilter(f)));
+  function renderEmptyNote(shownRows) {
+    const note = $("#empty");
+    const filtered = S.filter.filters.length > 0 || !!S.search;
+    note.classList.toggle("hidden", shownRows > 0 && !S.loadError);
+    note.classList.toggle("error", !!S.loadError);
+    const clearAll = () => { S.pills = []; S.search = ""; syncSearchUi(); applyPills(); };
+    note.style.setProperty("--wrap-w", $("#grid-wrap").clientWidth + "px");
+    if (S.loadError) {
+      note.replaceChildren(el("div", { class: "err-card", role: "alert" },
+        el("div", { class: "err-title" }, ico("err"), "Couldn't load rows"),
+        el("pre", { class: "err-msg", text: S.loadError }),
+        el("div", { class: "err-actions" },
+          hasSqlFilter(S.filter) ? el("button", { class: "btn", onclick: () => { S.pills = S.pills.filter((p) => p.kind !== "SqlFilter"); applyPills(); } }, isMongo() ? "Remove query filters" : "Remove SQL filters") : null,
+          filtered ? el("button", { class: "btn", onclick: clearAll }, "Clear filters and search") : null,
+          el("button", { class: "btn primary", onclick: () => load() }, "Retry"))));
+    } else if (filtered) {
+      note.replaceChildren(el("div", { text: "No rows match the current filters." }), el("button", { class: "btn", onclick: clearAll }, "Clear filters and search"));
+    } else note.replaceChildren(el("div", { text: "No rows" }));
   }
 
   function dataCell(dr, r, gc, ci, range, pinCls, pinSt) {
@@ -545,7 +619,7 @@
     const td = el("td", {
       ...base,
       class: [pinCls, edited && "edited", set && "set", !editable && "readonly", focused && "focus", inRange && "in-range"].filter(Boolean).join(" "),
-      title: asText(v, c).slice(0, 400),
+      title: asDate(c, v) ? `${localStamp(asDate(c, v))} (local, ${tzLabel()})\n${new Date(v).toISOString()} (UTC)` : asText(v, c).slice(0, 400),
       onmousedown: onDown,
       ondblclick: () => editable && beginEdit(r, ci),
     });
@@ -553,7 +627,7 @@
     if (dr.kind === "new" && !set) content = c.isGenerated || c.isManaged || c.defaultValue !== null ? "(default value)" : c.nullable ? "NULL" : c.group === "string" ? "(empty string)" : "(required)";
     else content = format(c, v);
     if (c.fk && v !== null && v !== undefined && dr.kind === "row") {
-      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("button", { class: "go", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: () => followFk(c, v) }, ico("arrow"))));
+      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("button", { class: "go fk-go", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: () => followFk(c, v) }, ico("arrow"))));
     } else td.append(content);
     return td;
   }
@@ -743,6 +817,8 @@
     }
     let input;
     let read;
+    let saveBtn = null;
+    const errLine = el("div", { class: "field-err", id: "field-err", "aria-live": "polite" });
     if (c.group === "datetime") {
       const dateOnly = c.type === "date";
       input = el("input", { type: dateOnly ? "date" : "datetime-local", step: "0.001", value: toLocalInput(current, !dateOnly), "aria-label": c.name });
@@ -751,19 +827,48 @@
         el("div", { class: "note", text: dateOnly ? "" : `Editing in local time (${tzLabel()})` })),
         foot(el("button", { type: "button", onclick: () => commit(dateOnly ? toLocalInput(new Date(), false) : new Date().toISOString()) }, "Now"), el("button", { type: "button", onclick: () => commit(read()) }, el("kbd", {}, "↵"), "Save")));
     } else {
-      input = el("textarea", { rows: c.group === "json" ? 8 : 1, spellcheck: "false", "aria-label": c.name });
+      const numeric = c.group === "numeric";
+      input = numeric
+        ? el("input", { type: "text", inputmode: "decimal", autocomplete: "off", spellcheck: "false", "aria-label": c.name, "aria-describedby": "field-err" })
+        : el("textarea", { rows: c.group === "json" ? 8 : 1, spellcheck: "false", "aria-label": c.name, "aria-describedby": "field-err" });
       input.value = initialText ?? (c.group === "json" && typeof current === "string" ? prettyJson(current) : asText(current, c));
-      read = () => input.value;
-      const auto = () => { if (c.group !== "json") { input.style.height = "auto"; input.style.height = Math.min(300, input.scrollHeight + 2) + "px"; } };
-      input.addEventListener("input", auto);
-      pop.replaceChildren(el("div", { class: "pv-body" }, input), foot(el("button", { type: "button", onclick: () => trySave() }, el("kbd", {}, "↵"), "Save"), c.group === "json" ? null : el("span", {}, el("kbd", {}, "⇧↵"), " newline")));
+      // an emptied number means NULL when the column allows it
+      read = () => (numeric ? (input.value.trim() === "" && c.nullable ? null : input.value.trim()) : input.value);
+      const auto = () => { if (!numeric && c.group !== "json") { input.style.height = "auto"; input.style.height = Math.min(300, input.scrollHeight + 2) + "px"; } };
+      input.addEventListener("input", () => { auto(); if (errLine.textContent || c.group === "json" || numeric) validate(); });
+      saveBtn = el("button", { type: "button", onclick: () => trySave() }, el("kbd", {}, "↵"), "Save");
+      pop.replaceChildren(el("div", { class: "pv-body" }, input, errLine),
+        foot(saveBtn, numeric || c.group === "json" ? null : el("span", {}, el("kbd", {}, "⇧↵"), " newline")));
       setTimeout(auto, 0);
     }
-    const trySave = () => {
-      const v = read();
-      if (c.group === "json" && v !== null && v !== "") { try { JSON.parse(v); } catch (e) { toast("Invalid JSON: " + e.message, true); return; } }
-      if (c.group === "numeric" && v !== null && v !== "" && Number.isNaN(Number(v))) { toast(`"${v}" is not a number`, true); return; }
-      commit(v);
+    /** What is wrong with the typed value, shown under the field as you type ("" when it is fine). */
+    function problem() {
+      const raw = input.value.trim();
+      if (c.group === "json") {
+        if (!raw) return "";
+        try { JSON.parse(raw); return ""; } catch (e) { return "Invalid JSON: " + e.message; }
+      }
+      if (c.group === "numeric") {
+        if (!raw) return c.nullable || dr.kind === "new" ? "" : "Enter a number";
+        if (!/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(raw)) return `“${raw}” is not a number`;
+        if ((INT_TYPE.test(c.type) || INT_TYPE.test(c.dbType || "")) && !/^[-+]?\d+$/.test(raw)) return "Enter a whole number";
+      }
+      return "";
+    }
+    function validate() {
+      const p = problem();
+      errLine.textContent = p;
+      input.setAttribute("aria-invalid", p ? "true" : "false");
+      if (saveBtn) saveBtn.disabled = !!p;
+      return !p;
+    }
+    const trySave = (leaving = false) => {
+      if (!validate()) {
+        if (leaving) toast(`${c.name} was not changed: ${problem()}`, true);
+        else input.focus();
+        return;
+      }
+      commit(read());
     };
     input.addEventListener("keydown", (e) => {
       e.stopPropagation();
@@ -771,12 +876,13 @@
       else if (e.key === "Enter" && (c.group !== "json" ? !e.shiftKey : e.ctrlKey || e.metaKey)) { e.preventDefault(); trySave(); }
       else if (e.key === "Tab") { e.preventDefault(); trySave(); moveFocus(0, e.shiftKey ? -1 : 1); }
     });
-    floatingOnClose = () => { if (!done) trySave(); };
+    floatingOnClose = () => { if (!done) trySave(true); };
     place(pop, td, { width: Math.max(280, Math.min(460, td.offsetWidth + 80)) });
     input.focus();
     if (initialText !== undefined && input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
     else if (input.select) input.select();
   }
+  const INT_TYPE = /^(tinyint|smallint|mediumint|int|integer|bigint|int2|int4|int8|serial|smallserial|bigserial)$/;
   function prettyJson(s) { try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s; } }
 
   /* ---------- keyboard navigation, copy & paste ---------- */
@@ -797,7 +903,6 @@
     const k = e.key;
     const nav = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
     if (nav[k]) { e.preventDefault(); moveFocus(mod ? nav[k][0] * 99999 : nav[k][0], mod ? nav[k][1] * 99999 : nav[k][1], e.shiftKey); return; }
-    if (k === "Tab") { e.preventDefault(); moveFocus(0, e.shiftKey ? -1 : 1); return; }
     if (k === "Home") { e.preventDefault(); moveFocus(mod ? -99999 : 0, -99999, e.shiftKey); return; }
     if (k === "End") { e.preventDefault(); moveFocus(mod ? 99999 : 0, 99999, e.shiftKey); return; }
     if (k === "PageDown") { e.preventDefault(); moveFocus(15, 0); return; }
@@ -977,17 +1082,45 @@
     store.set("views", S.views);
     renderToolbar();
   }
+  /** Name the current view in a popover anchored to the Views button (Enter saves, Esc cancels). */
   function saveCurrentView() {
     const active = activeView();
-    const name = (prompt("Name this view. It keeps the filters, sort, search and hidden columns.", active ? active.name : "") || "").trim();
-    if (!name) return;
-    const exists = savedViews().some((v) => v.name === name);
-    if (exists && !(active && active.name === name) && !confirm(`Replace the saved view “${name}”?`)) return;
-    const list = savedViews().filter((v) => v.name !== name);
-    list.push({ name, ...clone(currentView()) });
-    list.sort((a, b) => a.name.localeCompare(b.name));
-    storeViews(list);
-    toast(`Saved view “${name}”`);
+    const pop = $("#popover");
+    closeFloating();
+    const input = el("input", { type: "text", value: active ? active.name : "", placeholder: "View name", "aria-label": "View name", maxlength: "80", autocomplete: "off" });
+    const btn = el("button", { type: "button", class: "btn primary", id: "view-save" });
+    const sync = () => {
+      const name = input.value.trim();
+      btn.textContent = savedViews().some((v) => v.name === name) ? "Replace view" : "Save view";
+      btn.disabled = !name;
+    };
+    const submit = () => {
+      const name = input.value.trim();
+      if (!name) return;
+      const list = savedViews().filter((v) => v.name !== name);
+      list.push({ name, ...clone(currentView()) });
+      list.sort((a, b) => a.name.localeCompare(b.name));
+      closeFloating();
+      storeViews(list);
+      toast(`Saved view “${name}”`);
+    };
+    btn.onclick = submit;
+    input.addEventListener("input", sync);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); submit(); }
+      else if (e.key === "Escape") { e.preventDefault(); closeFloating(); }
+    });
+    pop.replaceChildren(
+      el("div", { class: "pv-body" },
+        el("div", { class: "imp-head", text: active ? `Update “${active.name}” or save a copy` : `Save this view of ${T().tableName}` }),
+        input,
+        el("div", { class: "note", text: `Keeps: ${describeView(currentView())}.` })),
+      el("div", { class: "pv-foot" }, el("button", { type: "button", class: "btn", onclick: () => closeFloating() }, "Cancel"), btn));
+    sync();
+    floatingOnClose = null;
+    place(pop, $("#views-btn"), { width: 320 });
+    input.focus();
+    input.select();
   }
   function applyView(v) {
     if (!confirmDiscard()) return;
@@ -1029,25 +1162,26 @@
 
   /* ---------- export & import ---------- */
   const IMPORT_MAX_ROWS = 5000;
-  function openDataMenu() {
+  function openExportMenu() {
     const m = $("#menu");
     const what = S.filter.filters.length || S.search ? `${plural(S.total, "matching row")}` : `all ${plural(S.total, "row")}`;
     m.replaceChildren(el("div", { class: "m-items" },
       el("div", { class: "m-group", text: `Export ${what}` }),
       el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable("csv"); } }, ico("download"), el("span", { text: "CSV" }), el("span", { class: "hint", text: `${T().tableName}.csv` })),
-      el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable("json"); } }, ico("download"), el("span", { text: "JSON" }), el("span", { class: "hint", text: `${T().tableName}.json` })),
-      isReadOnly() ? null : [
-        el("div", { class: "m-sep" }),
-        el("div", { class: "m-group", text: "Import" }),
-        el("button", { class: "m-item", onclick: () => { closeFloating(); const f = $("#import-file"); f.value = ""; f.click(); } }, ico("upload"), el("span", { text: "Rows from a CSV, TSV or JSON file…" })),
-      ]));
+      el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable("json"); } }, ico("download"), el("span", { text: "JSON" }), el("span", { class: "hint", text: `${T().tableName}.json` }))));
     floatingOnClose = null;
-    place(m, $("#data-btn"), { width: 320 });
+    place(m, $("#export-btn"), { width: 300 });
+  }
+  function pickImportFile() {
+    if (isReadOnly()) return;
+    const f = $("#import-file");
+    f.value = "";
+    f.click();
   }
   /** Downloads every row of the current view (filters, search and sort applied), with all columns. */
   async function exportTable(format) {
     const t = T();
-    const btn = $("#data-btn");
+    const btn = $("#export-btn");
     btn.disabled = true;
     try {
       const r = await call("export", { table: t.id, sortOrder: S.sort, filter: S.filter, search: S.search || undefined });
@@ -1159,7 +1293,7 @@
         el("button", { type: "button", class: "btn primary", id: "import-confirm", onclick: add }, `Add ${plural(records.length, "draft row")}`))));
     pop.classList.add("import");
     floatingOnClose = null;
-    place(pop, $("#data-btn"), { width: 400 });
+    place(pop, $("#import-btn"), { width: 400 });
     $("#import-confirm").focus();
   }
 
@@ -1199,6 +1333,7 @@
       const n = pendingRows();
       resetPending();
       toast(`Saved ${plural(n, "row")}`);
+      loadCounts([t.id]);
       await load();
     } catch (e) {
       toast(e.message, true);
@@ -1213,6 +1348,7 @@
     try {
       const r = await call("delete", { table: S.table, rows: [...S.selected].map((ri) => pkOf(S.rows[ri])) });
       toast(`Deleted ${plural(r.affected, "row")}`);
+      loadCounts([S.table]);
       resetPending();
       await load();
     } catch (e) {
@@ -1337,8 +1473,9 @@
       const remove = el("button", { class: "remove", title: "Remove filter", "aria-label": "Remove filter", onclick: () => { S.pills.splice(i, 1); applyPills(); } }, ico("x"));
       const apply = el("button", { class: "apply", title: "Apply filter (Enter)", "aria-label": "Apply filter", onclick: () => applyPills() }, ico("check"));
       if (p.kind === "SqlFilter") {
-        nodes.push(el("div", { class: "pill" + (p.dirty ? " dirty" : ""), "data-id": p.id },
-          el("span", { class: "col" }, ico("code"), isMongo() ? "QUERY" : "WHERE"),
+        const failed = !!S.loadError && !p.dirty && S.filter.filters.some((f) => f.id === p.id);
+        nodes.push(el("div", { class: "pill" + (p.dirty ? " dirty" : "") + (failed ? " error" : ""), "data-id": p.id, title: failed ? S.loadError : null },
+          el("span", { class: "col" }, ico(failed ? "err" : "code"), isMongo() ? "QUERY" : "WHERE"),
           el("input", { class: "val sqlv", type: "text", value: p.sql, placeholder: isMongo() ? "{ views: { $gt: 100 } }" : `"views" > 100`, "aria-label": isMongo() ? "Mongo query document" : "SQL WHERE clause", spellcheck: "false",
             oninput: (e) => { p.sql = e.target.value; p.dirty = true; e.target.closest(".pill").classList.add("dirty"); },
             onkeydown: (e) => { if (e.key === "Enter") applyPills(); } }),
@@ -1361,7 +1498,17 @@
     bar.replaceChildren(...nodes);
     renderToolbarFilterState();
   }
-  function renderToolbarFilterState() { if (T()) $("#filter-btn").classList.toggle("active", S.filter.filters.length > 0 || S.pills.length > 0); }
+  /** Applied filters show as a count on the filter button (not a ring, which reads as keyboard focus). */
+  function renderToolbarFilterState() {
+    if (!T()) return;
+    const count = (g) => g.filters.reduce((n, f) => n + (f.kind === "FilterGroup" ? count(f) : 1), 0);
+    const n = count(S.filter);
+    const badge = $("#filter-count");
+    badge.textContent = n ? String(n) : "";
+    badge.classList.toggle("hidden", !n);
+    $("#filter-btn").classList.toggle("active", n > 0);
+    $("#filter-btn").setAttribute("aria-label", n ? `Add filter (${plural(n, "filter")} applied)` : "Add filter");
+  }
   function applyPills() {
     if (!confirmDiscard()) return;
     // a pill is applied once it is complete; an empty value only makes sense for text columns
@@ -1449,23 +1596,25 @@
       stage.append(card);
     }
     applyTransform();
-    requestAnimationFrame(() => { if (!vz.fitted) { fitView(); vz.fitted = true; } drawLines(); });
+    requestAnimationFrame(() => { if (!vz.fitted) { fitView(true); vz.fitted = true; } drawLines(); });
   }
   function hl(id, on) {
     document.querySelectorAll("#viz-lines path").forEach((p) => { if (p.dataset.a === id || p.dataset.b === id) p.classList.toggle("hl", on); });
     document.querySelectorAll(`.erd[data-id="${CSS.escape(id)}"]`).forEach((c) => c.classList.toggle("hl", on));
   }
   function applyTransform() { $("#viz-stage").style.transform = `translate(${vz.x}px, ${vz.y}px) scale(${vz.k})`; }
-  function fitView() {
+  function fitView(readable = false) {
     const cards = [...document.querySelectorAll("#viz-stage .erd")];
     if (!cards.length) return;
     const minX = Math.min(...cards.map((c) => c.offsetLeft)), minY = Math.min(...cards.map((c) => c.offsetTop));
     const maxX = Math.max(...cards.map((c) => c.offsetLeft + c.offsetWidth)), maxY = Math.max(...cards.map((c) => c.offsetTop + c.offsetHeight));
     const box = $("#viz").getBoundingClientRect();
-    const k = Math.min(1.2, Math.max(0.25, Math.min((box.width - 80) / (maxX - minX || 1), (box.height - 80) / (maxY - minY || 1))));
+    const fit = Math.min(1.2, Math.max(0.25, Math.min((box.width - 80) / (maxX - minX || 1), (box.height - 80) / (maxY - minY || 1))));
+    const k = readable ? Math.max(fit, 0.8) : fit;
     vz.k = k;
     vz.x = (box.width - (maxX - minX) * k) / 2 - minX * k;
-    vz.y = (box.height - (maxY - minY) * k) / 2 - minY * k;
+    // when the diagram is taller than the view at a readable zoom, start at its top
+    vz.y = k > fit && (maxY - minY) * k > box.height - 80 ? 40 - minY * k : (box.height - (maxY - minY) * k) / 2 - minY * k;
     applyTransform();
   }
   function zoomAt(factor, cx, cy) {
@@ -1704,6 +1853,11 @@
         el("tbody", {}, r.rows.slice(0, 5000).map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c])))))));
       $("#sql-status").textContent = `${r.rows.length ? plural(r.rows.length, "row") + (r.rows.length > 5000 ? " (showing 5,000)" : "") : "Done" + (r.rowCount ? ` · ${r.rowCount} affected` : "")} · ${r.durationMs} ms${sel && sel.trim() ? " · selection" : ""}`;
       $("#sql-export").disabled = !r.rows.length;
+      $("#sql-export").title = r.rows.length ? "" : "The last statement returned no rows";
+      const empty = $("#sql-empty");
+      empty.classList.remove("error");
+      empty.classList.toggle("hidden", r.rows.length > 0);
+      empty.replaceChildren(r.rowCount ? `Done. ${plural(r.rowCount, "row")} affected.` : "The statement returned no rows.");
       const h = store.get(historyKey(), []).filter((q) => q !== sql);
       h.unshift(sql);
       store.set(historyKey(), h.slice(0, 50));
@@ -1712,7 +1866,10 @@
       $("#sql-status").textContent = "";
       $("#sql-grid").replaceChildren();
       $("#sql-export").disabled = true;
-      toast(e.message, true);
+      const empty = $("#sql-empty");
+      empty.classList.remove("hidden");
+      empty.classList.add("error");
+      empty.replaceChildren(el("div", { class: "err-title" }, ico("err"), isMongo() ? "The command failed" : "The query failed"), el("pre", { class: "err-msg", text: e.message }));
     } finally {
       $("#sql-run").disabled = false;
     }
@@ -1774,13 +1931,16 @@
   /* ================================================================ */
   function wire() {
     document.querySelectorAll(".sidebar-toggle").forEach((b) => (b.onclick = toggleSidebar));
+    $("#scrim").onclick = closeDrawer;
+    $("#side-close").onclick = closeDrawer;
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("#app").classList.contains("drawer-open")) closeDrawer(); });
     wireSidebarResize();
     document.querySelectorAll("#views a").forEach((a) => (a.onclick = (e) => { e.preventDefault(); setView(a.dataset.view); }));
     $("#schema").onchange = (e) => { S.schema = e.target.value; renderSidebar(); if (S.view === "visualizer") { vz.fitted = false; renderErd(); } };
     $("#tables-search-btn").onclick = () => { const w = $("#tables-search-wrap"); w.classList.toggle("hidden"); if (!w.classList.contains("hidden")) $("#tables-search").focus(); else { $("#tables-search").value = ""; renderSidebar(); } };
     $("#tables-search").addEventListener("input", renderSidebar);
     $("#tables-search").addEventListener("keydown", (e) => { if (e.key === "Escape") { $("#tables-search").value = ""; $("#tables-search-wrap").classList.add("hidden"); renderSidebar(); } });
-    $("#tables-refresh").onclick = async () => { await bootMeta(); renderSchemas(); renderSidebar(); toast("Tables refreshed"); };
+    $("#tables-refresh").onclick = async () => { await bootMeta(); S.counts = {}; renderSchemas(); renderSidebar(); loadCounts(); toast("Tables refreshed"); };
 
     $("#search-btn").onclick = () => { $("#search-field").classList.remove("hidden"); $("#search-btn").classList.add("hidden"); $("#search").focus(); };
     const runSearch = debounce(() => { if (!T() || !confirmDiscard()) return; S.search = $("#search").value; S.page = 0; resetPending(); writeHash(); load(); }, 300);
@@ -1797,7 +1957,8 @@
     $("#duplicate-btn").onclick = duplicateSelected;
     $("#views-btn").onclick = () => T() && openViewsMenu();
     $("#columns-btn").onclick = () => T() && openColumnsMenu();
-    $("#data-btn").onclick = () => T() && openDataMenu();
+    $("#export-btn").onclick = () => T() && openExportMenu();
+    $("#import-btn").onclick = () => T() && pickImportFile();
     $("#import-file").addEventListener("change", onImportFile);
     $("#refresh-btn").onclick = () => T() && confirmDiscard() && (resetPending(), load());
 
@@ -1833,7 +1994,9 @@
     document.addEventListener("paste", onPaste);
     window.addEventListener("resize", debounce(() => { closeFloating(); if (S.view === "visualizer") drawLines(); if (S.view === "table" && T()) renderGrid(); }, 100));
     window.addEventListener("hashchange", () => {
+      const before = S.table;
       readHash();
+      if (S.table !== before) $("#grid-wrap").scrollTo(0, 0);
       if (!S.table || !T()) S.table = firstTable();
       resetPending();
       pillsFromFilter();
@@ -1847,6 +2010,10 @@
   function firstTable() {
     const inSchema = S.meta.tables.filter((t) => !S.schema || schemaOf(t) === S.schema).sort((a, b) => a.tableName.localeCompare(b.tableName));
     return (inSchema.find((t) => t.kind === "entity") || inSchema[0] || S.meta.tables[0] || {}).id || null;
+  }
+  /** Row counts for the sidebar: best effort, in the background. */
+  function loadCounts(tables) {
+    call("count", tables ? { tables } : {}).then((c) => { Object.assign(S.counts, c); renderSidebar(); }, () => undefined);
   }
   async function bootMeta() {
     S.meta = await call("introspect");
@@ -1868,7 +2035,8 @@
     $("#nav-queries").classList.toggle("hidden", !S.caps.insights);
     $("#drift-btn").classList.toggle("hidden", S.caps.schemaDiff === false);
     if (isMongo()) {
-      $("#nav-sql").textContent = "Query";
+      $("#nav-sql .nav-label").textContent = "Query";
+      $("#sql-empty").replaceChildren("Run a command to see its results here. ", el("kbd", {}, "Ctrl/⌘"), " + ", el("kbd", {}, "Enter"), " runs it.");
       $("#sql-run").replaceChildren(ico("play"), " Run");
     }
     readHash();
@@ -1879,6 +2047,7 @@
     syncSearchUi();
     writeHash();
     showView();
+    loadCounts();
     // surface schema drift on the Visualizer button without opening it
     if (S.caps.schemaDiff !== false) loadDrift(false).catch(() => undefined);
   }

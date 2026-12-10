@@ -14,6 +14,7 @@
         <div class="brand">
           <svg class="logo" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1l6 7-6 7-6-7z" /></svg>
           <span class="brand-name">TypeORM Studio</span>
+          <button class="icon-btn bare" id="side-close" aria-label="Close navigation" title="Close navigation"><span class="ico ico-x"></span></button>
         </div>
         <label class="schema-select">
           <span>Schema:</span>
@@ -23,10 +24,10 @@
         <div class="side-section">
           <div class="side-head"><span class="ico ico-grid"></span><span>Studio</span></div>
           <nav class="side-links" id="views">
-            <a href="#" data-view="visualizer">Visualizer</a>
-            <a href="#" data-view="console">Console</a>
-            <a href="#" data-view="sql" id="nav-sql">SQL</a>
-            <a href="#" data-view="queries" id="nav-queries">Queries</a>
+            <a href="#" data-view="visualizer"><span class="ico ico-diagram"></span>Visualizer</a>
+            <a href="#" data-view="console"><span class="ico ico-terminal"></span>Console</a>
+            <a href="#" data-view="sql" id="nav-sql"><span class="ico ico-code"></span><span class="nav-label">SQL</span></a>
+            <a href="#" data-view="queries" id="nav-queries"><span class="ico ico-activity"></span>Queries</a>
           </nav>
         </div>
 
@@ -46,12 +47,14 @@
         <div class="side-foot muted" id="conn"></div>
         <div id="sidebar-resizer" aria-hidden="true"></div>
       </aside>
+      <div id="scrim" aria-hidden="true"></div>
 
       <main id="main">
         <!-- ================= TABLE VIEW ================= -->
         <section id="view-table" class="view">
           <header class="toolbar">
             <button class="icon-btn sidebar-toggle" aria-label="Toggle navigation" title="Toggle navigation"><span class="ico ico-sidebar"></span></button>
+            <span class="toolbar-title" id="table-title"></span>
             <div class="search-box" id="search-box">
               <button class="icon-btn" id="search-btn" aria-label="Search rows" title="Search rows"><span class="ico ico-search"></span></button>
               <div class="search-field hidden" id="search-field">
@@ -60,7 +63,7 @@
               </div>
             </div>
             <div class="menu-anchor">
-              <button class="btn" id="filter-btn" aria-label="Add filter" aria-haspopup="menu"><span class="ico ico-filter"></span><span class="ico ico-chevron"></span></button>
+              <button class="btn" id="filter-btn" aria-label="Add filter" aria-haspopup="menu"><span class="ico ico-filter"></span><span class="badge count hidden" id="filter-count"></span><span class="ico ico-chevron"></span></button>
             </div>
             <button class="btn" id="insert-btn">Insert row</button>
             <div class="menu-anchor hidden" id="copy-wrap">
@@ -73,8 +76,9 @@
             <span class="spacer"></span>
             <span class="muted small" id="table-note"></span>
             <button class="btn" id="views-btn" aria-haspopup="menu" title="Saved views"><span class="ico ico-bookmark"></span><span id="views-label">Views</span><span class="ico ico-chevron"></span></button>
-            <button class="icon-btn" id="columns-btn" aria-haspopup="menu" aria-label="Show or hide columns" title="Show or hide columns"><span class="ico ico-eye"></span></button>
-            <button class="icon-btn" id="data-btn" aria-haspopup="menu" aria-label="Export or import rows" title="Export or import rows"><span class="ico ico-download"></span></button>
+            <button class="btn" id="columns-btn" aria-haspopup="menu" aria-label="Columns" title="Show or hide columns"><span class="ico ico-eye"></span><span class="tb-label">Columns</span></button>
+            <button class="btn" id="export-btn" aria-haspopup="menu" aria-label="Export" title="Export rows as CSV or JSON"><span class="ico ico-download"></span><span class="tb-label">Export</span></button>
+            <button class="btn" id="import-btn" aria-label="Import" title="Import rows from a CSV, TSV or JSON file"><span class="ico ico-upload"></span><span class="tb-label">Import</span></button>
             <input type="file" id="import-file" class="hidden" accept=".csv,.tsv,.json,text/csv,text/tab-separated-values,application/json" aria-hidden="true" tabindex="-1" />
             <button class="icon-btn" id="refresh-btn" aria-label="Refresh table" title="Refresh table"><span class="ico ico-refresh"></span></button>
           </header>
@@ -151,8 +155,8 @@
             <div id="sql-editor"></div>
           </div>
           <div class="sql-result">
-            <div class="sql-status"><span id="sql-status" class="muted"></span><span class="spacer"></span><button class="btn" id="sql-export" disabled>Export CSV</button></div>
-            <div class="sql-grid-wrap"><table id="sql-grid" class="plain-grid"></table></div>
+            <div class="sql-status"><span id="sql-status" class="muted"></span><span class="spacer"></span><button class="btn" id="sql-export" disabled title="Run a query first">Export CSV</button></div>
+            <div class="sql-grid-wrap"><table id="sql-grid" class="plain-grid"></table><div id="sql-empty" class="empty-note">Run a query to see its results here. <kbd>Ctrl/⌘</kbd> + <kbd>Enter</kbd> runs it.</div></div>
           </div>
         </section>
 

@@ -26,6 +26,41 @@ All notable changes to this project are listed here. The format follows
 
 ### Changed
 
+- A query that fails now shows its error in place of the rows, with buttons to
+  remove SQL filters, clear filters or retry; the failing SQL filter pill turns
+  red. Before, the grid read "No rows match the current filters" while the
+  error showed briefly in a pop-up.
+- Error messages stay until dismissed (they have a close button) and are
+  cleared when you switch views. Other notices still fade after a moment.
+- Tab now moves out of the grid instead of between cells, so the pager and
+  everything after the grid can be reached from the keyboard. Arrow keys
+  still move between cells, and Tab in an open editor still saves and moves on.
+- On phones the sidebar is a slide-over drawer, and the toolbar names the
+  open table. Before, the table list was cut off.
+- Column types, NULL and other secondary text use a darker grey that meets
+  the WCAG AA contrast ratio (4.8:1, was 2.6:1). Small icon buttons are 26px.
+- Number cells open a single-line field that reports invalid numbers (and
+  non-whole numbers for integer columns) as you type, with Save disabled until
+  the value is valid. JSON is checked as you type too.
+- Timestamps are shown in local time (`2026-12-10 09:38:05`), matching the
+  date editor, with the UTC value in the tooltip. Copy, export and the stored
+  values are unchanged.
+- The **→** button in foreign-key cells appears on row hover or focus, and
+  relation buttons are lighter. A checkbox outline shows where to select rows.
+- The filter button shows the number of applied filters, and "active" toolbar
+  buttons use a filled style instead of the keyboard-focus ring.
+- **Export** and **Import** are separate, labelled buttons (Import used to
+  hide behind a download icon), and **Columns** is labelled too. The labels
+  collapse to icons when the toolbar is narrow.
+- Saving a view uses an in-app dialog that lists what the view keeps, instead
+  of the browser's prompt.
+- The sidebar shows each table's row count, and the Studio views use the UI
+  font with icons. The SQL view explains its empty results area and shows
+  query errors in place. The Visualizer opens at a readable zoom (the fit
+  button still fits everything).
+
+### Changed
+
 - Development dependencies updated: `@codemirror/commands` 6.11.2,
   `@codemirror/lint` 6.9.8, `@codemirror/view` 6.44.2, `@types/node` 26.6.11,
   `mysql2` 3.26.1 and `better-sqlite3` 13.2.0.
