@@ -326,6 +326,30 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(json.name === "post.json" && rows.length === n && "title" in rows[0], `${json.name} ${rows.length}`);
   });
 
+  await step("exported CSV files neutralise spreadsheet formulas; JSON keeps values exact", async () => {
+    await go("#table=tag&view=table");
+    const lc = await colIndex("label");
+    const original = (await cell(0, lc).textContent()).trim();
+    const setLabel = async (v) => {
+      await cell(0, lc).dblclick();
+      await page.fill("#popover textarea", v);
+      await page.keyboard.press("Enter");
+      await page.click("#save-btn");
+      await page.waitForTimeout(600);
+    };
+    await setLabel('=HYPERLINK("http://evil.test","x")');
+    const grab = async (ext) => {
+      await page.click("#export-btn");
+      const [dl] = await Promise.all([page.waitForEvent("download"), page.locator("#menu .m-item", { hasText: `tag.${ext}` }).click()]);
+      return fs.readFileSync(await dl.path(), "utf8");
+    };
+    const csv = await grab("csv");
+    assert(csv.includes(`"'=HYPERLINK(""http://evil.test"",""x"")"`), "formula neutralised: " + csv.split("\n").slice(0, 3).join(" | "));
+    const json = JSON.parse(await grab("json"));
+    assert(json.some((r) => r.label === '=HYPERLINK("http://evil.test","x")'), "JSON unchanged");
+    await setLabel(original);
+  });
+
   await step("columns menu hides columns, persists, and shows them again", async () => {
     await go("#table=post&view=table");
     const heads = () => page.$$eval("#grid thead th .name", (n) => n.map((x) => x.textContent));
