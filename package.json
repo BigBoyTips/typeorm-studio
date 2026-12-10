@@ -68,12 +68,12 @@
     "better-sqlite3": "^13.2.0",
     "codemirror": "^6.0.2",
     "esbuild": "^0.28.2",
-    "mongodb": "^6.22.0",
-    "mssql": "^11.0.2",
+    "mongodb": "^7.10.0",
+    "mssql": "^12.8.4",
     "mysql2": "^3.26.1",
     "pg": "^8.23.1",
     "tsx": "^4.23.15",
-    "typeorm": "^0.3.31",
+    "typeorm": "^1.1.4",
     "typescript": "5.6"
   },
   "bin": {
@@ -85,7 +85,7 @@
     "CHANGELOG.md"
   ],
   "peerDependencies": {
-    "typeorm": "^0.3.0"
+    "typeorm": "^0.3.31 || ^1.0.0"
   },
   "engines": {
     "node": ">=20"

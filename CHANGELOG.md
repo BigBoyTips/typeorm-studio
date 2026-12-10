@@ -35,6 +35,18 @@ All notable changes to this project are listed here. The format follows
   view hides its Reset button there.
 - A request body over 10 MiB now gets a 413 response instead of a dropped
   connection.
+- **Breaking: the `typeorm` peer dependency is now `^0.3.31 || ^1.0.0`**
+  (it was `^0.3.0`). TypeORM releases before 0.3.31 have published advisories:
+  SQL injection through `repository.save`/`update` (GHSA-q2pj-6v73-8rgj, high),
+  SQL injection in update/soft-delete `orderBy` on MySQL/MariaDB
+  (GHSA-9ggv-8w38-r7pm) and code injection in `migration:generate`
+  (GHSA-2rp8-mm9q-fp49). Upgrade TypeORM in your project if npm reports a
+  peer conflict.
+- **TypeORM 1.x is supported.** TypeORM 0.3 pins the MongoDB driver to 6.x or
+  older, which has a critical advisory (GHSA-qmhq-mh7j-xr7c: SRV records can
+  redirect database traffic). MongoDB projects should move to TypeORM 1 with
+  `mongodb` 7.8 or newer. Studio's own development setup now uses TypeORM 1.1
+  and `mongodb` 7.10, and `pnpm audit` reports no known vulnerabilities.
 
 ### Added
 
