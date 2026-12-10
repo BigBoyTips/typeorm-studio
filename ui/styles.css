@@ -430,3 +430,17 @@ pre.ddl { background: var(--bg-2); border: 1px solid var(--border); border-radiu
   #drift-panel { position: absolute; right: 0; top: 0; bottom: 0; width: min(360px, 90vw); z-index: 6; }
   .viz-body { position: relative; }
 }
+
+/* joined (related-row) columns */
+.ico-link { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7'/%3E%3Cpath d='M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7'/%3E%3C/svg%3E"); }
+#grid th.joined { background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-2, var(--bg))); }
+#grid th.joined .jn { color: var(--accent); width: 13px; height: 13px; }
+#grid th.joined .via { color: var(--muted); font-weight: 400; }
+#grid td.joined { background: color-mix(in srgb, var(--accent-soft) 30%, transparent); }
+.menu .jn-rel .ico-chevron { transform: rotate(-90deg); transition: transform .12s; }
+.menu .jn-rel .ico-chevron.open { transform: none; }
+.menu .m-items.jn { max-height: min(460px, 70vh); }
+.menu .jn-search { width: calc(100% - 12px); margin: 2px 6px 6px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; font-size: 12px; }
+.menu .m-empty { padding: 8px 10px; color: var(--muted); font-size: 12px; }
+.menu .jn-note { padding: 4px 10px 6px; font-size: 11px; line-height: 1.4; }
+#grid td.joined.readonly { color: var(--fg); }

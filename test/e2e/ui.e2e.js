@@ -390,6 +390,62 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await page.textContent("#views-label")) === "Views", "label reset");
   });
 
+  await step("joined columns: post LEFT JOIN author → pick columns, sort, filter, export, remove", async () => {
+    await go("#table=post&view=table");
+    const heads = () => page.$$eval("#grid thead th .name", (n) => n.map((x) => x.textContent));
+    await page.click("#columns-btn");
+    await page.locator("#menu .m-item", { hasText: "Join related columns" }).click();
+    await page.locator("#menu .jn-rel", { hasText: /^author/ }).first().click();
+    await page.check("#menu input[aria-label='Show author.name']");
+    await page.waitForSelector("#grid th.joined");
+    await page.check("#menu input[aria-label='Show author.email']");
+    await page.waitForFunction(() => document.querySelectorAll("#grid th.joined").length === 2);
+    await page.keyboard.press("Escape");
+    assert(await page.locator("#menu:not(.hidden)").count() === 0, "Escape closes the menu");
+    const h = await heads();
+    assert(h.indexOf("author.name") === h.indexOf("authorId") + 1, "joined columns follow their foreign key: " + h.join(","));
+    assert(decodeURIComponent(await page.evaluate(() => location.hash)).includes("join=author.name,author.email"), "joins are in the URL");
+    const nc = await colIndex("author.name");
+    assert(/\w/.test(await cell(0, nc).textContent()), "joined value shown");
+    // read-only: double-click opens no editor
+    await cell(0, nc).dblclick();
+    assert(await page.locator("#popover:not(.hidden)").count() === 0, "joined cells are read-only");
+    // sort by the joined column from its header
+    await page.locator("#grid th.joined").first().hover();
+    await page.locator("#grid th.joined").first().locator("button[title^='Sort']").click();
+    await page.waitForTimeout(500);
+    const names = await page.$$eval(`#grid tbody td[data-c="${nc}"]`, (t) => t.map((x) => x.textContent));
+    assert(names.join("|") === [...names].sort().join("|"), "sorted by author.name: " + names.slice(0, 4).join(","));
+    // filter on a joined column
+    await page.click("#filter-btn");
+    await page.locator("#menu [role=option]", { hasText: "author.email" }).first().click();
+    await page.locator("#menu [role=option]", { hasText: /^Equal/ }).first().click();
+    await page.locator(".pill input.val").last().fill("grace@example.com");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(600);
+    const emails = await page.$$eval(`#grid tbody td[data-c="${await colIndex("author.email")}"]`, (t) => [...new Set(t.map((x) => x.textContent))]);
+    assert(emails.length === 1 && emails[0] === "grace@example.com", "filtered by joined column: " + emails.join(","));
+    // export includes the joined columns
+    await page.click("#export-btn");
+    const [dl] = await Promise.all([page.waitForEvent("download"), page.locator("#menu .m-item", { hasText: "post.csv" }).click()]);
+    const csv = fs.readFileSync(await dl.path(), "utf8");
+    assert(/author\.name,author\.email/.test(csv.split("\n")[0]) && csv.includes("grace@example.com"), "CSV has joined columns: " + csv.split("\n")[0]);
+    await page.locator(".pill .remove").first().click();
+    await page.waitForTimeout(400);
+    // remove a joined column from its header; the joins survive a reload
+    await page.reload(); await page.waitForSelector("#grid th.joined");
+    await page.locator("#grid th.joined", { hasText: "email" }).hover();
+    await page.locator("#grid th.joined", { hasText: "email" }).locator("button[aria-label^='Remove joined column']").click();
+    await page.waitForTimeout(500);
+    assert(JSON.stringify(await page.$$eval("#grid th.joined .name", (n) => n.map((x) => x.textContent))) === '["author.name"]', "email removed, name kept");
+    await page.click("#columns-btn");
+    await page.locator("#menu .m-item", { hasText: "Join related columns" }).click();
+    await page.locator("#menu .m-item", { hasText: "Remove all joined columns" }).click();
+    await page.waitForTimeout(400);
+    await page.keyboard.press("Escape");
+    assert(await page.locator("#grid th.joined").count() === 0, "all joins removed");
+  });
+
   await step("duplicate rows become drafts and save as new rows", async () => {
     await go("#table=tag&view=table");
     const before = await counter();

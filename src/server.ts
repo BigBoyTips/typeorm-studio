@@ -80,6 +80,8 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
             insights: !!insights && !mongo,
             schemaDiff: !mongo,
             fullTableSearch: true,
+            /** Columns of related rows (LEFT JOIN through to-one relations) in the table view. */
+            joinedColumns: !mongo,
             /** "sql", or "mongodb" for the mongosh-style console and JSON filters. */
             queryLanguage: mongo ? "mongodb" : "sql",
           },
@@ -132,13 +134,14 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
     const rows: Record<string, unknown>[] = [];
     let total = 0;
     for (let pageIndex = 0; rows.length < limit; pageIndex++) {
-      const page = await adapter.query({ table: req.table, filter: req.filter, search: req.search, sortOrder, pageIndex, pageSize: MAX_PAGE_SIZE });
+      const page = await adapter.query({ table: req.table, filter: req.filter, search: req.search, sortOrder, joins: req.joins, pageIndex, pageSize: MAX_PAGE_SIZE });
       total = page.filteredRowCount;
       rows.push(...page.rows);
       if (page.rows.length < MAX_PAGE_SIZE) break;
     }
     if (rows.length > limit) rows.length = limit;
-    return { columns: table.columns.map((c) => c.name), rows, total, truncated: total > rows.length };
+    const joined = [...new Set(req.joins ?? [])];
+    return { columns: [...table.columns.map((c) => c.name), ...joined], rows, total, truncated: total > rows.length };
   }
 
   return async function dispatch(req: StudioRequest): Promise<StudioResponse> {

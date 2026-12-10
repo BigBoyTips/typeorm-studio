@@ -134,6 +134,14 @@ export interface QueryDetails {
   sortOrder?: SortOrderItem[];
   filter?: FilterGroup;
   search?: string;
+  /**
+   * Columns of related rows to show next to each row, as `relation.column` paths
+   * (`author.name`, or `author.profile.bio` across several relations). Only
+   * to-one relations (many-to-one, one-to-one) can be joined; each is a LEFT JOIN,
+   * so rows without a related row stay, with nulls. Filters and sort orders may use
+   * the same paths as column names. Rows carry the values under the path.
+   */
+  joins?: string[];
 }
 
 export interface QueryResult {

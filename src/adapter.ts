@@ -28,6 +28,77 @@ export const FILTER_OPERATORS: FilterOperator[] = [
 ];
 
 export const MAX_PAGE_SIZE = 1000;
+/** Joined (related-row) columns one query may show, and how many relations a path may cross. */
+export const MAX_JOINED_COLUMNS = 24;
+export const MAX_JOIN_DEPTH = 3;
+
+/** A column a query reads: one of the table's own, or one reached through to-one relations. */
+interface ColumnRef {
+  col: ColumnMetadata;
+  /** Escaped `alias.column` for SQL. */
+  ref: string;
+}
+
+/**
+ * The LEFT JOINs one query needs. Each relation path is joined once, under a
+ * generated alias (`j0`, `j1`, …), whether a displayed column, a filter or a sort
+ * order asked for it. Every name is checked against entity metadata.
+ */
+class JoinPlan {
+  readonly joins: { path: string; alias: string; meta: EntityMetadata; on: string }[] = [];
+  private readonly byPath = new Map<string, { alias: string; meta: EntityMetadata }>();
+
+  constructor(
+    private readonly root: EntityMetadata,
+    private readonly esc: (name: string) => string,
+  ) {}
+
+  /** Resolve a column name or a `relation.column` path. Throws for anything unknown. */
+  resolve(name: string): ColumnRef {
+    const own = this.root.findColumnWithDatabaseName(name);
+    if (own) return { col: own, ref: `${this.esc(ALIAS)}.${this.esc(own.databaseName)}` };
+    const parts = String(name).split(".");
+    if (parts.length < 2) throw new StudioError(`Unknown column "${name}" on ${this.root.name}`);
+    if (parts.length - 1 > MAX_JOIN_DEPTH) throw new StudioError(`"${name}" crosses more than ${MAX_JOIN_DEPTH} relations`);
+    const column = parts.pop()!;
+    const { alias, meta } = this.join(parts);
+    const col = meta.findColumnWithDatabaseName(column);
+    if (!col) throw new StudioError(`Unknown column "${column}" on ${meta.name} (in "${name}")`);
+    return { col, ref: `${this.esc(alias)}.${this.esc(col.databaseName)}` };
+  }
+
+  private join(path: string[]): { alias: string; meta: EntityMetadata } {
+    let parent = { alias: ALIAS, meta: this.root };
+    for (let i = 0; i < path.length; i++) {
+      const key = path.slice(0, i + 1).join(".");
+      const known = this.byPath.get(key);
+      if (known) { parent = known; continue; }
+      const rel = parent.meta.findRelationWithPropertyPath(path[i]);
+      if (!rel) throw new StudioError(`Unknown relation "${path[i]}" on ${parent.meta.name}`);
+      if (!rel.isManyToOne && !rel.isOneToOne) {
+        throw new StudioError(`Only to-one relations can be joined; ${parent.meta.name}.${rel.propertyPath} is ${rel.relationType}`);
+      }
+      const alias = `j${this.joins.length}`;
+      const a = this.esc(alias), p = this.esc(parent.alias);
+      // Owning side: the foreign key lives in the parent row. Inverse one-to-one: it lives in the joined row.
+      const pairs = rel.isOwning
+        ? rel.joinColumns.map((jc) => `${a}.${this.esc(jc.referencedColumn!.databaseName)} = ${p}.${this.esc(jc.databaseName)}`)
+        : (rel.inverseRelation?.joinColumns ?? []).map((jc) => `${a}.${this.esc(jc.databaseName)} = ${p}.${this.esc(jc.referencedColumn!.databaseName)}`);
+      if (!pairs.length) throw new StudioError(`${parent.meta.name}.${rel.propertyPath} has no join columns to join on`);
+      const next = { alias, meta: rel.inverseEntityMetadata };
+      this.joins.push({ path: key, alias, meta: next.meta, on: pairs.join(" AND ") });
+      this.byPath.set(key, next);
+      parent = next;
+    }
+    return parent;
+  }
+
+  /** Add the joins to a query builder (call after every name the query uses was resolved). */
+  apply(qb: SelectQueryBuilder<ObjectLiteral>) {
+    for (const j of this.joins) qb.leftJoin(j.meta.target, j.alias, j.on);
+    return qb;
+  }
+}
 /** Same budgets Prisma Studio uses for full-table search. */
 export const SEARCH_TIMEOUT_MS = 5000;
 export const SEARCH_LOCK_TIMEOUT_MS = 100;
@@ -261,7 +332,7 @@ export class TypeormStudioAdapter {
 
   /* ---------- filtering (FilterGroup tree → Brackets) ---------- */
 
-  private applyFilter(m: EntityMetadata, qb: WhereExpressionBuilder, group: FilterGroup, counter: { n: number }) {
+  private applyFilter(m: EntityMetadata, qb: WhereExpressionBuilder, group: FilterGroup, counter: { n: number }, plan = new JoinPlan(m, (n) => this.esc(n))) {
     let first = true;
     group.filters.forEach((f, idx) => {
       if (f.kind === "FilterGroup" && f.filters.length === 0) return;
@@ -271,7 +342,7 @@ export class TypeormStudioAdapter {
       first = false;
       const add = (cond: string | OwnBrackets, params?: ObjectLiteral) =>
         joiner === "or" ? qb.orWhere(cond as string, params) : qb.andWhere(cond as string, params);
-      if (f.kind === "FilterGroup") add(new Brackets((inner) => this.applyFilter(m, inner, f, counter)));
+      if (f.kind === "FilterGroup") add(new Brackets((inner) => this.applyFilter(m, inner, f, counter, plan)));
       else if (f.kind === "SqlFilter") {
         const sql = (f as SqlFilter).sql.trim().replace(/;+\s*$/, "");
         if (!sql) return;
@@ -281,16 +352,14 @@ export class TypeormStudioAdapter {
         if (/--|\/\*|#/.test(sql.replace(/'(?:[^']|'')*'/g, "''"))) throw new StudioError("A SQL filter can't contain comments");
         add(`(${sql})`);
       } else {
-        const [sql, params] = this.condition(m, f, counter);
+        const [sql, params] = this.condition(plan.resolve(f.column), f, counter);
         add(`(${sql})`, params);
       }
     });
   }
 
   /** Compile one column filter to a parameterised SQL fragment. Column names are validated against metadata. */
-  private condition(m: EntityMetadata, f: ColumnFilter, counter: { n: number }): [string, ObjectLiteral] {
-    const col = this.column(m, f.column);
-    const ref = this.ref(col.databaseName);
+  private condition({ col, ref }: ColumnRef, f: ColumnFilter, counter: { n: number }): [string, ObjectLiteral] {
     const p = `p${counter.n++}`;
     const value = f.value;
     const str = value === null || value === undefined ? "" : String(value);
@@ -354,22 +423,22 @@ export class TypeormStudioAdapter {
   }
 
   /** Full-table search: OR of `contains` over text-like columns (cf. Prisma's text-like predicates). */
-  private applySearch(m: EntityMetadata, qb: SelectQueryBuilder<ObjectLiteral>, term: string, counter: { n: number }) {
+  private applySearch(m: EntityMetadata, qb: SelectQueryBuilder<ObjectLiteral>, term: string, counter: { n: number }, plan: JoinPlan, joined: ColumnRef[] = []) {
     const needle = term.trim();
     if (needle.length < 1) return;
-    const cols = m.columns
-      .filter((c) => {
-        const g = columnType(c).group;
-        return g === "string" || g === "enum" || (g === "numeric" && /^-?\d+(\.\d+)?$/.test(needle)) || g === "json";
-      })
-      .slice(0, 64);
+    const searchable = (c: ColumnMetadata) => {
+      const g = columnType(c).group;
+      return g === "string" || g === "enum" || (g === "numeric" && /^-?\d+(\.\d+)?$/.test(needle)) || g === "json";
+    };
+    // the table's own columns, then the joined columns on screen
+    const cols = [...m.columns.filter(searchable).map((c) => plan.resolve(c.databaseName)), ...joined.filter((j) => searchable(j.col))].slice(0, 64);
     if (!cols.length) return;
     qb.andWhere(
       new Brackets((inner) => {
         for (const c of cols) {
           const [sql, params] = this.condition(
-            m,
-            { kind: "ColumnFilter", id: "", column: c.databaseName, operator: "contains", value: needle, after: "or" },
+            c,
+            { kind: "ColumnFilter", id: "", column: c.col.databaseName, operator: "contains", value: needle, after: "or" },
             counter,
           );
           inner.orWhere(`(${sql})`, params);
@@ -384,29 +453,42 @@ export class TypeormStudioAdapter {
     const m = this.meta(d.table);
     const pageSize = Math.min(Math.max(1, Math.floor(d.pageSize) || 50), MAX_PAGE_SIZE);
     const pageIndex = Math.max(0, Math.floor(d.pageIndex) || 0);
+    const joinKeys = [...new Set((d.joins ?? []).map(String))];
+    if (joinKeys.length > MAX_JOINED_COLUMNS) throw new StudioError(`At most ${MAX_JOINED_COLUMNS} joined columns can be shown at once`);
+    for (const k of joinKeys) {
+      if (!k.includes(".") || m.findColumnWithDatabaseName(k)) throw new StudioError(`"${k}" is not a related column (use relation.column)`);
+    }
     const counter = { n: 0 };
+    let joined: { key: string; as: string; ref: ColumnRef }[] = [];
 
-    const build = () => {
+    // Names are resolved in a fixed order (joined columns, filter, search, sort), so the
+    // row query and the count query give every relation path the same alias.
+    const build = (withSort: boolean) => {
+      const plan = new JoinPlan(m, (n) => this.esc(n));
       const qb = this.baseSelect(m);
+      joined = joinKeys.map((key, i) => ({ key, as: `jc${i}`, ref: plan.resolve(key) }));
+      for (const j of joined) qb.addSelect(j.ref.ref, j.as);
       if (d.filter && d.filter.filters.length) {
-        qb.andWhere(new Brackets((w) => this.applyFilter(m, w, d.filter!, counter)));
+        qb.andWhere(new Brackets((w) => this.applyFilter(m, w, d.filter!, counter, plan)));
       }
-      if (d.search) this.applySearch(m, qb, d.search, counter);
-      return qb;
+      if (d.search) this.applySearch(m, qb, d.search, counter, plan, joined.map((j) => j.ref));
+      if (withSort) {
+        for (const s of d.sortOrder ?? []) {
+          qb.addOrderBy(plan.resolve(s.column).ref, s.direction === "desc" ? "DESC" : "ASC");
+        }
+        // Stable pagination: fall back to primary keys.
+        if (!d.sortOrder?.length) {
+          for (const pk of m.primaryColumns) qb.addOrderBy(this.ref(pk.databaseName), "ASC");
+        }
+      }
+      return plan.apply(qb);
     };
 
-    const qb = build();
-    for (const s of d.sortOrder ?? []) {
-      const col = this.column(m, s.column);
-      qb.addOrderBy(this.ref(col.databaseName), s.direction === "desc" ? "DESC" : "ASC");
-    }
-    // Stable pagination: fall back to primary keys.
-    if (!d.sortOrder?.length) {
-      for (const pk of m.primaryColumns) qb.addOrderBy(this.ref(pk.databaseName), "ASC");
-    }
+    const qb = build(true);
+    const shown = joined;
     qb.offset(pageIndex * pageSize).limit(pageSize);
 
-    const countQb = build().select("COUNT(*)", "count").orderBy();
+    const countQb = build(false).select("COUNT(*)", "count").orderBy();
 
     const started = Date.now();
     try {
@@ -422,7 +504,7 @@ export class TypeormStudioAdapter {
       };
       const [rows, countRow] = d.search?.trim() ? await this.guarded(run) : await run();
       return {
-        rows: rows.map((r) => this.hydrate(m, r)),
+        rows: rows.map((r) => this.withJoined(this.hydrate(m, r), r, shown)),
         filteredRowCount: Number(countRow?.count ?? 0),
         sql: qb.getQuery(),
         durationMs: Date.now() - started,
@@ -511,6 +593,19 @@ export class TypeormStudioAdapter {
       }
     }
     return out;
+  }
+
+  /** Add joined columns to a hydrated row, typed by the related entity's column, keyed by their path. */
+  private withJoined(row: Record<string, unknown>, raw: Record<string, unknown>, shown: { key: string; as: string; ref: ColumnRef }[]) {
+    for (const j of shown) {
+      const v = raw[j.as];
+      try {
+        row[j.key] = v === null || v === undefined ? null : this.dataSource.driver.prepareHydratedValue(v, j.ref.col);
+      } catch {
+        row[j.key] = v;
+      }
+    }
+    return row;
   }
 
   async count(tables?: string[]): Promise<Record<string, number>> {

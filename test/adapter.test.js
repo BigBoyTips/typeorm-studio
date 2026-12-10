@@ -37,7 +37,21 @@ const Author = new EntitySchema({
     kind: { type: "simple-enum", enum: ["human", "bot"], default: "human" },
     meta: { type: "simple-json", nullable: true },
   },
-  relations: { books: { type: "one-to-many", target: "Book", inverseSide: "author" } },
+  relations: {
+    books: { type: "one-to-many", target: "Book", inverseSide: "author" },
+    agency: { type: "many-to-one", target: "Agency", nullable: true, onDelete: "SET NULL" },
+    passport: { type: "one-to-one", target: "Passport", inverseSide: "author" },
+  },
+});
+// For joined columns: a second hop (Book → Author → Agency) and both sides of a one-to-one.
+const Agency = new EntitySchema({
+  name: "Agency",
+  columns: { id: { type: Number, primary: true, generated: true }, name: { type: String } },
+});
+const Passport = new EntitySchema({
+  name: "Passport",
+  columns: { id: { type: Number, primary: true, generated: true }, number: { type: String } },
+  relations: { author: { type: "one-to-one", target: "Author", inverseSide: "passport", joinColumn: true, nullable: true, onDelete: "CASCADE" } },
 });
 const Book = new EntitySchema({
   name: "Book",
@@ -53,7 +67,7 @@ const Book = new EntitySchema({
 
 let ds, call;
 before(async () => {
-  ds = new DataSource({ ...CONNECTIONS[DB], entities: [Author, Book], synchronize: true, dropSchema: true });
+  ds = new DataSource({ ...CONNECTIONS[DB], entities: [Author, Book, Agency, Passport], synchronize: true, dropSchema: true });
   await ds.initialize();
   const d = createStudioDispatcher(ds);
   call = async (req) => {
@@ -61,7 +75,9 @@ before(async () => {
     if (!r.ok) throw Object.assign(new Error(r.error.message), r.error);
     return r.result;
   };
-  const a = await ds.getRepository("Author").save([{ name: "Ann" }, { name: "Bob_%", kind: "bot" }]);
+  const agency = await ds.getRepository("Agency").save({ name: "Acme" });
+  const a = await ds.getRepository("Author").save([{ name: "Ann", agency }, { name: "Bob_%", kind: "bot" }]);
+  await ds.getRepository("Passport").save({ number: "P-1", author: a[0] });
   await ds.getRepository("Book").save(
     Array.from({ length: 30 }, (_, i) => ({ title: `Book ${i}`, pages: i * 10, published: i % 2 === 0, author: a[i % 2] })),
   );
@@ -446,4 +462,63 @@ test("HTTP security: Host allowlist by default (DNS rebinding), page headers, 41
   } finally {
     for (const s of [embedded, ro, named, open, cli]) s.close();
   }
+});
+
+test("joined columns: LEFT JOIN through to-one relations, with filter, sort, search and export", async () => {
+  const q = (req) => call({ procedure: "query", pageIndex: 0, pageSize: 50, ...req });
+  // many-to-one, and a second hop: every book stays, books by Bob have no agency (NULL)
+  const r = await q({ table: "Book", joins: ["author.name", "author.agency.name"] });
+  assert.equal(r.filteredRowCount, 30);
+  assert.deepEqual(r.rows[0], { ...r.rows[0], "author.name": "Ann", "author.agency.name": "Acme" });
+  assert.equal(r.rows[1]["author.name"], "Bob_%");
+  assert.equal(r.rows[1]["author.agency.name"], null);
+  assert.match(r.sql, /LEFT JOIN/);
+
+  // filter and sort by a joined column (joined on demand, even when it isn't shown), and a book without an author
+  const lone = await ds.getRepository("Book").save({ title: "Anonymous", author: null });
+  try {
+    const all = await q({ table: "Book", joins: ["author.name"] });
+    assert.equal(all.filteredRowCount, 31, "LEFT JOIN keeps rows without a related row");
+    assert.equal(all.rows.find((x) => x.title === "Anonymous")["author.name"], null);
+    const ann = await q({ table: "Book", filter: g([f("author.agency.name", "=", "Acme")]) });
+    assert.equal(ann.filteredRowCount, 15);
+    const none = await q({ table: "Book", filter: g([f("author.name", "is null")]), joins: ["author.name"] });
+    assert.deepEqual(none.rows.map((x) => x.title), ["Anonymous"]);
+    const sorted = await q({ table: "Book", joins: ["author.name"], sortOrder: [{ column: "author.name", direction: "desc" }, { column: "id", direction: "asc" }], filter: g([f("author.name", "is not null")]) });
+    assert.equal(sorted.rows[0]["author.name"], "Bob_%");
+    assert.equal(sorted.rows.at(-1)["author.name"], "Ann");
+    // search covers the joined columns on screen
+    const s = await q({ table: "Book", joins: ["author.agency.name"], search: "acme" });
+    assert.equal(s.filteredRowCount, 15);
+  } finally {
+    await ds.getRepository("Book").delete(lone.id);
+  }
+
+  // one-to-one from the owning side and from the inverse side
+  const p = await q({ table: "Passport", joins: ["author.name"] });
+  assert.equal(p.rows[0]["author.name"], "Ann");
+  const a = await q({ table: "Author", joins: ["passport.number"], sortOrder: [{ column: "id", direction: "asc" }] });
+  assert.deepEqual(a.rows.map((x) => x["passport.number"]), ["P-1", null]);
+
+  // values are typed by the related column (numbers stay numbers)
+  const typed = await q({ table: "Passport", joins: ["author.id"] });
+  assert.equal(typeof typed.rows[0]["author.id"], "number");
+
+  // export carries the joined columns
+  const e = await call({ procedure: "export", table: "Book", joins: ["author.name"], filter: g([f("author.name", "=", "Bob_%")]) });
+  assert.equal(e.rows.length, 15);
+  assert.ok(e.columns.includes("author.name"));
+  assert.ok(e.rows.every((x) => x["author.name"] === "Bob_%"));
+});
+
+test("joined columns refuse to-many relations, unknown names, SQL in names and long paths", async () => {
+  const q = (req) => call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 5, ...req });
+  await assert.rejects(call({ procedure: "query", table: "Author", pageIndex: 0, pageSize: 5, joins: ["books.title"] }), /Only to-one relations/);
+  await assert.rejects(q({ joins: ["author.nope"] }), /Unknown column "nope"/);
+  await assert.rejects(q({ joins: ["writer.name"] }), /Unknown relation "writer"/);
+  await assert.rejects(q({ joins: ['author.name" FROM x; --'] }), /Unknown column/);
+  await assert.rejects(q({ sortOrder: [{ column: "author.name;drop", direction: "asc" }] }), /Unknown column/);
+  await assert.rejects(q({ joins: ["title"] }), /not a related column/);
+  await assert.rejects(q({ joins: ["author.agency.x.y.name"] }), /more than 3 relations/);
+  await assert.rejects(q({ joins: Array.from({ length: 30 }, (_, i) => `author.c${i}`) }), /At most 24/);
 });
