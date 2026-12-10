@@ -92,6 +92,23 @@ filters them as ObjectIds.
   over or focus the row) opens the referenced row. Columns for the "many" side of a relation (for example `posts` on
   `user`) have a **→** that opens the related rows, with the filter shown as a
   pill.
+- **Joined columns** (`post LEFT JOIN user`): **Columns → Join related
+  columns** lists the table's many-to-one and one-to-one relations. Expand one
+  and tick the columns to show, for example `author.name` and `author.email`
+  on `post`. Relations open into their own relations too, up to three deep
+  (`author.profile.bio`).
+
+  ![Joined columns](docs/screenshot-joined.png)
+
+  - Joined columns sit right after the foreign key they come through, tinted
+    and marked with a link icon. They are read-only: edit them in their own
+    table.
+  - Each relation is a `LEFT JOIN`, so rows with no related row stay and show
+    `NULL`.
+  - You can sort, filter and pin them like any column, and search covers them.
+  - They are kept per table, in the URL (`join=author.name`), in saved views,
+    and in exports and copies.
+  - Not available for MongoDB.
 - **Pagination** (first, previous, page number, rows per page, next, last) or
   an **infinite scroll** toggle.
 - **Typed values**: booleans, JSON and column transformers appear as your
@@ -262,8 +279,8 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | procedure | payload | result |
 |---|---|---|
 | `introspect` | none | `{ driver, database, tables[], filterOperators[], capabilities }` |
-| `query` | `table, pageIndex, pageSize, sortOrder?, filter?, search?` | `{ rows, filteredRowCount, sql, durationMs }` |
-| `export` | `table, sortOrder?, filter?, search?, limit?` | `{ columns, rows, total, truncated }` (at most 100,000 rows) |
+| `query` | `table, pageIndex, pageSize, sortOrder?, filter?, search?, joins?` | `{ rows, filteredRowCount, sql, durationMs }` |
+| `export` | `table, sortOrder?, filter?, search?, joins?, limit?` | `{ columns, rows, total, truncated }` (at most 100,000 rows) |
 | `insert` | `table, rows[]` | `{ rows }` |
 | `update` | `table, updates[{ row (pk), changes }]` | `{ rows }` |
 | `delete` | `table, rows[] (pk)` | `{ affected }` |
@@ -276,6 +293,13 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `migrations` | none | `{ configured, migrations[] }` |
 
 Filters are a tree of `ColumnFilter`, `SqlFilter` and `FilterGroup` nodes.
+
+`joins` lists related columns as `relation.column` paths, such as
+`["author.name", "author.profile.bio"]`. Only to-one relations can be joined,
+at most 3 relations deep and 24 columns per query. Rows carry the values under
+the same path. Filters and sort orders can name these paths as columns too,
+and Studio adds the join they need. Every relation and column name is checked
+against entity metadata, so a path can't carry SQL.
 
 ## Limitations
 
