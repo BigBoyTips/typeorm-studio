@@ -13,15 +13,20 @@ Options:
   -d, --dataSource <path>  File exporting a DataSource (default export or any named export)
   -p, --port <n>           Port (default 5555)
       --host <host>        Host to bind (default 127.0.0.1)
+      --allowed-host <name>
+                           Also answer to this host name (repeatable). localhost and IP
+                           addresses always work; other names are refused to block DNS
+                           rebinding. ".example.com" also allows its subdomains.
       --read-only          Disable edits and the SQL console
   -h, --help               Show help
 `;
 
 function parseArgs(argv: string[]) {
-  const out: { dataSource?: string; port: number; host: string; readOnly: boolean } = {
+  const out: { dataSource?: string; port: number; host: string; readOnly: boolean; allowedHosts: string[] } = {
     port: 5555,
     host: "127.0.0.1",
     readOnly: false,
+    allowedHosts: [],
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -32,6 +37,7 @@ function parseArgs(argv: string[]) {
     else if (a === "-p" || a === "--port") out.port = Number(argv[++i]);
     else if (a === "--host") out.host = argv[++i];
     else if (a === "--read-only") out.readOnly = true;
+    else if (a === "--allowed-host" || a === "--allowed-hosts") out.allowedHosts.push(...String(argv[++i] ?? "").split(",").map((h) => h.trim()).filter(Boolean));
     else {
       console.error(`Unknown argument ${a}\n\n${HELP}`);
       process.exit(1);
@@ -76,7 +82,7 @@ async function main() {
   }
   const ds = await loadDataSource(args.dataSource);
   if (!ds.isInitialized) await ds.initialize();
-  const server = await startStudio(ds, { port: args.port, host: args.host, readOnly: args.readOnly });
+  const server = await startStudio(ds, { port: args.port, host: args.host, readOnly: args.readOnly, allowedHosts: args.allowedHosts });
   if (!["127.0.0.1", "localhost", "::1"].includes(args.host)) {
     console.warn(
       `Warning: Studio is listening on ${args.host}. Anyone who can reach this address can read and change your database${args.readOnly ? "" : " and run SQL"}. Put authentication in front of it or use --read-only.`,
