@@ -59,7 +59,7 @@ async function logSchemaChanges(ds: DataSource) {
     dropSchema: false,
     logging: false,
     poolSize: 1,
-  } as DataSourceOptions);
+  } as unknown as DataSourceOptions);
   await shadow.initialize();
   try {
     return await shadow.driver.createSchemaBuilder().log();
@@ -68,10 +68,24 @@ async function logSchemaChanges(ds: DataSource) {
   }
 }
 
+type MigrationInfo = { name: string; timestamp: number };
+
+/**
+ * Every migration the DataSource is configured with. TypeORM 0.3 has a public
+ * `getAllMigrations()`; TypeORM 1 keeps the same list behind `getMigrations()`.
+ */
+async function allMigrations(ds: DataSource): Promise<MigrationInfo[]> {
+  const ex = new MigrationExecutor(ds) as unknown as {
+    getAllMigrations?: () => Promise<MigrationInfo[]>;
+    getMigrations?: () => MigrationInfo[];
+  };
+  if (typeof ex.getAllMigrations === "function") return ex.getAllMigrations();
+  return ex.getMigrations!();
+}
+
 export async function migrationStatus(ds: DataSource) {
   if (!ds.migrations.length) return { configured: false, migrations: [] as { name: string; timestamp: number; executed: boolean }[] };
-  const ex = new MigrationExecutor(ds);
-  const [all, executed] = await Promise.all([ex.getAllMigrations(), ex.getExecutedMigrations().catch(() => [])]);
+  const [all, executed] = await Promise.all([allMigrations(ds), new MigrationExecutor(ds).getExecutedMigrations().catch(() => [])]);
   const done = new Set(executed.map((m) => m.name));
   return {
     configured: true,
