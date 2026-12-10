@@ -151,11 +151,24 @@ git push && git push --tags
 
 ### 6. Publish
 
+Publish from GitHub, not from your machine, so the release carries **npm provenance**: a signed statement on npmjs.com that links the tarball to this repository, the tagged commit and the workflow run. Supply-chain scanners such as Socket flag packages without it, and a local `npm publish` cannot produce it.
+
+Create a GitHub release for the tag you pushed (for example `v1.2.1`):
+
 ```sh
-npm publish
+gh release create v1.2.1 --generate-notes
 ```
 
-With two-factor authentication on, npm asks for a one-time code. With the `prepublishOnly` script in place, the build and tests run first.
+That runs `.github/workflows/publish.yml`. It checks that the tag matches `package.json`, then runs `npm publish --provenance --access public`; `prepublishOnly` builds and tests first.
+
+The workflow needs one of these, set up once:
+
+- **Trusted publishing (recommended, no token):** on npmjs.com open the package → *Settings* → *Trusted publishing*, add GitHub Actions with owner `BigBoyTips`, repository `typeorm-studio` and workflow `publish.yml`. Then set *Publishing access* to disallow tokens.
+- **Token:** create a granular automation token on npmjs.com that can publish `typeorm-studio`, and save it as the repository secret `NPM_TOKEN`.
+
+After publishing, the npm page shows a *Provenance* badge under the version.
+
+Publishing by hand (`npm publish` with a one-time code) still works in an emergency, but that version has no provenance.
 
 To publish a pre-release without making it the default install, use a dist-tag:
 
@@ -249,6 +262,7 @@ npm dist-tag add typeorm-studio@1.2.0 latest
 - [ ] `npm pack` tarball installed and tried in a real project
 - [ ] `CHANGELOG.md` heading has the version and date
 - [ ] Version bumped with `npm version` (not for the first 1.2.0 release)
-- [ ] `npm publish` succeeded
+- [ ] GitHub release created and the *Publish* workflow succeeded
+- [ ] npm page shows the *Provenance* badge
 - [ ] `npm view typeorm-studio version` shows the new version
 - [ ] Git commit and tag pushed
