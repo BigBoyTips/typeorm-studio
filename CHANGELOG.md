@@ -50,6 +50,17 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- **Joined columns.** Show columns of related rows next to each row, as in
+  `post LEFT JOIN user`. Open **Columns → Join related columns**, expand a
+  many-to-one or one-to-one relation and tick its columns. Relations open into
+  their own relations, up to three deep (`author.profile.bio`).
+  - Joined columns are read-only and sit after their foreign key.
+  - You can sort, filter, pin and search them.
+  - They are saved per table, in the URL, in saved views, and in exports and
+    copies.
+  - The `query` and `export` procedures take `joins: ["relation.column", …]`.
+    Filters and sort orders can name the same paths.
+- Escape now closes any open menu or popover and returns focus to its button.
 - **Export**: download every row that matches the table view's filters, search
   and sort as CSV or JSON, through the new `export` procedure. Exports page
   through the table with the primary key as a tie-breaker, so a sort on a
