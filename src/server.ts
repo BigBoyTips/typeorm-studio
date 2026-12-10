@@ -8,7 +8,7 @@ import { MAX_PAGE_SIZE, StudioError, TypeormStudioAdapter } from "./adapter";
 import { CapturedQuery, QueryInsights, studioContext } from "./insights";
 import { MongoStudioAdapter } from "./mongo";
 import { migrationStatus, schemaDiff } from "./schema";
-import type { ExportResult, FilterGroup, QueryDetails, SortOrderItem, StudioRequest, StudioResponse } from "./types";
+import type { ColumnFilter, ExportResult, FilterGroup, QueryDetails, SortOrderItem, StudioRequest, StudioResponse } from "./types";
 
 const UI_DIR = path.resolve(__dirname, "..", "ui");
 const MAX_BODY = 10 * 1024 * 1024;
@@ -120,24 +120,39 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
 
   /**
    * Every row matching the table view's filter, search and sort, read page by page through the
-   * same query path as the grid. Primary keys are added as tie-breakers so that offset paging
-   * neither repeats nor skips rows when the user sorts by a column with duplicate values.
+   * same query path as the grid, and counted once.
+   * - In the default order (no sort, one primary key column) each page continues after the last
+   *   key read (`id > last`), so every page costs the same however deep the export goes.
+   * - With a sort, pages use offsets, and the primary keys are added as tie-breakers so that
+   *   paging neither repeats nor skips rows when the sorted column has duplicate values.
    */
   async function exportRows(req: Omit<QueryDetails, "pageIndex" | "pageSize"> & { limit?: number }): Promise<ExportResult> {
     const table = adapter.introspect().tables.find((t) => t.id === req.table);
     if (!table) throw new StudioError(`Unknown entity "${req.table}"`);
     const limit = Math.min(Math.max(1, Math.floor(Number(req.limit)) || EXPORT_MAX_ROWS), EXPORT_MAX_ROWS);
     const sortOrder: SortOrderItem[] = [...(req.sortOrder ?? [])];
+    const keyset = !sortOrder.length && table.primaryKeys.length === 1 && !mongo ? table.primaryKeys[0] : null;
     if (sortOrder.length) {
       for (const pk of table.primaryKeys) if (!sortOrder.some((s) => s.column === pk)) sortOrder.push({ column: pk, direction: "asc" });
     }
     const rows: Record<string, unknown>[] = [];
     let total = 0;
+    let after: unknown = undefined;
     for (let pageIndex = 0; rows.length < limit; pageIndex++) {
-      const page = await adapter.query({ table: req.table, filter: req.filter, search: req.search, sortOrder, joins: req.joins, pageIndex, pageSize: MAX_PAGE_SIZE });
-      total = page.filteredRowCount;
+      const first = pageIndex === 0;
+      let filter = req.filter;
+      if (keyset && !first) {
+        const next: ColumnFilter = { kind: "ColumnFilter", id: "export-after", column: keyset, operator: ">", value: after as ColumnFilter["value"], after: "and" };
+        filter = { kind: "FilterGroup", id: "export", after: "and", filters: req.filter?.filters.length ? [{ ...req.filter, after: "and" }, next] : [next] };
+      }
+      const page = await adapter.query(
+        { table: req.table, filter, search: req.search, sortOrder: keyset ? [] : sortOrder, joins: req.joins, pageIndex: keyset ? 0 : pageIndex, pageSize: MAX_PAGE_SIZE },
+        { count: first },
+      );
+      if (first) total = page.filteredRowCount;
       rows.push(...page.rows);
       if (page.rows.length < MAX_PAGE_SIZE) break;
+      if (keyset) after = page.rows[page.rows.length - 1][keyset];
     }
     if (rows.length > limit) rows.length = limit;
     const joined = [...new Set(req.joins ?? [])];

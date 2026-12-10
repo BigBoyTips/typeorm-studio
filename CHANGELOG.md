@@ -61,6 +61,24 @@ All notable changes to this project are listed here. The format follows
   - The `query` and `export` procedures take `joins: ["relation.column", …]`.
     Filters and sort orders can name the same paths.
 - Escape now closes any open menu or popover and returns focus to its button.
+
+### Performance
+
+Measured on 1M rows (Postgres and SQLite). `bench/README.md` has the scripts and results.
+
+- **Paging reuses the total.** Moving between pages, changing the page size, infinite scroll
+  and re-sorting no longer recount every matching row. The count is over 90 % of a page's cost:
+  on Postgres, p50 falls from 27 ms to 1.9 ms. Refresh, edits, filters and search still count.
+  The `query` procedure takes `count: false`.
+- **Joined columns are joined after paging**, so only the rows shown are joined: a deep page
+  went from 1.1 s to 45 ms. The row count joins only what its filter or search needs:
+  368 ms → 18 ms on SQLite.
+- **Exports count once and page by key** in the default order: 100k rows with two joined
+  columns went from 10.9 s to 0.9 s on Postgres, and from 8.5 s to 0.3 s on SQLite.
+- **Infinite scroll appends rows** instead of rebuilding the grid: 1.7 s → 0.35 s per append
+  with 3,000 rows loaded. The grid also no longer forces a layout after each render.
+- **Sorting adds the primary key as a tie-breaker**, so pages sorted by a column with repeated
+  values never repeat or skip rows.
 - **Export**: download every row that matches the table view's filters, search
   and sort as CSV or JSON, through the new `export` procedure. Exports page
   through the table with the primary key as a tie-breaker, so a sort on a
