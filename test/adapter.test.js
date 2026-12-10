@@ -376,3 +376,74 @@ test("export works in read-only mode, but not with SQL filters, and rejects unkn
   assert.match(sql.error.message, /read-only/);
   await assert.rejects(call({ procedure: "export", table: "Nope" }), /Unknown entity/);
 });
+
+test("HTTP security: Host allowlist by default (DNS rebinding), page headers, 413, read-only insights", async () => {
+  const http = require("http");
+  const { createStudioHandler, startStudio } = require("../dist");
+  const { hostAllowed } = require("../dist/server");
+  const listen = (handler) => new Promise((resolve) => { const s = http.createServer(handler).listen(0, "127.0.0.1", () => resolve(s)); });
+  const send = (port, { method = "POST", path = "/api", headers = {}, body } = {}) =>
+    new Promise((resolve, reject) => {
+      const r = http.request({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+        let data = "";
+        res.on("data", (c) => (data += c));
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+      });
+      r.on("error", reject);
+      r.end(body);
+    });
+  const api = (host, body = JSON.stringify({ procedure: "count" })) => ({ headers: { "content-type": "application/json", host, origin: `http://${host}` }, body });
+
+  // the rule itself
+  for (const h of ["localhost:5555", "studio.localhost", "127.0.0.1:1", "[::1]:5555", "192.168.1.20", "[fe80::1]"]) assert.equal(hostAllowed(h, []), true, h);
+  for (const h of ["evil.example", "localhost.evil.example", "127.0.0.1.nip.io", "", undefined]) assert.equal(hostAllowed(h, []), false, String(h));
+  assert.equal(hostAllowed("admin.example.com", ["admin.example.com"]), true);
+  assert.equal(hostAllowed("a.example.com", [".example.com"]), true);
+  assert.equal(hostAllowed("example.com", [".example.com"]), true);
+  assert.equal(hostAllowed("badexample.com", [".example.com"]), false);
+
+  // embedded with default options: a rebound domain can no longer reach the API or the page
+  const embedded = await listen(createStudioHandler(ds));
+  const ro = await listen(createStudioHandler(ds, { readOnly: true }));
+  const named = await listen(createStudioHandler(ds, { allowedHosts: ["admin.example.com"] }));
+  const open = await listen(createStudioHandler(ds, { allowedHosts: "all" }));
+  const cli = await startStudio(ds, { port: 0, host: "0.0.0.0" });
+  const port = (s) => s.address().port;
+  try {
+    const rebound = await send(port(embedded), api(`evil.example:${port(embedded)}`, JSON.stringify({ procedure: "raw", sql: "select 1" })));
+    assert.equal(rebound.status, 403);
+    assert.match(JSON.parse(rebound.body).error.message, /allowedHosts/);
+    assert.equal((await send(port(embedded), { method: "GET", path: "/", headers: { host: "evil.example" } })).status, 403);
+    assert.equal((await send(port(embedded), api(`localhost:${port(embedded)}`))).status, 200);
+    assert.equal((await send(port(embedded), api(`127.0.0.1:${port(embedded)}`))).status, 200);
+    assert.equal((await send(port(named), api("admin.example.com"))).status, 200);
+    assert.equal((await send(port(named), api("other.example.com"))).status, 403);
+    assert.equal((await send(port(open), api("anything.example"))).status, 200);
+    // the CLI on 0.0.0.0 was open to rebinding too
+    assert.equal((await send(port(cli), api(`evil.example:${port(cli)}`))).status, 403);
+    assert.equal((await send(port(cli), api(`127.0.0.1:${port(cli)}`))).status, 200);
+
+    // the page can't be framed by other sites, and only loads Studio's own scripts
+    const page = await send(port(embedded), { method: "GET", path: "/", headers: { host: "localhost" } });
+    assert.equal(page.status, 200);
+    assert.equal(page.headers["x-frame-options"], "SAMEORIGIN");
+    assert.match(page.headers["content-security-policy"], /frame-ancestors 'self'/);
+    assert.match(page.headers["content-security-policy"], /script-src 'self'(;|$)/);
+    assert.equal(page.headers["x-content-type-options"], "nosniff");
+    const apiRes = await send(port(embedded), api("localhost"));
+    assert.equal(apiRes.headers["x-content-type-options"], "nosniff");
+
+    // an oversized body gets a clear 413 instead of a dropped connection
+    const big = await send(port(embedded), api("localhost", JSON.stringify({ procedure: "count", pad: "x".repeat(11 * 1024 * 1024) })));
+    assert.equal(big.status, 413);
+    assert.match(JSON.parse(big.body).error.message, /larger than 10 MiB/);
+
+    // read-only can look at query insights but not wipe them
+    const reset = JSON.parse((await send(port(ro), api("localhost", JSON.stringify({ procedure: "insights", reset: true })))).body);
+    assert.equal(reset.ok, false);
+    assert.match(reset.error.message, /read-only/);
+    assert.equal(JSON.parse((await send(port(ro), api("localhost", JSON.stringify({ procedure: "insights" })))).body).ok, true);
+  } finally {
+    for (const s of [embedded, ro, named, open, cli]) s.close();
+  }
+});
