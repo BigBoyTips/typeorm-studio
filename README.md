@@ -279,7 +279,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | procedure | payload | result |
 |---|---|---|
 | `introspect` | none | `{ driver, database, tables[], filterOperators[], capabilities }` |
-| `query` | `table, pageIndex, pageSize, sortOrder?, filter?, search?, joins?` | `{ rows, filteredRowCount, sql, durationMs }` |
+| `query` | `table, pageIndex, pageSize, sortOrder?, filter?, search?, joins?, count?` | `{ rows, filteredRowCount, sql, durationMs }` |
 | `export` | `table, sortOrder?, filter?, search?, joins?, limit?` | `{ columns, rows, total, truncated }` (at most 100,000 rows) |
 | `insert` | `table, rows[]` | `{ rows }` |
 | `update` | `table, updates[{ row (pk), changes }]` | `{ rows }` |
@@ -300,6 +300,10 @@ at most 3 relations deep and 24 columns per query. Rows carry the values under
 the same path. Filters and sort orders can name these paths as columns too,
 and Studio adds the join they need. Every relation and column name is checked
 against entity metadata, so a path can't carry SQL.
+
+`count: false` skips counting the matching rows (`filteredRowCount` is then `-1`).
+On a large table the count usually costs far more than the page itself, so the
+UI reuses the total it already has while you page and sort.
 
 ## Limitations
 

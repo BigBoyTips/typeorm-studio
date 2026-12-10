@@ -51,12 +51,14 @@ class JoinPlan {
   constructor(
     private readonly root: EntityMetadata,
     private readonly esc: (name: string) => string,
+    /** Alias of the root table's rows: the table itself, or a subquery that selected its columns. */
+    private readonly rootAlias = ALIAS,
   ) {}
 
   /** Resolve a column name or a `relation.column` path. Throws for anything unknown. */
   resolve(name: string): ColumnRef {
     const own = this.root.findColumnWithDatabaseName(name);
-    if (own) return { col: own, ref: `${this.esc(ALIAS)}.${this.esc(own.databaseName)}` };
+    if (own) return { col: own, ref: `${this.esc(this.rootAlias)}.${this.esc(own.databaseName)}` };
     const parts = String(name).split(".");
     if (parts.length < 2) throw new StudioError(`Unknown column "${name}" on ${this.root.name}`);
     if (parts.length - 1 > MAX_JOIN_DEPTH) throw new StudioError(`"${name}" crosses more than ${MAX_JOIN_DEPTH} relations`);
@@ -68,7 +70,7 @@ class JoinPlan {
   }
 
   private join(path: string[]): { alias: string; meta: EntityMetadata } {
-    let parent = { alias: ALIAS, meta: this.root };
+    let parent = { alias: this.rootAlias, meta: this.root };
     for (let i = 0; i < path.length; i++) {
       const key = path.slice(0, i + 1).join(".");
       const known = this.byPath.get(key);
@@ -320,8 +322,8 @@ export class TypeormStudioAdapter {
   }
 
   /** Raw (non-hydrating) select of every column keyed by its database name. */
-  private baseSelect(m: EntityMetadata): SelectQueryBuilder<ObjectLiteral> {
-    const qb = this.dataSource.createQueryBuilder().from(m.target, ALIAS);
+  private baseSelect(m: EntityMetadata, start: SelectQueryBuilder<ObjectLiteral> = this.dataSource.createQueryBuilder()): SelectQueryBuilder<ObjectLiteral> {
+    const qb = start.from(m.target, ALIAS);
     m.columns.forEach((c, i) => {
       const sel = this.ref(c.databaseName);
       if (i === 0) qb.select(sel, c.databaseName);
@@ -449,7 +451,11 @@ export class TypeormStudioAdapter {
 
   /* ---------- reading ---------- */
 
-  async query(d: QueryDetails): Promise<QueryResult> {
+  /**
+   * One page of rows plus the number of rows matching the filter. `count: false` skips the
+   * count (filteredRowCount is then -1), for callers that page through a result they already counted.
+   */
+  async query(d: QueryDetails, { count = d.count !== false }: { count?: boolean } = {}): Promise<QueryResult> {
     const m = this.meta(d.table);
     const pageSize = Math.min(Math.max(1, Math.floor(d.pageSize) || 50), MAX_PAGE_SIZE);
     const pageIndex = Math.max(0, Math.floor(d.pageIndex) || 0);
@@ -461,51 +467,83 @@ export class TypeormStudioAdapter {
     const counter = { n: 0 };
     let joined: { key: string; as: string; ref: ColumnRef }[] = [];
 
-    // Names are resolved in a fixed order (joined columns, filter, search, sort), so the
-    // row query and the count query give every relation path the same alias.
-    const build = (withSort: boolean) => {
-      const plan = new JoinPlan(m, (n) => this.esc(n));
-      const qb = this.baseSelect(m);
-      joined = joinKeys.map((key, i) => ({ key, as: `jc${i}`, ref: plan.resolve(key) }));
-      for (const j of joined) qb.addSelect(j.ref.ref, j.as);
+    const where = (qb: SelectQueryBuilder<ObjectLiteral>, plan: JoinPlan, searchJoined: ColumnRef[]) => {
       if (d.filter && d.filter.filters.length) {
         qb.andWhere(new Brackets((w) => this.applyFilter(m, w, d.filter!, counter, plan)));
       }
-      if (d.search) this.applySearch(m, qb, d.search, counter, plan, joined.map((j) => j.ref));
-      if (withSort) {
-        for (const s of d.sortOrder ?? []) {
-          qb.addOrderBy(plan.resolve(s.column).ref, s.direction === "desc" ? "DESC" : "ASC");
-        }
-        // Stable pagination: fall back to primary keys.
-        if (!d.sortOrder?.length) {
-          for (const pk of m.primaryColumns) qb.addOrderBy(this.ref(pk.databaseName), "ASC");
-        }
-      }
-      return plan.apply(qb);
+      if (d.search) this.applySearch(m, qb, d.search, counter, plan, searchJoined);
+    };
+    const order = (plan: JoinPlan) => {
+      const terms = (d.sortOrder ?? []).map((s) => ({ ref: plan.resolve(s.column).ref, dir: s.direction === "desc" ? ("DESC" as const) : ("ASC" as const) }));
+      // Stable pagination: primary keys break ties (and are the order when there is no sort),
+      // so rows with equal sort values are never repeated or skipped between pages.
+      const sorted = new Set((d.sortOrder ?? []).map((x) => x.column));
+      for (const pk of m.primaryColumns) if (!sorted.has(pk.databaseName)) terms.push({ ref: this.ref(pk.databaseName), dir: "ASC" });
+      return terms;
     };
 
-    const qb = build(true);
+    let qb: SelectQueryBuilder<ObjectLiteral>;
+    if (!joinKeys.length) {
+      const plan = new JoinPlan(m, (n) => this.esc(n));
+      qb = this.baseSelect(m);
+      where(qb, plan, []);
+      for (const o of order(plan)) qb.addOrderBy(o.ref, o.dir);
+      qb = plan.apply(qb).offset(pageIndex * pageSize).limit(pageSize);
+    } else {
+      // Page first, then join: an inner query picks the page (joining only what its filter,
+      // search or sort needs) and the outer query joins the shown columns to those rows alone.
+      // Joining before the OFFSET would join every skipped row too (~1 s at offset 500k).
+      // The sort keys travel out of the subquery as sk0, sk1… to order the outer rows.
+      const R = "r";
+      const outerPlan = new JoinPlan(m, (n) => this.esc(n), R);
+      joined = joinKeys.map((key, i) => ({ key, as: `jc${i}`, ref: outerPlan.resolve(key) }));
+      let terms: { ref: string; dir: "ASC" | "DESC" }[] = [];
+      qb = this.dataSource.createQueryBuilder().from((sub) => {
+        const plan = new JoinPlan(m, (n) => this.esc(n));
+        const inner = this.baseSelect(m, sub);
+        where(inner, plan, d.search ? joinKeys.map((k) => plan.resolve(k)) : []);
+        terms = order(plan);
+        terms.forEach((o, i) => inner.addSelect(o.ref, `sk${i}`).addOrderBy(o.ref, o.dir));
+        return plan.apply(inner).offset(pageIndex * pageSize).limit(pageSize);
+      }, R);
+      m.columns.forEach((c, i) => {
+        const sel = `${this.esc(R)}.${this.esc(c.databaseName)}`;
+        if (i === 0) qb.select(sel, c.databaseName);
+        else qb.addSelect(sel, c.databaseName);
+      });
+      for (const j of joined) qb.addSelect(j.ref.ref, j.as);
+      terms.forEach((o, i) => qb.addOrderBy(`${this.esc(R)}.${this.esc(`sk${i}`)}`, o.dir));
+      qb = outerPlan.apply(qb);
+    }
     const shown = joined;
-    qb.offset(pageIndex * pageSize).limit(pageSize);
 
-    const countQb = build(false).select("COUNT(*)", "count").orderBy();
+    // The count joins only what its WHERE needs: a LEFT JOIN on a to-one relation never changes
+    // the count, and SQLite or MySQL would otherwise join every row just to count them.
+    const counting = () => {
+      const plan = new JoinPlan(m, (n) => this.esc(n));
+      const cq = this.baseSelect(m);
+      where(cq, plan, d.search ? joinKeys.map((k) => plan.resolve(k)) : []);
+      return plan.apply(cq).select("COUNT(*)", "count");
+    };
+    const countQb = count ? counting() : null;
 
     const started = Date.now();
     try {
       const run = async (runner?: QueryRunner) => {
+        const counted = () => (countQb ? countQb.getRawOne<{ count: string | number }>() : Promise.resolve(undefined));
         if (runner) {
           qb.setQueryRunner(runner);
-          countQb.setQueryRunner(runner);
+          countQb?.setQueryRunner(runner);
           // one connection: run sequentially
           const rows = await qb.getRawMany();
-          return [rows, await countQb.getRawOne<{ count: string | number }>()] as const;
+          return [rows, await counted()] as const;
         }
-        return Promise.all([qb.getRawMany(), countQb.getRawOne<{ count: string | number }>()]);
+        return Promise.all([qb.getRawMany(), counted()]);
       };
       const [rows, countRow] = d.search?.trim() ? await this.guarded(run) : await run();
       return {
         rows: rows.map((r) => this.withJoined(this.hydrate(m, r), r, shown)),
-        filteredRowCount: Number(countRow?.count ?? 0),
+        filteredRowCount: countQb ? Number(countRow?.count ?? 0) : -1,
         sql: qb.getQuery(),
         durationMs: Date.now() - started,
       };

@@ -2,3 +2,6 @@ node_modules/
 dist/
 example/*.sqlite
 *.log
+
+# benchmark database (bench/seed.js)
+bench/bench.sqlite*
