@@ -334,3 +334,45 @@ test("lint never sends text that could hold a second statement; SQL filters refu
   const quoted = await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 1, filter: g([{ kind: "SqlFilter", id: "x", sql: "'a--b' = 'a--b'", after: "and" }]) });
   assert.equal(quoted.filteredRowCount, before, "comment markers inside string literals are fine");
 });
+
+test("export returns every matching row, across pages, with key tie-breakers and a row limit", async () => {
+  // More rows than one query page (1000), all with one of two `published` values, so the sort has ties.
+  const N = 2100;
+  const rows = Array.from({ length: N }, (_, i) => ({ title: `bulk ${i}`, pages: i, published: i % 2 === 0 }));
+  for (let i = 0; i < rows.length; i += 300) await ds.createQueryBuilder().insert().into("Book").values(rows.slice(i, i + 300)).execute();
+  try {
+    const filter = g([f("title", "starts with", "bulk ")]);
+    const r = await call({ procedure: "export", table: "Book", filter, sortOrder: [{ column: "published", direction: "desc" }] });
+    assert.equal(r.total, N);
+    assert.equal(r.rows.length, N);
+    assert.equal(r.truncated, false);
+    assert.ok(r.columns.includes("title") && r.columns.includes("authorId"));
+    assert.equal(new Set(r.rows.map((x) => x.id)).size, N, "no row repeated or skipped between pages");
+    assert.equal(r.rows[0].published, true);
+    assert.equal(r.rows[N - 1].published, false);
+    const firstHalf = r.rows.slice(0, N / 2).map((x) => x.id);
+    assert.deepEqual(firstHalf, [...firstHalf].sort((a, b) => a - b), "ties are ordered by primary key");
+
+    const limited = await call({ procedure: "export", table: "Book", filter, limit: 5 });
+    assert.equal(limited.rows.length, 5);
+    assert.equal(limited.total, N);
+    assert.equal(limited.truncated, true);
+
+    const searched = await call({ procedure: "export", table: "Book", search: "bulk 209" });
+    assert.deepEqual(searched.rows.map((x) => x.title).sort(), ["bulk 209", "bulk 2090", "bulk 2091", "bulk 2092", "bulk 2093", "bulk 2094", "bulk 2095", "bulk 2096", "bulk 2097", "bulk 2098", "bulk 2099"]);
+  } finally {
+    await ds.createQueryBuilder().delete().from("Book").where("title LIKE :p", { p: "bulk %" }).execute();
+  }
+});
+
+test("export works in read-only mode, but not with SQL filters, and rejects unknown tables", async () => {
+  const ro = createStudioDispatcher(ds, { readOnly: true });
+  const ok = await ro({ procedure: "export", table: "Author" });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.result.rows.length, 2);
+  assert.deepEqual(ok.result.rows.map((x) => x.name).sort(), ["Ann", "Bob_%"]);
+  const sql = await ro({ procedure: "export", table: "Author", filter: g([{ kind: "SqlFilter", id: "s", sql: "1 = 1", after: "and" }]) });
+  assert.equal(sql.ok, false);
+  assert.match(sql.error.message, /read-only/);
+  await assert.rejects(call({ procedure: "export", table: "Nope" }), /Unknown entity/);
+});
