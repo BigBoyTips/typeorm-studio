@@ -14,6 +14,7 @@ import type {
   StudioRelation,
   StudioTable,
 } from "./types";
+import { projectRequire } from "./project-require";
 
 export class StudioError extends Error {
   constructor(message: string, public query?: string) {
@@ -112,7 +113,7 @@ export const SEARCH_TIMEOUT_MESSAGE = `Search took longer than ${SEARCH_TIMEOUT_
  */
 const Brackets: typeof OwnBrackets = (() => {
   try {
-    return require(require.resolve("typeorm", { paths: [process.cwd()] })).Brackets ?? OwnBrackets;
+    return projectRequire("typeorm").Brackets ?? OwnBrackets;
   } catch {
     return OwnBrackets;
   }

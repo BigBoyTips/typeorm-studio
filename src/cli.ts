@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import "reflect-metadata";
 import * as path from "path";
+import { pathToFileURL } from "url";
 import { DataSource } from "typeorm";
 import { startStudio } from "./server";
+import { projectRequire } from "./project-require";
 
 const HELP = `typeorm-studio — browse and edit your TypeORM data in the browser
 
@@ -52,21 +54,27 @@ async function loadDataSource(file: string): Promise<DataSource> {
   if (/\.(c|m)?ts$/.test(full)) {
     // Prefer ts-node: it honours emitDecoratorMetadata, which TypeORM relies on to infer column types.
     try {
-      require(require.resolve("ts-node/register", { paths: [process.cwd()] }));
+      projectRequire("ts-node/register");
     } catch {
       try {
-        require(require.resolve("tsx/cjs", { paths: [process.cwd(), __dirname] }));
+        projectRequire("tsx/cjs");
       } catch {
-        throw new Error("Loading a .ts data source needs `tsx` or `ts-node` installed in your project.");
+        try {
+          require("tsx/cjs"); // our own dev copy, when run from this repository
+        } catch {
+          throw new Error("Loading a .ts data source needs `tsx` or `ts-node` installed in your project.");
+        }
       }
     }
   }
+  // The one dynamic load in the package: the data-source file the user passed with -d,
+  // exactly as the TypeORM CLI does. Nothing else is loaded from a computed path.
   let mod: Record<string, unknown>;
   try {
     mod = require(full);
   } catch (e) {
     if ((e as { code?: string }).code !== "ERR_REQUIRE_ESM") throw e;
-    mod = await import(require("url").pathToFileURL(full).href);
+    mod = await import(pathToFileURL(full).href);
   }
   const candidates = [mod.default, ...Object.values(mod)];
   const ds = candidates.find((v) => v instanceof DataSource || (v && (v as DataSource).constructor?.name === "DataSource"));

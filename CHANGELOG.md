@@ -6,6 +6,22 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Releases are published from GitHub Actions with npm provenance, so each
+  version on npmjs.com links to the commit and workflow run that built it.
+- The bundled editor (`ui/vendor/codemirror.js`) ships unminified, with each
+  module's source path in a comment, so it can be reviewed and diffed.
+- `typeorm`, `ts-node` and `tsx` are loaded from your project by name instead
+  of from computed paths. The only file loaded from a computed path is the
+  data source you pass with `-d`.
+
+### Fixed
+
+- A data-source file that is an ES module now loads on Node versions where
+  `require()` cannot load ES modules. The `import()` fallback was being
+  compiled into another `require()`.
+
 ## [2.0.0] - 2026-12-11
 
 This release has breaking changes, marked **Breaking** below.
