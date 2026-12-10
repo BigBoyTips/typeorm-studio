@@ -6,6 +6,24 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Export**: download every row that matches the table view's filters, search
+  and sort as CSV or JSON, through the new `export` procedure. Exports page
+  through the table with the primary key as a tie-breaker, so a sort on a
+  column with duplicate values neither repeats nor skips rows. One export
+  stops at 100,000 rows and reports how many rows matched. It is allowed in
+  read-only mode, but not with SQL filters.
+- **Import**: add rows from a CSV, TSV or JSON file as draft rows to review
+  before saving. Headers are matched by column name or property path, unknown
+  headers are listed, and generated and managed columns are skipped unless
+  you choose to keep them.
+- **Duplicate N rows**: copy the selected rows into draft rows, without their
+  primary keys or generated and managed columns.
+- **Show and hide columns** from a menu in the toolbar, remembered per table.
+- **Saved views**: name and reapply a table's filters, sort, search and hidden
+  columns. The toolbar shows which saved view is active.
+
 ### Changed
 
 - Development dependencies updated: `@codemirror/commands` 6.11.2,
