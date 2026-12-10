@@ -1,5 +1,6 @@
 import * as fs from "fs";
 import * as http from "http";
+import * as net from "net";
 import * as path from "path";
 import * as zlib from "zlib";
 import type { DataSource } from "typeorm";
@@ -35,10 +36,12 @@ export interface StudioHandlerOptions {
   /** Record queries for the Query Insights view (default true). */
   insights?: boolean;
   /**
-   * Accept only requests whose Host header names one of these hosts (DNS-rebinding protection).
-   * The CLI sets this to the loopback names when it listens on localhost.
+   * Host names Studio answers to, as DNS-rebinding protection. By default only `localhost`,
+   * `*.localhost` and IP addresses are accepted. List the names you serve Studio under
+   * (an entry starting with "." also matches its subdomains, e.g. ".example.com"),
+   * or pass "all" to turn the check off (only behind a proxy that validates Host itself).
    */
-  allowedHosts?: string[];
+  allowedHosts?: string[] | "all";
 }
 
 const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "insights", "schema-diff", "migrations"]);
@@ -101,6 +104,7 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         return adapter.lint(req.sql);
       case "insights":
         if (!insights || mongo) throw new StudioError(mongo ? "Query insights are not available for MongoDB" : "Query insights are disabled");
+        if (req.reset && options.readOnly) throw new StudioError("Query insights can't be reset in read-only mode");
         if (req.reset) insights.reset();
         return insights.snapshot({ since: req.since, limit: req.limit, includeStudio: req.includeStudio });
       case "schema-diff":
@@ -154,18 +158,21 @@ function hasSqlFilter(g: FilterGroup | undefined): boolean {
   return !!g?.filters?.some((f) => f.kind === "SqlFilter" || (f.kind === "FilterGroup" && hasSqlFilter(f)));
 }
 
+class BodyTooLarge extends StudioError {}
+
 function readBody(req: http.IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     let size = 0;
-    const chunks: Buffer[] = [];
+    let chunks: Buffer[] | null = [];
     req.on("data", (c: Buffer) => {
+      if (!chunks) return; // over the limit: the rest is read and dropped so a 413 can be sent
       size += c.length;
       if (size > MAX_BODY) {
-        reject(new StudioError("Request body too large"));
-        req.destroy();
+        chunks = null;
+        reject(new BodyTooLarge(`Request body is larger than ${MAX_BODY / 1024 / 1024} MiB`));
       } else chunks.push(c);
     });
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("end", () => chunks && resolve(Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
   });
 }
@@ -181,12 +188,13 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
     // strip any mount prefix: everything after the last "/api" or static file name
     const pathname = url.pathname;
 
-    const fail = (status: number, message: string) => {
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: false, error: { name: "Forbidden", message } }));
+    const fail = (status: number, message: string, extra: http.OutgoingHttpHeaders = {}) => {
+      res.writeHead(status, { "content-type": "application/json", ...NOSNIFF, ...extra });
+      res.end(JSON.stringify({ ok: false, error: { name: status === 413 ? "PayloadTooLarge" : "Forbidden", message } }));
     };
-    if (options.allowedHosts && !hostAllowed(req.headers.host, options.allowedHosts)) {
-      return fail(403, "Invalid Host header");
+    if (options.allowedHosts !== "all" && !hostAllowed(req.headers.host, options.allowedHosts ?? [])) {
+      const name = hostName(req.headers.host) ?? "";
+      return fail(403, `Invalid Host header${name ? ` "${name}"` : ""}. To serve Studio under this name, add it to allowedHosts (CLI: --allowed-host ${name || "<name>"}).`);
     }
 
     if (req.method === "POST" && pathname.endsWith("/api")) {
@@ -199,9 +207,10 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
       try {
         body = await dispatch(JSON.parse(await readBody(req)) as StudioRequest);
       } catch (e) {
+        if (e instanceof BodyTooLarge) return fail(413, e.message, { connection: "close" });
         body = { ok: false, error: { name: "BadRequest", message: (e as Error).message } };
       }
-      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", ...NOSNIFF });
       res.end(JSON.stringify(body, replacer));
       return;
     }
@@ -217,6 +226,7 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
         return;
       }
       const headers: http.OutgoingHttpHeaders = {
+        ...(file === "index.html" ? PAGE_HEADERS : NOSNIFF),
         "content-type": MIME[path.extname(full)] ?? "application/octet-stream",
         "cache-control": file.startsWith("vendor/") ? "public, max-age=86400" : "no-cache",
         etag: asset.etag,
@@ -288,15 +298,51 @@ function sameOrigin(req: http.IncomingMessage): boolean {
   }
 }
 
-function hostAllowed(hostHeader: string | undefined, allowed: string[]): boolean {
-  if (!hostHeader) return false;
-  let host: string;
+const NOSNIFF = { "x-content-type-options": "nosniff" };
+/**
+ * The UI page: no framing by other sites (clickjacking), scripts and connections only from
+ * Studio itself. Inline styles stay allowed: the code editor injects its own <style> tags.
+ */
+const PAGE_HEADERS = {
+  ...NOSNIFF,
+  "x-frame-options": "SAMEORIGIN",
+  "referrer-policy": "no-referrer",
+  "content-security-policy": [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'self'",
+  ].join("; "),
+};
+
+/** The host name in a Host header, lower-cased and without brackets or port. */
+function hostName(hostHeader: string | undefined): string | null {
+  if (!hostHeader) return null;
   try {
-    host = new URL(`http://${hostHeader}`).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return new URL(`http://${hostHeader}`).hostname.replace(/^\[|\]$/g, "").toLowerCase();
   } catch {
-    return false;
+    return null;
   }
-  return allowed.some((h) => h.replace(/^\[|\]$/g, "").toLowerCase() === host);
+}
+
+/**
+ * DNS rebinding points an attacker's domain name at your machine, so the browser treats it
+ * as same-origin. IP addresses and localhost names can't be rebound, so they are always
+ * accepted; any other name has to be listed.
+ */
+export function hostAllowed(hostHeader: string | undefined, allowed: string[]): boolean {
+  const host = hostName(hostHeader);
+  if (!host) return false;
+  if (host === "localhost" || host.endsWith(".localhost") || net.isIP(host)) return true;
+  return allowed.some((entry) => {
+    const h = entry.replace(/^\[|\]$/g, "").toLowerCase();
+    return h.startsWith(".") ? host === h.slice(1) || host.endsWith(h) : host === h;
+  });
 }
 
 const LOOPBACK = ["localhost", "127.0.0.1", "::1"];
@@ -308,9 +354,10 @@ export function startStudio(
   const host = opts.host ?? "127.0.0.1";
   // On a loopback address, also refuse foreign Host headers (DNS rebinding).
   const loopback = LOOPBACK.includes(host) || host.startsWith("127.");
+  // Loopback, IP addresses and localhost names are always accepted; the bind name is added too.
   const handler = createStudioHandler(dataSource, {
     ...opts,
-    allowedHosts: opts.allowedHosts ?? (loopback ? [...LOOPBACK, host] : undefined),
+    allowedHosts: opts.allowedHosts === "all" ? "all" : [...(opts.allowedHosts ?? []), ...(loopback ? [] : [host])],
   });
   const server = http.createServer((req, res) => {
     handler(req, res).catch((e) => {

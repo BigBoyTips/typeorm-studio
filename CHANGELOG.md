@@ -6,6 +6,36 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- **Breaking: DNS-rebinding protection is now on by default** for the embedded
+  handler (`createStudioHandler`) and for the CLI on any address. Before, only
+  the CLI on a loopback address checked the `Host` header. A website you
+  visited could point its own domain at your machine and run SQL through an
+  embedded Studio, or through the CLI with `--host 0.0.0.0`. Studio now answers
+  only to `localhost`, `*.localhost`, IP addresses and the names you allow.
+  - If you serve Studio under a host name, list it:
+    `createStudioHandler(ds, { allowedHosts: ["admin.example.com"] })`, or
+    `--allowed-host admin.example.com` on the CLI. An
+    entry starting with `.` also allows subdomains. `allowedHosts: "all"`
+    turns the check off (only behind a proxy that checks `Host`).
+  - Refused requests get a 403 whose message names the option to set.
+  - Because this can break existing embedded setups, release it as a major
+    version.
+- The UI page sends `X-Frame-Options: SAMEORIGIN`, a Content-Security-Policy
+  (`frame-ancestors 'self'`, scripts and connections only from Studio) and
+  `Referrer-Policy: no-referrer`, so other sites can't frame Studio to trick
+  you into clicking (clickjacking). Every response sends
+  `X-Content-Type-Options: nosniff`.
+- Downloaded CSV files (table Export and the SQL view's Export CSV) neutralise
+  spreadsheet formulas: text starting with `=`, `+`, `-`, `@`, tab or carriage
+  return gets a leading `'`. Numbers, JSON exports and clipboard copies are
+  unchanged.
+- Read-only mode no longer lets anyone reset Query Insights, and the Queries
+  view hides its Reset button there.
+- A request body over 10 MiB now gets a 413 response instead of a dropped
+  connection.
+
 ### Added
 
 - **Export**: download every row that matches the table view's filters, search

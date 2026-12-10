@@ -264,7 +264,19 @@
   /** One value as spreadsheet text: NULL is empty, objects are JSON. */
   const cellText = (v) => (v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
   const csvEscape = (s) => (/[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
-  const toCsv = (cols, objs) => [cols.map(csvEscape).join(","), ...objs.map((o) => cols.map((c) => csvEscape(cellText(o[c]))).join(","))].join("\n");
+  /**
+   * Spreadsheets run a cell that starts with = + - @ (or a tab / carriage return) as a formula,
+   * which can leak data (CSV injection). In downloaded files such text gets a leading '
+   * (shown as-is by Excel and Sheets). Numbers, including negative ones, are left alone.
+   */
+  const NUMBER_TEXT = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
+  const formulaSafe = (v) => {
+    const s = cellText(v);
+    return typeof v === "string" && /^[=+\-@\t\r]/.test(s) && !NUMBER_TEXT.test(s) ? "'" + s : s;
+  };
+  /** CSV text. `forFile` neutralises formulas; clipboard copies keep values exact so they paste back unchanged. */
+  const toCsv = (cols, objs, forFile = false) =>
+    [cols.map(csvEscape).join(","), ...objs.map((o) => cols.map((c) => csvEscape(forFile ? formulaSafe(o[c]) : cellText(o[c]))).join(","))].join("\n");
   function download(name, text, type) {
     const url = URL.createObjectURL(new Blob([text], { type }));
     const a = el("a", { href: url, download: name });
@@ -1188,7 +1200,7 @@
       const cols = orderedColumns(t).map((c) => c.name).filter((c) => r.columns.includes(c));
       const objs = r.rows.map((row) => Object.fromEntries(cols.map((c) => [c, row[c] ?? null])));
       if (format === "json") download(`${t.tableName}.json`, JSON.stringify(objs, null, 2), "application/json");
-      else download(`${t.tableName}.csv`, toCsv(cols, objs), "text/csv");
+      else download(`${t.tableName}.csv`, toCsv(cols, objs, true), "text/csv");
       if (r.truncated) toast(`Exported the first ${r.rows.length.toLocaleString()} of ${r.total.toLocaleString()} rows, the export limit. Add filters to export the rest.`, true);
       else toast(`Exported ${plural(r.rows.length, "row")} as ${format.toUpperCase()}${hasPending() ? " (unsaved edits not included)" : ""}`);
     } catch (e) {
@@ -1877,7 +1889,7 @@
   function exportCsv() {
     if (!lastResult || !lastResult.length) return;
     const cols = [...new Set(lastResult.flatMap((x) => Object.keys(x)))];
-    download("query-result.csv", toCsv(cols, lastResult), "text/csv");
+    download("query-result.csv", toCsv(cols, lastResult, true), "text/csv");
   }
 
   /* ================================================================ */
@@ -2033,6 +2045,7 @@
     $("#conn").title = $("#conn").textContent;
     $("#nav-sql").classList.toggle("hidden", !S.caps.sqlEditor);
     $("#nav-queries").classList.toggle("hidden", !S.caps.insights);
+    $("#q-reset").classList.toggle("hidden", !!S.meta.readOnly);
     $("#drift-btn").classList.toggle("hidden", S.caps.schemaDiff === false);
     if (isMongo()) {
       $("#nav-sql .nav-label").textContent = "Query";

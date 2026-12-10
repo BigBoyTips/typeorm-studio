@@ -173,6 +173,7 @@ This opens on http://127.0.0.1:5555.
 | `-d, --dataSource <path>` | File that exports a `DataSource` (default or named export), as with the TypeORM CLI |
 | `-p, --port <n>` | Port (default `5555`) |
 | `--host <host>` | Bind address (default `127.0.0.1`). Studio warns when this is not a loopback address. |
+| `--allowed-host <name>` | Also answer to this host name (repeatable, or comma-separated). `localhost`, `*.localhost` and IP addresses always work; `.example.com` also allows its subdomains. See [Security](#security). |
 | `--read-only` | Disable edits, SQL filters and the SQL view |
 
 `.ts` data sources load with `ts-node` when it is installed (it emits the
@@ -194,6 +195,18 @@ app.use("/admin/studio/", createStudioHandler(AppDataSource));
 
 Options: `readOnly`, `insights` (default `true`), `allowedHosts`.
 
+If Studio is reached under a host name (for example
+`https://admin.example.com/admin/studio/`), list that name, or `.example.com`
+for every subdomain:
+
+```ts
+app.use("/admin/studio/", createStudioHandler(AppDataSource, { allowedHosts: ["admin.example.com"] }));
+```
+
+Without it, requests for that name get a 403 that names the option. Pass
+`allowedHosts: "all"` to switch the check off, but only behind a proxy that
+already checks the `Host` header.
+
 ### Programmatic
 
 ```ts
@@ -209,19 +222,30 @@ const { result, queries } = await studio({ procedure: "query", table: "Post", pa
 Studio can read and change everything the DataSource can reach. It protects you
 in these ways:
 
-- **Localhost only by default**: the CLI binds to `127.0.0.1` and rejects
-  requests whose `Host` header is not a loopback name, which blocks DNS
-  rebinding.
+- **Localhost only by default**: the CLI binds to `127.0.0.1`.
+- **DNS rebinding is blocked everywhere**: the CLI and the embedded handler
+  only answer to `localhost`, `*.localhost`, IP addresses and the names you
+  list in `allowedHosts` / `--allowed-host`. Without this, a website you visit
+  could point its own domain at your machine and use Studio as if it were you.
 - **No cross-site requests**: the API only accepts same-origin
   `application/json` requests. A page on another site cannot forge a request
   to your Studio.
+- **No framing by other sites**: the page sends `X-Frame-Options: SAMEORIGIN`
+  and a Content-Security-Policy (`frame-ancestors 'self'`, scripts and
+  connections only from Studio itself), which blocks clickjacking and limits
+  what injected content could do.
+- **CSV exports are safe to open in spreadsheets**: in downloaded CSV files,
+  text that starts with `=`, `+`, `-` or `@` gets a leading `'`, so Excel and
+  Sheets show it instead of running it as a formula. Numbers, JSON exports and
+  clipboard copies are unchanged.
 - **Injection-safe queries**: values are always bound as parameters, and
   table and column names are checked against your entity metadata.
 - **SQL filters** must be a single expression, with no `;` and no comments.
 - **Error checking never runs your SQL**: statements are only EXPLAINed (in a
   transaction that is rolled back on Postgres and MySQL), and anything that
   could hide a second statement is skipped.
-- **`--read-only`** turns off writes, SQL filters and the SQL view.
+- **`--read-only`** turns off writes, SQL filters, the SQL view and resetting
+  Query Insights.
 
 When you embed Studio in your own server, put your app's authentication in
 front of the route.
