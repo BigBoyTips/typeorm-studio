@@ -142,6 +142,12 @@ export interface QueryDetails {
    * the same paths as column names. Rows carry the values under the path.
    */
   joins?: string[];
+  /**
+   * `false` skips counting the matching rows (filteredRowCount is then -1). The count is a
+   * scan of every matching row, so a client that already knows the total for this filter and
+   * search can page and re-sort without it.
+   */
+  count?: boolean;
 }
 
 export interface QueryResult {
