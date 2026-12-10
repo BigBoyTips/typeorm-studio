@@ -369,6 +369,15 @@ test("export returns every matching row, across pages, with key tie-breakers and
     const firstHalf = r.rows.slice(0, N / 2).map((x) => x.id);
     assert.deepEqual(firstHalf, [...firstHalf].sort((a, b) => a - b), "ties are ordered by primary key");
 
+    // default order pages by key (id > last) instead of offsets; an OR filter stays grouped
+    const keyed = await call({ procedure: "export", table: "Book", filter: g([f("title", "starts with", "bulk 1", "or"), f("title", "starts with", "bulk 2")]) });
+    const expected = rows.filter((x) => /^bulk [12]/.test(x.title)).length;
+    assert.equal(keyed.total, expected);
+    assert.equal(keyed.rows.length, expected);
+    assert.equal(new Set(keyed.rows.map((x) => x.id)).size, expected, "keyset pages neither repeat nor skip");
+    assert.ok(keyed.rows.every((x, i) => i === 0 || x.id > keyed.rows[i - 1].id), "in key order");
+    assert.ok(keyed.rows.every((x) => /^bulk [12]/.test(x.title)));
+
     const limited = await call({ procedure: "export", table: "Book", filter, limit: 5 });
     assert.equal(limited.rows.length, 5);
     assert.equal(limited.total, N);
@@ -509,6 +518,25 @@ test("joined columns: LEFT JOIN through to-one relations, with filter, sort, sea
   assert.equal(e.rows.length, 15);
   assert.ok(e.columns.includes("author.name"));
   assert.ok(e.rows.every((x) => x["author.name"] === "Bob_%"));
+});
+
+test("sorting by a column with repeated values pages without repeats or gaps (key tie-breaker)", async () => {
+  const ids = [];
+  for (let p = 0; p < 6; p++) {
+    const r = await call({ procedure: "query", table: "Book", pageIndex: p, pageSize: 5, sortOrder: [{ column: "published", direction: "asc" }], joins: ["author.name"] });
+    ids.push(...r.rows.map((x) => x.id));
+  }
+  assert.equal(new Set(ids).size, 30);
+  const falses = ids.slice(0, 15);
+  assert.deepEqual(falses, [...falses].sort((a, b) => a - b), "ties in key order");
+});
+
+test("count: false skips the row count (paging reuses a known total)", async () => {
+  const r = await call({ procedure: "query", table: "Book", pageIndex: 1, pageSize: 5, count: false });
+  assert.equal(r.filteredRowCount, -1);
+  assert.equal(r.rows.length, 5);
+  const c = await call({ procedure: "query", table: "Book", pageIndex: 1, pageSize: 5, joins: ["author.name"], filter: g([f("author.name", "=", "Ann")]) });
+  assert.equal(c.filteredRowCount, 15, "a filter on a joined column still joins in the count");
 });
 
 test("joined columns refuse to-many relations, unknown names, SQL in names and long paths", async () => {

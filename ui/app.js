@@ -89,6 +89,7 @@
     reqId: 0,
     loadingMore: false,
     loadError: null, // message of the last failed page load, shown in the grid
+    countKey: null, // table, filter and search that S.total was counted for
     counts: {}, // entity id -> row count, for the sidebar
     log: [],
   };
@@ -496,10 +497,19 @@
     $("#search").value = S.search;
   }
 
-  async function load({ append = false } = {}) {
+  /**
+   * Fetch the current page. Counting the matching rows usually costs far more than the page
+   * itself (a COUNT(*) over the whole table), so moving between pages, resizing the page,
+   * scrolling for more and re-sorting (`keepCount`) reuse the total counted for the same
+   * table, filter and search. Every other load (refresh, edits, a new filter) counts again.
+   */
+  async function load({ append = false, keepCount = false } = {}) {
     const t = T();
     if (!t) return renderEmptyTable();
     const id = ++S.reqId;
+    const countKey = JSON.stringify([S.table, S.filter, S.search]);
+    const reuseCount = (append || keepCount) && S.countKey === countKey;
+    let appendFrom = -1;
     const page = append ? Math.floor(S.rows.length / S.size) : S.infinite ? 0 : S.page;
     $("#refresh-btn").disabled = true;
     try {
@@ -507,19 +517,22 @@
         table: S.table, pageIndex: page, pageSize: S.size,
         sortOrder: S.sort, filter: S.filter, search: S.search || undefined,
         joins: joinKeys().length ? joinKeys() : undefined,
+        count: reuseCount ? false : undefined,
       });
       if (id !== S.reqId) return;
+      if (append) appendFrom = displayRows().length;
       S.rows = append ? S.rows.concat(r.rows) : r.rows;
-      S.total = r.filteredRowCount;
+      if (r.filteredRowCount >= 0) { S.total = r.filteredRowCount; S.countKey = countKey; }
       if (S.loadError) { S.loadError = null; renderFilterBar(); }
       if (!S.filter.filters.length && !S.search && S.counts[S.table] !== S.total) { S.counts[S.table] = S.total; renderSidebar(); }
       if (!S.infinite && S.page > 0 && !r.rows.length && S.total > 0) {
         S.page = Math.max(0, Math.ceil(S.total / S.size) - 1);
         writeHash();
-        return load();
+        return load(); // the total may be stale: count again
       }
     } catch (e) {
       if (id !== S.reqId) return;
+      S.countKey = null;
       if (append) toast(e.message, true);
       else {
         // shown in place of the rows, so a failed query never reads as "no rows"
@@ -530,7 +543,8 @@
       if (id === S.reqId) { $("#refresh-btn").disabled = false; S.loadingMore = false; }
     }
     if (S.focus && S.focus.r >= displayRows().length) S.focus = null;
-    render();
+    if (appendFrom >= 0) { renderToolbar(); appendGridRows(appendFrom); renderPager(); }
+    else render();
   }
 
   function render() {
@@ -640,17 +654,10 @@
       }),
     );
 
-    const range = selectionRange();
     const body = el("tbody");
-    drs.forEach((dr, r) => {
-      const selected = dr.kind === "row" && S.selected.has(dr.ri);
-      const rs = el("td", {
-        class: "rowsel",
-        title: dr.kind === "new" ? "Remove this new row" : selected ? "Deselect row" : "Select row (Shift: range)",
-        onclick: (e) => dr.kind === "new" ? removeDraft(dr.ni) : !ro && toggleRow(dr.ri, e.shiftKey),
-      }, dr.kind === "new" ? "−" : selected ? "✓" : "");
-      body.append(el("tr", { class: dr.kind === "new" ? "new" : selected ? "selected" : "" }, rs, cols.map((gc, ci) => dataCell(dr, r, gc, ci, range, pinClass(ci), pinStyle(ci)))));
-    });
+    // kept so that infinite scroll can append rows without rebuilding the grid
+    gridLayout = { table: S.table, cols, ro, pinClass, pinStyle };
+    body.append(...gridRows(drs, 0));
     grid.replaceChildren(el("colgroup", {}, widths.map((w) => el("col", { style: { width: w + "px" } }))), el("thead", {}, head), body);
     grid.classList.toggle("selectable", !ro);
     renderEmptyNote(drs.length);
@@ -673,12 +680,42 @@
           el("button", { title: "Remove joined column", "aria-label": `Remove joined column ${c.name}`, onclick: (e) => { e.stopPropagation(); setJoins(joinKeys().filter((k) => k !== c.name)); } }, ico("x")))),
       resizeHandle(gc.key));
   }
+  let gridLayout = null;
+  function gridRows(drs, from) {
+    const { cols, ro, pinClass, pinStyle } = gridLayout;
+    const range = selectionRange();
+    return drs.slice(from).map((dr, i) => {
+      const r = from + i;
+      const selected = dr.kind === "row" && S.selected.has(dr.ri);
+      const rs = el("td", {
+        class: "rowsel",
+        title: dr.kind === "new" ? "Remove this new row" : selected ? "Deselect row" : "Select row (Shift: range)",
+        onclick: (e) => dr.kind === "new" ? removeDraft(dr.ni) : !ro && toggleRow(dr.ri, e.shiftKey),
+      }, dr.kind === "new" ? "−" : selected ? "✓" : "");
+      return el("tr", { class: dr.kind === "new" ? "new" : selected ? "selected" : "" }, rs, cols.map((gc, ci) => dataCell(dr, r, gc, ci, range, pinClass(ci), pinStyle(ci))));
+    });
+  }
+  /**
+   * Infinite scroll: add the rows just loaded under the ones on screen. Rebuilding the whole
+   * grid on every append grew to seconds once a few thousand rows were loaded.
+   */
+  function appendGridRows(before) {
+    const body = $("#grid tbody");
+    if (!gridLayout || gridLayout.table !== S.table || !body || body.children.length !== before) return renderGrid();
+    body.append(...gridRows(displayRows(), before));
+    const head = $("#grid thead th.rowsel");
+    if (head) head.textContent = S.rows.length > 0 && S.selected.size === S.rows.length ? "✓" : "";
+  }
   const hasSqlFilter = (g) => g.filters.some((f) => f.kind === "SqlFilter" || (f.kind === "FilterGroup" && hasSqlFilter(f)));
   function renderEmptyNote(shownRows) {
     const note = $("#empty");
     const filtered = S.filter.filters.length > 0 || !!S.search;
-    note.classList.toggle("hidden", shownRows > 0 && !S.loadError);
+    const hidden = shownRows > 0 && !S.loadError;
+    note.classList.toggle("hidden", hidden);
     note.classList.toggle("error", !!S.loadError);
+    // Reading a width forces a layout of the freshly built grid (~250 ms at 500 rows), so only
+    // when the note is actually shown (then the grid is empty and the layout is cheap).
+    if (hidden) return;
     const clearAll = () => { S.pills = []; S.search = ""; syncSearchUi(); applyPills(); };
     note.style.setProperty("--wrap-w", $("#grid-wrap").clientWidth + "px");
     if (S.loadError) {
@@ -1532,7 +1569,7 @@
     S.page = 0;
     resetPending();
     writeHash();
-    load();
+    load({ keepCount: true });
   }
   const eqFilter = (pairs) => ({ kind: "FilterGroup", id: "root", after: "and", filters: pairs.map(([column, value]) => ({ kind: "ColumnFilter", id: uid(), column, operator: "=", value, after: "and" })) });
   const followFk = (c, value) => openTable(c.fk.entity, { filter: eqFilter([[c.fk.column, value]]) });
@@ -2138,15 +2175,15 @@
     $("#import-file").addEventListener("change", onImportFile);
     $("#refresh-btn").onclick = () => T() && confirmDiscard() && (resetPending(), load());
 
-    const goPage = (p) => { if (!confirmDiscard()) return; const pages = Math.max(1, Math.ceil(S.total / S.size)); S.page = Math.min(pages - 1, Math.max(0, p)); resetPending(); writeHash(); load(); };
+    const goPage = (p) => { if (!confirmDiscard()) return; const pages = Math.max(1, Math.ceil(S.total / S.size)); S.page = Math.min(pages - 1, Math.max(0, p)); resetPending(); writeHash(); load({ keepCount: true }); };
     $("#pg-first").onclick = () => goPage(0);
     $("#pg-prev").onclick = () => goPage(S.page - 1);
     $("#pg-next").onclick = () => goPage(S.page + 1);
     $("#pg-last").onclick = () => goPage(Math.ceil(S.total / S.size) - 1);
     $("#pg-input").addEventListener("keydown", (e) => { if (e.key === "Enter") goPage(Number(e.target.value) - 1 || 0); });
     $("#pg-input").addEventListener("blur", (e) => (e.target.value = String(S.page + 1)));
-    $("#pg-size").onchange = (e) => { if (!confirmDiscard()) { e.target.value = String(S.size); return; } S.size = Number(e.target.value); S.page = 0; resetPending(); writeHash(); load(); };
-    $("#infinite").onchange = (e) => { if (!confirmDiscard()) { e.target.checked = S.infinite; return; } S.infinite = e.target.checked; store.set("infinite", S.infinite); S.page = 0; resetPending(); writeHash(); load(); };
+    $("#pg-size").onchange = (e) => { if (!confirmDiscard()) { e.target.value = String(S.size); return; } S.size = Number(e.target.value); S.page = 0; resetPending(); writeHash(); load({ keepCount: true }); };
+    $("#infinite").onchange = (e) => { if (!confirmDiscard()) { e.target.checked = S.infinite; return; } S.infinite = e.target.checked; store.set("infinite", S.infinite); S.page = 0; resetPending(); writeHash(); load({ keepCount: true }); };
     $("#grid-wrap").addEventListener("scroll", () => {
       const w = $("#grid-wrap");
       if (!S.infinite || S.loadingMore || S.rows.length >= S.total) return;
