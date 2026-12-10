@@ -54,8 +54,9 @@ filters them as ObjectIds.
   - **Save N rows** and **Discard edits** while you have pending edits;
   - **copy as** (CSV, JSON, Markdown, TSV), **Duplicate N rows** and
     **Delete N rows** while rows are selected.
-  - On the right: **Views** (saved views), a column visibility menu (eye) and
-    **Export / Import** (download arrow).
+  - On the right: **Views** (saved views), **Columns**, **Export** and
+    **Import**. On a narrow toolbar these shrink to icons.
+  - The filter button shows how many filters are applied.
 - **Column headers** show `name type`. The type is the database's own name
   (`int4`, `varchar`, `timestamp`, `user_role_enum`…). Headers also show a key
   icon for primary and foreign keys and a red `*` for required columns. On
@@ -69,34 +70,45 @@ filters them as ObjectIds.
 - **Search** across text columns, with matches highlighted. A slow search is
   cancelled after 5 s.
 - **Cell editors** open in a popover under the cell:
-  - text and number: Enter saves, Shift+Enter adds a new line;
-  - JSON: validated before saving;
+  - text: Enter saves, Shift+Enter adds a new line;
+  - number: a single-line field that says as you type when the value isn't a
+    number (or isn't a whole number, for integer columns);
+  - JSON: checked as you type;
   - true/false and enum: a pick list;
   - dates: a picker that edits in local time, with **Now**.
   - Every editor has **Esc** to cancel and **Set NULL** for nullable columns.
 - **Edits are staged** (yellow) and saved together in one transaction.
 - **Insert row** adds a draft row at the top. Each cell shows what will be
   stored if you leave it alone: `(default value)`, `NULL` or `(empty string)`.
-- **Spreadsheet keys**: arrow keys, Tab, Home/End and PageUp/PageDown move
-  between cells. Typing or Enter starts an edit, Space flips true/false,
+- **Spreadsheet keys**: arrow keys, Home/End and PageUp/PageDown move
+  between cells. Tab moves out of the grid (inside an open editor it saves and
+  moves to the next cell). Typing or Enter starts an edit, Space flips true/false,
   Delete sets NULL, and Shift+arrows select a range. **Ctrl/⌘+C** and
   **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets.
-- **Rows**: click the left gutter to select a row; Shift+click selects a range.
-- **Relations**: the **→** button in a foreign-key cell opens the referenced
-  row. Columns for the "many" side of a relation (for example `posts` on
+- **Rows**: click the left gutter (a checkbox appears on hover) to select a
+  row; Shift+click selects a range.
+- **Relations**: the **→** button in a foreign-key cell (shown when you hover
+  over or focus the row) opens the referenced row. Columns for the "many" side of a relation (for example `posts` on
   `user`) have a **→** that opens the related rows, with the filter shown as a
   pill.
 - **Pagination** (first, previous, page number, rows per page, next, last) or
   an **infinite scroll** toggle.
-- **Typed values**: booleans, JSON, ISO dates and column transformers appear as
-  your entities see them.
+- **Typed values**: booleans, JSON and column transformers appear as your
+  entities see them. Timestamps are shown in your local time
+  (`2026-12-10 09:38:05`), with the UTC value in the cell's tooltip.
+- **Errors stay visible**: a query that fails (for example a SQL filter naming
+  a column that doesn't exist) shows its message in place of the rows, with
+  buttons to remove the SQL filters, clear all filters, or retry, and the
+  failing filter pill turns red. Error messages stay until you dismiss them.
+- **Sidebar**: each table shows its row count. On a phone the sidebar is a
+  drawer that opens from the toolbar button and closes once you pick a table.
 - **Duplicate rows**: copies the selected rows into draft rows. Primary keys,
   generated columns and create/update dates are left out, so the database fills
   them in when you save.
 - **Show and hide columns** from the eye menu. The choice is remembered per
   table, like pinned columns and widths.
 - **Saved views**: save the current filters, sort, search and hidden columns
-  under a name, then reapply them from the **Views** menu. The button shows the
+  under a name (the dialog lists what will be kept), then reapply them from the **Views** menu. The button shows the
   view you're on. Views are kept per table in the browser's local storage.
 - **Export** every row that matches the current filters, search and sort (not
   just the page you see) as CSV or JSON, with all columns. One export stops at
