@@ -1,6 +1,7 @@
 import "reflect-metadata";
 // Column types are explicit so this file also loads under esbuild/tsx, which does not emit decorator metadata.
-import { Column, ColumnType, CreateDateColumn, DataSource, Entity, ObjectId, ObjectIdColumn, UpdateDateColumn } from "typeorm";
+import { ObjectId } from "mongodb";
+import { Column, ColumnType, CreateDateColumn, DataSource, Entity, ObjectIdColumn, UpdateDateColumn } from "typeorm";
 
 /**
  * Marks a plain ObjectId reference field so Studio edits and filters it as an ObjectId.

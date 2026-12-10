@@ -21,7 +21,8 @@ logo are this project's own.
 ## Requirements
 
 - Node.js 20 or later
-- TypeORM 0.3.x (a peer dependency: Studio uses your project's copy)
+- TypeORM 0.3.31 or newer, or TypeORM 1.x (a peer dependency: Studio uses your
+  project's copy). Older 0.3 releases have known SQL-injection advisories.
 - For a `.ts` data source: `ts-node` or `tsx` installed in your project
 
 ## Supported databases
