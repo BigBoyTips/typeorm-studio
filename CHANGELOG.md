@@ -6,10 +6,31 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-11
+
 ### Security
 
-- Releases are published from GitHub Actions with npm provenance, so each
-  version on npmjs.com links to the commit and workflow run that built it.
+- This is the first version published from GitHub Actions with npm
+  provenance, so its page on npmjs.com links to the commit and workflow run
+  that built it. Version 2.0.1 was published without provenance.
+- The bundled editor no longer reads environment variables. A debug-logging
+  check in the SQL parser read `process.env.LOG`.
+- Removed a fallback that loaded this package's own copy of `tsx`, which is
+  not one of its dependencies. `tsx` and `ts-node` are now loaded only from
+  your project.
+
+### Notes
+
+- Some dependency scanners report the deprecated `prebuild-install` package
+  for typeorm-studio. typeorm-studio does not install it. It is a dependency
+  of `better-sqlite3` 12, which typeorm 0.3 allows as an optional SQLite
+  driver, so it is installed only if you add `better-sqlite3` 12 to your
+  project yourself. `better-sqlite3` 13 does not use it.
+
+## [2.0.1] - 2026-12-11
+
+### Security
+
 - The bundled editor (`ui/vendor/codemirror.js`) ships unminified, with each
   module's source path in a comment, so it can be reviewed and diffed.
 - `typeorm`, `ts-node` and `tsx` are loaded from your project by name instead
