@@ -270,6 +270,26 @@ front of the route.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
+### Supply chain
+
+- **One runtime dependency**, `reflect-metadata`. TypeORM is a peer
+  dependency, so Studio uses your project's copy, and there are no install
+  scripts.
+- **Published with provenance** (from 2.0.2): each release is built and
+  published by GitHub Actions, and its npm page links to the commit and
+  workflow run that built it. Check it with `npm audit signatures`.
+- **Reviewable code**: the package ships compiled TypeScript and an
+  unminified editor bundle (`ui/vendor/codemirror.js`), with each module's
+  source path marked in a comment.
+- **No outgoing network calls and no environment variables**: the package
+  only opens the local server Studio runs on, and the only file it loads from
+  a path you give it is the data source passed with `-d`. `ts-node` and `tsx`
+  are loaded from your project.
+- Some scanners list the deprecated `prebuild-install` package. Studio does not
+  install it. It comes from `better-sqlite3` 12, an optional SQLite driver for
+  TypeORM 0.3, and is installed only if you add that driver yourself.
+  `better-sqlite3` 13 does not use it.
+
 ## Protocol
 
 All requests are `POST /api` with `Content-Type: application/json` and body
