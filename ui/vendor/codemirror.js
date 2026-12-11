@@ -24076,7 +24076,7 @@
     let iPrev = findOffset(tableData, tableOffset, prev);
     return iPrev < 0 || findOffset(tableData, tableOffset, token) < iPrev;
   }
-  var verbose = typeof process != "undefined" && process.env && /\bparse\b/.test(process.env.LOG);
+  var verbose = typeof process != "undefined" && void 0;
   var stackIDs = null;
   function cutAt(tree, pos, side) {
     let cursor = tree.cursor(IterMode.IncludeAnonymous);

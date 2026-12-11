@@ -59,11 +59,7 @@ async function loadDataSource(file: string): Promise<DataSource> {
       try {
         projectRequire("tsx/cjs");
       } catch {
-        try {
-          require("tsx/cjs"); // our own dev copy, when run from this repository
-        } catch {
-          throw new Error("Loading a .ts data source needs `tsx` or `ts-node` installed in your project.");
-        }
+        throw new Error("Loading a .ts data source needs `tsx` or `ts-node` installed in your project.");
       }
     }
   }
