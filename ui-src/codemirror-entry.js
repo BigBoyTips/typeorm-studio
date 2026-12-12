@@ -21,13 +21,18 @@ const highlight = HighlightStyle.define([
 
 const theme = EditorView.theme({
   "&": { backgroundColor: "var(--bg-2)", color: "var(--fg)", fontSize: "13px", height: "100%" },
-  ".cm-content": { fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", caretColor: "var(--fg)" },
+  ".cm-content": { caretColor: "var(--fg)" },
   ".cm-gutters": { backgroundColor: "var(--bg-2)", color: "var(--muted)", borderRight: "1px solid var(--border)" },
   ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "color-mix(in srgb, var(--accent) 7%, transparent)" },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { backgroundColor: "color-mix(in srgb, var(--accent) 25%, transparent) !important" },
   ".cm-tooltip": { backgroundColor: "var(--bg)", color: "var(--fg)", border: "1px solid var(--border)", borderRadius: "6px" },
   ".cm-tooltip-autocomplete ul li[aria-selected]": { backgroundColor: "var(--accent)", color: "var(--accent-fg)" },
-  ".cm-scroller": { overflow: "auto" },
+  ".cm-scroller": { overflow: "auto", fontFamily: "var(--sans)" },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul": { fontFamily: "var(--sans)" },
+  // the stock completion icons and fold arrow are symbols Inter doesn't have
+  ".cm-completionIcon": { display: "none" },
+  ".cm-foldGutter span[title='Fold line']": { fontSize: "0" },
+  ".cm-foldGutter span[title='Fold line']::before": { content: "'›'", fontSize: "13px", display: "inline-block", transform: "rotate(90deg)" },
 });
 
 /**
