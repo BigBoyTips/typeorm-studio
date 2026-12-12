@@ -5,3 +5,6 @@ example/*.sqlite
 
 # benchmark database (bench/seed.js)
 bench/bench.sqlite*
+
+# simulation database (pnpm seed:simulation)
+simulation/*.sqlite*

@@ -35,9 +35,8 @@
   };
   const uid = () => Math.random().toString(36).slice(2, 9);
   const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+  const relText = (t) => t.relations.map((r) => `${r.name} › ${r.target}`).join(" · ");
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
-  const compactFmt = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
-  const compact = (n) => (n < 1000 ? String(n) : compactFmt.format(n));
 
   /** Notices fade after a moment. Errors stay until dismissed or until the view changes. */
   function toast(msg, isError = false) {
@@ -90,7 +89,6 @@
     loadingMore: false,
     loadError: null, // message of the last failed page load, shown in the grid
     countKey: null, // table, filter and search that S.total was counted for
-    counts: {}, // entity id -> row count, for the sidebar
     log: [],
   };
   function emptyGroup() { return { kind: "FilterGroup", id: "root", after: "and", filters: [] }; }
@@ -290,6 +288,8 @@
     if (dr.kind === "new") return true; // any column may be set explicitly on insert
     return !(gc.col.isGenerated && gc.col.isPrimary);
   }
+  /** What a draft row stores in a column that was left alone. */
+  const unsetText = (c) => (c.isGenerated || c.isManaged || c.defaultValue !== null ? "(default value)" : c.nullable ? "NULL" : c.group === "string" ? "(empty string)" : "(required)");
   const hasDefault = (c) => c.defaultValue !== null || c.isGenerated || c.isManaged;
   const isRequired = (c) => !c.nullable && !hasDefault(c);
 
@@ -383,21 +383,18 @@
     sel.disabled = schemas.length < 2;
   }
   function renderSidebar() {
-    document.querySelectorAll("#views a").forEach((a) => a.classList.toggle("active", a.dataset.view === S.view));
+    $("#more-btn").classList.toggle("active", S.view !== "table");
     const q = $("#tables-search").value.trim().toLowerCase();
     const list = S.meta.tables
       .filter((t) => schemaOf(t) === S.schema)
       .filter((t) => !q || t.tableName.toLowerCase().includes(q) || t.id.toLowerCase().includes(q))
       .sort((a, b) => a.tableName.localeCompare(b.tableName));
     const nav = $("#tables");
-    nav.replaceChildren(...(list.length ? list.map((t) => {
-      const n = S.counts[t.id];
-      return el("a", {
-        href: "#", class: S.view === "table" && t.id === S.table ? "active" : "",
-        title: `${t.id} (${t.kind}${t.readOnly ? ", read-only" : ""})${n >= 0 ? ` · ${plural(n, "row")}` : ""}`,
-        onclick: (e) => { e.preventDefault(); openTable(t.id); },
-      }, el("span", { class: "t-name", text: t.tableName }), n >= 0 ? el("span", { class: "t-count", "aria-hidden": "true", text: compact(n) }) : null);
-    }) : [el("div", { class: "none", text: "No matching tables" })]));
+    nav.replaceChildren(...(list.length ? list.map((t) => el("a", {
+      href: "#", class: S.view === "table" && t.id === S.table ? "active" : "",
+      title: `${t.id} (${t.kind}${t.readOnly ? ", read-only" : ""})`,
+      onclick: (e) => { e.preventDefault(); openTable(t.id); },
+    }, el("span", { class: "t-name", text: t.tableName }))) : [el("div", { class: "none", text: "No matching tables" })]));
   }
   const isNarrow = () => window.matchMedia("(max-width: 760px)").matches;
   const closeDrawer = () => $("#app").classList.remove("drawer-open");
@@ -443,6 +440,7 @@
     clearErrors();
     stopInsightsPolling();
     renderSidebar();
+    syncRowPanel();
     if (S.view === "table") { if (T()) { renderFilterBar(); load(); } else renderEmptyTable(); }
     if (S.view === "visualizer") enterVisualizer();
     if (S.view === "console") renderConsole();
@@ -477,6 +475,7 @@
     for (const v of ["table", "visualizer", "console", "sql", "queries"]) $("#view-" + v).classList.toggle("hidden", v !== "table");
     stopInsightsPolling();
     closeFloating();
+    syncRowPanel();
     renderSchemas();
     renderSidebar();
     renderFilterBar();
@@ -524,7 +523,6 @@
       S.rows = append ? S.rows.concat(r.rows) : r.rows;
       if (r.filteredRowCount >= 0) { S.total = r.filteredRowCount; S.countKey = countKey; }
       if (S.loadError) { S.loadError = null; renderFilterBar(); }
-      if (!S.filter.filters.length && !S.search && S.counts[S.table] !== S.total) { S.counts[S.table] = S.total; renderSidebar(); }
       if (!S.infinite && S.page > 0 && !r.rows.length && S.total > 0) {
         S.page = Math.max(0, Math.ceil(S.total / S.size) - 1);
         writeHash();
@@ -628,7 +626,7 @@
 
     const allSel = S.rows.length > 0 && S.selected.size === S.rows.length;
     const head = el("tr", {},
-      el("th", { class: "rowsel", title: ro ? "" : allSel ? "Deselect all" : "Select all rows", onclick: () => !ro && toggleAll(!allSel) }, allSel ? "✓" : ""),
+      el("th", { class: "rowsel", title: ro ? "" : allSel ? "Deselect all" : "Select all rows", onclick: () => !ro && toggleAll(!allSel) }, allSel ? el("span", { class: "ico ico-check" }) : ""),
       cols.map((gc, i) => {
         if (gc.rel) {
           return el("th", { class: pinClass(i), style: pinStyle(i), title: `${gc.rel.kind} → ${gc.rel.target}` },
@@ -661,6 +659,7 @@
     grid.replaceChildren(el("colgroup", {}, widths.map((w) => el("col", { style: { width: w + "px" } }))), el("thead", {}, head), body);
     grid.classList.toggle("selectable", !ro);
     renderEmptyNote(drs.length);
+    renderRowPanel();
   }
   /** Header of a joined column: the relation path, muted, then the column; sortable and pinnable, never editable. */
   function joinedHeader(gc, i, cls, style) {
@@ -691,7 +690,7 @@
         class: "rowsel",
         title: dr.kind === "new" ? "Remove this new row" : selected ? "Deselect row" : "Select row (Shift: range)",
         onclick: (e) => dr.kind === "new" ? removeDraft(dr.ni) : !ro && toggleRow(dr.ri, e.shiftKey),
-      }, dr.kind === "new" ? "−" : selected ? "✓" : "");
+      }, dr.kind === "new" ? "−" : selected ? el("span", { class: "ico ico-check" }) : "");
       return el("tr", { class: dr.kind === "new" ? "new" : selected ? "selected" : "" }, rs, cols.map((gc, ci) => dataCell(dr, r, gc, ci, range, pinClass(ci), pinStyle(ci))));
     });
   }
@@ -704,7 +703,7 @@
     if (!gridLayout || gridLayout.table !== S.table || !body || body.children.length !== before) return renderGrid();
     body.append(...gridRows(displayRows(), before));
     const head = $("#grid thead th.rowsel");
-    if (head) head.textContent = S.rows.length > 0 && S.selected.size === S.rows.length ? "✓" : "";
+    if (head) head.replaceChildren(...(S.rows.length > 0 && S.selected.size === S.rows.length ? [el("span", { class: "ico ico-check" })] : []));
   }
   const hasSqlFilter = (g) => g.filters.some((f) => f.kind === "SqlFilter" || (f.kind === "FilterGroup" && hasSqlFilter(f)));
   function renderEmptyNote(shownRows) {
@@ -743,7 +742,7 @@
       $("#grid-wrap").focus({ preventScroll: true });
     };
     if (gc.rel) {
-      return el("td", { ...base, class: [pinCls, focused && "focus", inRange && "in-range"].filter(Boolean).join(" "), onmousedown: onDown },
+      return el("td", { ...base, class: [pinCls, focused && "focus", inRange && "in-range"].filter(Boolean).join(" "), onmousedown: onDown, onclick: previewOnClick },
         dr.kind === "new" ? "" : el("div", { class: "cellwrap" }, el("span", {}), el("button", { class: "go", title: `Show related ${gc.rel.target} rows`, "aria-label": `Show related ${gc.rel.target} rows`, onclick: () => followRelation(gc.rel, dr.data) }, ico("arrow"))));
     }
     const c = gc.col;
@@ -756,11 +755,12 @@
       class: [pinCls, edited && "edited", set && "set", !editable && "readonly", gc.joined && "joined", focused && "focus", inRange && "in-range"].filter(Boolean).join(" "),
       title: asDate(c, v) ? `${localStamp(asDate(c, v))} (local, ${tzLabel()})\n${new Date(v).toISOString()} (UTC)` : asText(v, c).slice(0, 400),
       onmousedown: onDown,
+      onclick: previewOnClick,
       ondblclick: () => editable && beginEdit(r, ci),
     });
     let content;
     if (gc.joined && dr.kind === "new") content = "";
-    else if (dr.kind === "new" && !set) content = c.isGenerated || c.isManaged || c.defaultValue !== null ? "(default value)" : c.nullable ? "NULL" : c.group === "string" ? "(empty string)" : "(required)";
+    else if (dr.kind === "new" && !set) content = unsetText(c);
     else content = format(c, v);
     if (c.fk && v !== null && v !== undefined && dr.kind === "row") {
       td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("button", { class: "go fk-go", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: () => followFk(c, v) }, ico("arrow"))));
@@ -777,17 +777,235 @@
       td.classList.toggle("in-range", !!(range && !f && r >= range.r1 && r <= range.r2 && c >= range.c1 && c <= range.c2));
       if (f) td.scrollIntoView({ block: "nearest", inline: "nearest" });
     });
+    renderRowPanel();
+  }
+
+  /* ---------- row preview (right-hand panel) ---------- */
+  const panel = { open: store.get("panel", false), r: 0, key: null, table: null };
+  const panelShown = () => panel.open && S.view === "table" && !!T();
+  /** Identifies a row across reloads, so a refresh or a save keeps showing the same one. */
+  const rowKey = (dr) => (dr.kind === "new" || !T().primaryKeys.length ? null : JSON.stringify(pkOf(dr.data)));
+  /** Open or close the column for the current view. `slide` animates it; the grid then re-fits its columns. */
+  function syncRowPanel(slide = false) {
+    const app = $("#app");
+    const show = panelShown();
+    $("#preview-btn").classList.toggle("active", show);
+    $("#preview-btn").setAttribute("aria-expanded", String(show));
+    $("#row-panel").inert = !show;
+    if (app.classList.contains("previewing") === show) return;
+    app.classList.toggle("panel-slide", slide);
+    app.classList.toggle("previewing", show);
+    if (!slide) return;
+    renderRowPanel();
+    clearTimeout(panel.timer);
+    const settle = () => {
+      app.classList.remove("panel-slide");
+      // an open cell editor hangs on its cell: re-fit the grid once it is closed
+      if (floatingAnchor) { panel.timer = setTimeout(settle, 240); return; }
+      if (S.view === "table" && T()) { renderGrid(); if (S.focus) paintFocus(); }
+    };
+    panel.timer = setTimeout(settle, 240);
+  }
+  function toggleRowPanel(open = !panel.open) {
+    panel.open = open;
+    store.set("panel", open);
+    closeFloating();
+    syncRowPanel(true);
+  }
+  /** Clicking a row opens its preview, after a moment in which a second click can start editing the cell instead. */
+  function previewOnClick(e) {
+    clearTimeout(panel.clickTimer);
+    if (panel.open || e.detail > 1 || e.shiftKey || e.ctrlKey || e.metaKey || e.target.closest("button")) return;
+    // where the panel is about to appear, wait out a slow double-click: its second click would land on the panel
+    const covered = isNarrow() ? e.clientY > window.innerHeight * 0.55 : e.clientX > window.innerWidth - Math.min(store.get("panel-w", 0) || 360, window.innerWidth / 2);
+    panel.clickTimer = setTimeout(() => { if (!panel.open && !floatingAnchor && S.view === "table" && S.focus) toggleRowPanel(true); }, covered ? 480 : 250);
+  }
+  /** The previewed row: the focused one, else the row shown before, else the first. */
+  function panelRow(drs) {
+    if (S.focus) return Math.min(S.focus.r, drs.length - 1);
+    if (panel.table !== S.table) return 0;
+    if (panel.key === null) return Math.min(panel.r, drs.length - 1);
+    return Math.max(0, drs.findIndex((dr) => rowKey(dr) === panel.key));
+  }
+  function stepRowPanel(by) {
+    const last = displayRows().length - 1;
+    S.focus = { r: Math.min(last, Math.max(0, panel.r + by)), c: S.focus ? S.focus.c : 0 };
+    S.anchor = null;
+    paintFocus();
+  }
+  function renderRowPanel() {
+    document.querySelectorAll("#grid tr.previewed").forEach((tr) => tr.classList.remove("previewed"));
+    if (!panelShown()) return;
+    const t = T();
+    const drs = displayRows();
+    const close = el("button", { class: "icon-btn sm", title: "Close preview (Esc)", "aria-label": "Close preview", onclick: () => { toggleRowPanel(false); $("#preview-btn").focus(); } }, ico("x"));
+    if (!drs.length) {
+      panel.key = null;
+      $("#rp-head").replaceChildren(el("div", { class: "rp-title" }, el("span", { class: "rp-name", text: t.tableName })), close);
+      $("#rp-body").replaceChildren(el("div", { class: "empty-note", text: "No row to preview" }));
+      return;
+    }
+    const r = panelRow(drs);
+    const dr = drs[r];
+    const key = rowKey(dr);
+    const sameRow = panel.table === S.table && panel.key === key && panel.r === r;
+    Object.assign(panel, { r, key, table: S.table });
+    const tr = $("#grid tbody") && $("#grid tbody").children[r];
+    if (tr) tr.classList.add("previewed");
+
+    const at = S.newRows.length ? r - S.newRows.length : r;
+    const where = dr.kind === "new" ? "New row, not saved yet" : `Row ${((S.infinite ? 0 : S.page * S.size) + at + 1).toLocaleString()} of ${S.total.toLocaleString()}`;
+    // buttons keep the focus when the panel is redrawn for the next row
+    const held = document.activeElement && document.activeElement.closest("#rp-head") ? document.activeElement.getAttribute("aria-label") : null;
+    $("#rp-head").replaceChildren(
+      el("div", { class: "rp-title" }, el("span", { class: "rp-name", text: t.tableName }), el("span", { class: "muted small", "aria-live": "polite", text: where })),
+      el("button", { class: "icon-btn sm", title: "Previous row", "aria-label": "Previous row", disabled: r === 0, onclick: () => stepRowPanel(-1) }, ico("up")),
+      el("button", { class: "icon-btn sm", title: "Next row", "aria-label": "Next row", disabled: r === drs.length - 1, onclick: () => stepRowPanel(1) }, ico("down")),
+      el("button", { class: "icon-btn sm", title: "Copy row as JSON", "aria-label": "Copy row as JSON", onclick: () => copyPreviewed(dr) }, ico("copy")),
+      close);
+    if (held) $("#rp-head").querySelector(`[aria-label="${held}"]`)?.focus();
+
+    const body = $("#rp-body");
+    const top = body.scrollTop;
+    // with editable fields the keyboard goes to those; otherwise to the list itself, so it can be scrolled
+    body.tabIndex = isReadOnly() ? 0 : -1;
+    // every column, also the ones hidden in the grid
+    const cols = allGridColumns(t);
+    const links = dr.kind === "row" ? cols.filter((gc) => gc.rel) : [];
+    body.replaceChildren(
+      el("dl", { class: "rp-fields" }, cols.filter((gc) => gc.col).map((gc) => panelField(dr, gc))),
+      links.length ? el("div", { class: "rp-rels" }, el("div", { class: "m-group", text: "Related rows" }),
+        links.map((gc) => el("button", { class: "rp-rel", title: `Show related ${gc.rel.target} rows`, onclick: () => followRelation(gc.rel, dr.data) }, el("span", { text: gc.rel.name }), el("span", { class: "muted small", text: gc.rel.target }), ico("arrow")))) : "");
+    body.scrollTop = sameRow ? top : 0;
+  }
+  function panelField(dr, gc) {
+    const c = gc.col;
+    const v = cellValue(dr, c.name);
+    const edited = dr.kind === "row" && c.name in (S.edits.get(dr.ri) || {});
+    return el("div", { class: "rp-field" + (edited ? " edited" : ""), "data-col": c.name },
+      el("dt", {},
+        c.isPrimary ? ico("key", "pk") : c.fk ? ico("key", "fk") : gc.joined ? ico("link", "jn") : null,
+        el("span", { class: "n", text: c.name }),
+        el("span", { class: "t", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }),
+        edited ? el("span", { class: "rp-tag", text: "unsaved" }) : null),
+      el("dd", {}, cellEditable(dr, gc) ? el("div", { class: "rp-edit", role: "button", tabindex: "0", title: "Click to edit", "aria-label": `Edit ${c.name}` }, panelValue(dr, gc, v)) : panelValue(dr, gc, v),
+        c.fk && v !== null && v !== undefined && dr.kind === "row"
+          ? el("button", { class: "icon-btn sm", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: () => followFk(c, v) }, ico("arrow")) : null));
+  }
+  /** A value in full: text keeps its line breaks, JSON is indented, timestamps also show UTC. */
+  function panelValue(dr, gc, v) {
+    const c = gc.col;
+    const note = (text) => el("span", { class: "v null", text });
+    if (dr.kind === "new" && !(c.name in dr.data)) return note(gc.joined ? "(after saving)" : unsetText(c));
+    if (v === "") return note("(empty string)");
+    const d = asDate(c, v);
+    if (d) return el("span", { class: "v" }, highlight(localStamp(d)), el("span", { class: "null rp-utc", text: `${d.toISOString()} (UTC)` }));
+    const isJson = v !== null && v !== undefined && !(typeof v === "object" && "$binary" in v) && (typeof v === "object" || c.group === "json");
+    if (isJson) return el("pre", { class: "v json" }, highlight(typeof v === "string" ? prettyJson(v) : JSON.stringify(v, null, 2)));
+    return el("span", { class: "v" }, format(c, v));
+  }
+  const panelFieldEl = (key) => $(`#rp-body .rp-field[data-col="${CSS.escape(key)}"] .rp-edit`);
+  function editPanelField(key) {
+    const dr = displayRows()[panel.r];
+    const gc = allGridColumns().find((x) => x.key === key);
+    const anchor = panelFieldEl(key);
+    if (!dr || !gc || !anchor) return;
+    anchor.scrollIntoView({ block: "nearest" });
+    editValue(dr, gc, anchor, {
+      width: Math.max(260, anchor.offsetWidth),
+      refocus: () => panelFieldEl(key)?.focus(),
+      onTab: (by) => {
+        if (floatingAnchor) return; // the value was not accepted: stay
+        const keys = [...document.querySelectorAll("#rp-body .rp-edit")].map((n) => n.closest(".rp-field").dataset.col);
+        const next = keys[keys.indexOf(key) + by];
+        if (next) editPanelField(next);
+      },
+    });
+  }
+  function wirePanelEditing() {
+    const body = $("#rp-body");
+    const keyAt = (e) => e.target.closest(".rp-edit")?.closest(".rp-field").dataset.col;
+    // Not "click": pressing the mouse saves an open editor, which redraws the fields before the button is released.
+    let pressed = null;
+    body.addEventListener("mousedown", (e) => { pressed = e.button === 0 ? keyAt(e) : null; });
+    body.addEventListener("mouseup", (e) => {
+      const key = keyAt(e);
+      if (key && key === pressed && !String(window.getSelection())) editPanelField(key); // selecting text to copy is not a click
+      pressed = null;
+    });
+    body.addEventListener("keydown", (e) => {
+      if (!e.target.classList.contains("rp-edit") || !["Enter", " ", "F2"].includes(e.key)) return;
+      e.preventDefault();
+      editPanelField(keyAt(e));
+    });
+    body.addEventListener("scroll", followAnchor);
+  }
+  function copyPreviewed(dr) {
+    const row = Object.fromEntries(allGridColumns().filter((gc) => gc.col).map((gc) => [gc.key, cellValue(dr, gc.key)]).filter(([, v]) => v !== undefined));
+    navigator.clipboard.writeText(JSON.stringify(row, null, 2)).then(() => toast("Copied row as JSON"), () => toast("Clipboard is not available here", true));
+  }
+  function wireRowPanel() {
+    const app = $("#app");
+    const setWidth = (w) => app.style.setProperty("--panel-w", w + "px");
+    if (store.get("panel-w", 0)) setWidth(store.get("panel-w", 0));
+    wirePanelEditing();
+    $("#preview-btn").onclick = () => toggleRowPanel();
+    $("#row-panel").addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || floatingAnchor) return;
+      e.preventDefault();
+      toggleRowPanel(false);
+      $("#grid-wrap").focus({ preventScroll: true });
+    });
+    $("#panel-resizer").addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      closeFloating();
+      const move = (ev) => { const w = Math.round(Math.min(window.innerWidth / 2, Math.max(260, window.innerWidth - ev.clientX))); setWidth(w); store.set("panel-w", w); };
+      const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); if (S.view === "table" && T()) renderGrid(); };
+      window.addEventListener("mousemove", move);
+      window.addEventListener("mouseup", up);
+    });
   }
   function selectionRange() {
     if (!S.focus || !S.anchor) return null;
     return { r1: Math.min(S.focus.r, S.anchor.r), r2: Math.max(S.focus.r, S.anchor.r), c1: Math.min(S.focus.c, S.anchor.c), c2: Math.max(S.focus.c, S.anchor.c) };
   }
 
+  /* ---------- column widths ---------- */
+  const FIT_MIN = 70, FIT_MAX = 480;
+  /**
+   * Excel's AutoFit: make columns as wide as their header and the longest value loaded, within
+   * limits so one long text does not push the rest away. Fits every column, or just `only`.
+   */
+  function fitColumns(only = null) {
+    if (!T() || !S.rows.length && !S.newRows.length) return;
+    closeFloating();
+    const grid = $("#grid"), wrap = $("#grid-wrap");
+    const at = [wrap.scrollLeft, wrap.scrollTop];
+    const cols = gridColumns();
+    // let the browser lay the table out at its natural size and read that; nothing is painted in between
+    const cells = [...grid.querySelectorAll("colgroup col")];
+    cells.forEach((c) => (c.style.width = ""));
+    grid.style.width = "max-content";
+    grid.classList.add("measuring");
+    const natural = [...grid.querySelectorAll("thead th")].slice(1).map((th) => th.getBoundingClientRect().width);
+    grid.classList.remove("measuring");
+    const widths = (S.widths[S.table] ||= {});
+    cols.forEach((gc, i) => { if (!only || gc.key === only) widths[gc.key] = Math.min(FIT_MAX, Math.max(FIT_MIN, Math.ceil(natural[i]) + 1)); });
+    store.set("widths", S.widths);
+    renderGrid();
+    wrap.scrollTo(...at);
+  }
+  function resetWidths() {
+    delete S.widths[S.table];
+    store.set("widths", S.widths);
+    renderGrid();
+  }
   function resizeHandle(key) {
     return el("span", {
       class: "resize",
       onclick: (e) => e.stopPropagation(),
-      ondblclick: (e) => { e.stopPropagation(); const w = S.widths[S.table] || {}; delete w[key]; S.widths[S.table] = w; store.set("widths", S.widths); renderGrid(); },
+      title: "Drag to resize, double-click to fit the values",
+      ondblclick: (e) => { e.stopPropagation(); fitColumns(key); },
       onmousedown: (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -798,7 +1016,9 @@
         handle.classList.add("dragging");
         const idx = [...th.parentElement.children].indexOf(th);
         const colEl = $("#grid colgroup").children[idx];
+        let moved = false;
         const move = (ev) => {
+          moved = true;
           const w = Math.max(70, Math.round(startW + ev.clientX - startX));
           colEl.style.width = w + "px";
           $("#grid").style.width = [...$("#grid colgroup").children].reduce((a, c) => a + parseFloat(c.style.width), 0) + "px";
@@ -808,6 +1028,7 @@
           handle.classList.remove("dragging");
           window.removeEventListener("mousemove", move);
           window.removeEventListener("mouseup", up);
+          if (!moved) return; // a plain click: redrawing here would swallow a double-click
           store.set("widths", S.widths);
           if ((S.pinned[S.table] || []).length) renderGrid();
         };
@@ -881,8 +1102,9 @@
     if (!floatingAnchor || floatingAnchor.node.classList.contains("hidden")) return;
     const { node, anchor } = floatingAnchor;
     const a = anchor.getBoundingClientRect();
-    const v = $("#grid-wrap").getBoundingClientRect();
-    if (!anchor.isConnected || a.bottom < v.top + 40 || a.top > v.bottom || a.right < v.left || a.left > v.right) {
+    const field = anchor.closest("#rp-body"); // the editor belongs to the row preview, not to the grid
+    const v = (field || $("#grid-wrap")).getBoundingClientRect();
+    if (!anchor.isConnected || a.bottom < v.top + (field ? 0 : 40) || a.top > v.bottom || a.right < v.left || a.left > v.right) {
       if (floatingOnClose) floatingOnClose();
       closeFloating();
     } else position(node, anchor);
@@ -916,24 +1138,35 @@
     const dr = displayRows()[r];
     const gc = gridColumns()[ci];
     if (!dr || !gc || !cellEditable(dr, gc)) return;
-    const c = gc.col;
     const td = document.querySelector(`#grid td[data-r="${r}"][data-c="${ci}"]`);
     if (!td) return;
     S.focus = { r, c: ci };
     S.anchor = null;
     paintFocus();
+    editValue(dr, gc, td, {
+      initialText,
+      refocus: () => $("#grid-wrap").focus({ preventScroll: true }),
+      onTab: (by) => moveFocus(0, by),
+    });
+  }
+  /**
+   * The value editor, under `anchor`: a grid cell or a field of the row preview.
+   * `refocus` puts the keyboard back where editing started, `onTab` moves on to the next value.
+   */
+  function editValue(dr, gc, anchor, { initialText, width, refocus, onTab }) {
+    const c = gc.col;
     const current = cellValue(dr, c.name);
     const pop = $("#popover");
     closeFloating();
     let done = false;
-    const commit = (v) => { if (done) return; done = true; closeFloating(); setCell(dr, c.name, v); render(); $("#grid-wrap").focus({ preventScroll: true }); };
-    const cancel = () => { if (done) return; done = true; closeFloating(); $("#grid-wrap").focus({ preventScroll: true }); };
+    const commit = (v) => { if (done) return; done = true; closeFloating(); setCell(dr, c.name, v); render(); refocus(); };
+    const cancel = () => { if (done) return; done = true; closeFloating(); refocus(); };
     floatingOnClose = null;
     const foot = (...extra) => el("div", { class: "pv-foot" },
       ...extra,
       el("button", { type: "button", onclick: cancel }, el("kbd", {}, "Esc"), "Cancel changes"),
       c.nullable ? el("button", { type: "button", onclick: () => commit(null) }, "Set NULL") : null,
-      dr.kind === "new" && hasDefault(c) ? el("button", { type: "button", onclick: () => { done = true; closeFloating(); delete dr.data[c.name]; render(); } }, "Use default") : null);
+      dr.kind === "new" && hasDefault(c) ? el("button", { type: "button", onclick: () => { done = true; closeFloating(); delete dr.data[c.name]; render(); refocus(); } }, "Use default") : null);
 
     if (c.group === "boolean" || c.group === "enum") {
       const opts = c.group === "boolean" ? [true, false] : c.enumValues;
@@ -947,7 +1180,7 @@
         else if (e.key === "Escape") { e.preventDefault(); cancel(); }
       } }, buttons);
       pop.replaceChildren(el("div", { class: "pv-body" }, list), foot());
-      place(pop, td, { width: Math.max(220, td.offsetWidth) });
+      place(pop, anchor, { width: width || Math.max(220, anchor.offsetWidth) });
       list.focus();
       return;
     }
@@ -959,9 +1192,9 @@
       const dateOnly = c.type === "date";
       input = el("input", { type: dateOnly ? "date" : "datetime-local", step: "0.001", value: toLocalInput(current, !dateOnly), "aria-label": c.name });
       read = () => (input.value ? (dateOnly ? input.value : new Date(input.value).toISOString()) : c.nullable ? null : "");
-      pop.replaceChildren(el("div", { class: "pv-body" }, el("div", { class: "mono small", text: asText(current) || "NULL" }), input,
+      pop.replaceChildren(el("div", { class: "pv-body" }, el("div", { class: "small", text: asText(current) || "NULL" }), input,
         el("div", { class: "note", text: dateOnly ? "" : `Editing in local time (${tzLabel()})` })),
-        foot(el("button", { type: "button", onclick: () => commit(dateOnly ? toLocalInput(new Date(), false) : new Date().toISOString()) }, "Now"), el("button", { type: "button", onclick: () => commit(read()) }, el("kbd", {}, "↵"), "Save")));
+        foot(el("button", { type: "button", onclick: () => commit(dateOnly ? toLocalInput(new Date(), false) : new Date().toISOString()) }, "Now"), el("button", { type: "button", onclick: () => commit(read()) }, el("kbd", {}, "Enter"), "Save")));
     } else {
       const numeric = c.group === "numeric";
       input = numeric
@@ -972,9 +1205,9 @@
       read = () => (numeric ? (input.value.trim() === "" && c.nullable ? null : input.value.trim()) : input.value);
       const auto = () => { if (!numeric && c.group !== "json") { input.style.height = "auto"; input.style.height = Math.min(300, input.scrollHeight + 2) + "px"; } };
       input.addEventListener("input", () => { auto(); if (errLine.textContent || c.group === "json" || numeric) validate(); });
-      saveBtn = el("button", { type: "button", onclick: () => trySave() }, el("kbd", {}, "↵"), "Save");
+      saveBtn = el("button", { type: "button", onclick: () => trySave() }, el("kbd", {}, c.group === "json" ? "Ctrl/Cmd+Enter" : "Enter"), "Save");
       pop.replaceChildren(el("div", { class: "pv-body" }, input, errLine),
-        foot(saveBtn, numeric || c.group === "json" ? null : el("span", {}, el("kbd", {}, "⇧↵"), " newline")));
+        foot(saveBtn, numeric || c.group === "json" ? null : el("span", {}, el("kbd", {}, "Shift+Enter"), " newline")));
       setTimeout(auto, 0);
     }
     /** What is wrong with the typed value, shown under the field as you type ("" when it is fine). */
@@ -1010,10 +1243,10 @@
       e.stopPropagation();
       if (e.key === "Escape") { e.preventDefault(); cancel(); }
       else if (e.key === "Enter" && (c.group !== "json" ? !e.shiftKey : e.ctrlKey || e.metaKey)) { e.preventDefault(); trySave(); }
-      else if (e.key === "Tab") { e.preventDefault(); trySave(); moveFocus(0, e.shiftKey ? -1 : 1); }
+      else if (e.key === "Tab") { e.preventDefault(); trySave(); onTab(e.shiftKey ? -1 : 1); }
     });
     floatingOnClose = () => { if (!done) trySave(true); };
-    place(pop, td, { width: Math.max(280, Math.min(460, td.offsetWidth + 80)) });
+    place(pop, anchor, { width: width || Math.max(280, Math.min(460, anchor.offsetWidth + 80)) });
     input.focus();
     if (initialText !== undefined && input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
     else if (input.select) input.select();
@@ -1037,6 +1270,7 @@
     if (mod && e.key.toLowerCase() === "s") { if (hasPending()) { e.preventDefault(); save(); } return; }
     if (document.activeElement !== $("#grid-wrap")) return;
     const k = e.key;
+    if (k === " " && e.shiftKey && !mod) { e.preventDefault(); toggleRowPanel(); return; }
     const nav = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
     if (nav[k]) { e.preventDefault(); moveFocus(mod ? nav[k][0] * 99999 : nav[k][0], mod ? nav[k][1] * 99999 : nav[k][1], e.shiftKey); return; }
     if (k === "Home") { e.preventDefault(); moveFocus(mod ? -99999 : 0, -99999, e.shiftKey); return; }
@@ -1189,10 +1423,11 @@
             setHidden(next);
             draw();
           } }),
-          el("span", { class: "mono", text: gc.col ? gc.col.name : gc.rel.name }),
-          el("span", { class: "hint", text: gc.joined ? `joined · ${gc.col.dbType || gc.col.type}` : gc.col ? (gc.col.dbType || gc.col.type) : `→ ${gc.rel.target}` }))),
+          el("span", { text: gc.col ? gc.col.name : gc.rel.name }),
+          el("span", { class: "hint", text: gc.joined ? `joined · ${gc.col.dbType || gc.col.type}` : gc.col ? (gc.col.dbType || gc.col.type) : `› ${gc.rel.target}` }))),
         el("div", { class: "m-sep" }),
-        el("button", { class: "m-item", disabled: !hidden.length, onclick: () => { setHidden([]); draw(); } }, ico("eye"), el("span", { text: "Show all columns" }))));
+        el("button", { class: "m-item", disabled: !hidden.length, onclick: () => { setHidden([]); draw(); } }, ico("eye"), el("span", { text: "Show all columns" })),
+        el("button", { class: "m-item", disabled: !Object.keys(S.widths[S.table] || {}).length, onclick: () => { closeFloating(); resetWidths(); } }, ico("fitcols"), el("span", { text: "Reset column widths" }))));
     };
     draw();
     floatingOnClose = null;
@@ -1223,8 +1458,8 @@
           if (q && !cols.length && depth >= MAX_JOIN_DEPTH) continue;
           rows.push(el("button", { class: "m-item jn-rel", style: { paddingLeft: 10 + (depth - 1) * 16 + "px" }, "aria-expanded": String(expanded),
             onclick: () => { if (open.has(path)) open.delete(path); else open.add(path); draw(); } },
-            ico("chevron", expanded ? "open" : ""), el("span", { class: "mono", text: path }),
-            el("span", { class: "hint", text: `${r.kind === "many-to-one" ? "n:1" : "1:1"} → ${target.tableName}` })));
+            ico("chevron", expanded ? "open" : ""), el("span", { text: path }),
+            el("span", { class: "hint", text: `${r.kind === "many-to-one" ? "n:1" : "1:1"} › ${target.tableName}` })));
           if (!expanded) continue;
           for (const c of cols) {
             const key = `${path}.${c.name}`;
@@ -1235,7 +1470,7 @@
                 setJoins(e.target.checked ? [...keys, key] : keys.filter((k) => k !== key));
                 draw();
               } }),
-              el("span", { class: "mono", text: c.name }),
+              el("span", { text: c.name }),
               el("span", { class: "hint", text: c.dbType || c.type })));
           }
           if (depth < MAX_JOIN_DEPTH) walk(target, path, depth + 1);
@@ -1358,6 +1593,26 @@
     draw();
     floatingOnClose = null;
     place(m, $("#views-btn"), { width: 340 });
+  }
+
+  /* ---------- more options (the Studio views) ---------- */
+  function openMoreMenu() {
+    const items = [
+      ["table", "grid", "Tables", true],
+      ["visualizer", "diagram", "Visualizer", true],
+      ["console", "terminal", "Console", true],
+      ["sql", "code", isMongo() ? "Query" : "SQL", S.caps.sqlEditor],
+      ["queries", "activity", "Queries", S.caps.insights],
+    ].filter((i) => i[3]);
+    $("#menu").replaceChildren(el("div", { class: "m-items", role: "menu" },
+      el("div", { class: "m-group", text: "Studio" }),
+      items.map(([view, icon, label]) => el("button", {
+        class: "m-item" + (S.view === view ? " cur" : ""), role: "menuitem", "data-view": view, "aria-current": S.view === view ? "page" : null,
+        onclick: () => { closeFloating(); setView(view); },
+      }, ico(icon), el("span", { text: label }), S.view === view ? ico("check", "m-cur-ico") : null))));
+    floatingOnClose = null;
+    place($("#menu"), $("#more-btn"), { width: 220 });
+    ($("#menu .m-item.cur") || $("#menu .m-item"))?.focus();
   }
 
   /* ---------- export & import ---------- */
@@ -1534,7 +1789,6 @@
       const n = pendingRows();
       resetPending();
       toast(`Saved ${plural(n, "row")}`);
-      loadCounts([t.id]);
       await load();
     } catch (e) {
       toast(e.message, true);
@@ -1549,7 +1803,6 @@
     try {
       const r = await call("delete", { table: S.table, rows: [...S.selected].map((ri) => pkOf(S.rows[ri])) });
       toast(`Deleted ${plural(r.affected, "row")}`);
-      loadCounts([S.table]);
       resetPending();
       await load();
     } catch (e) {
@@ -1744,6 +1997,7 @@
     renderErd();
     loadDrift(false);
   }
+  const ERD_GAP = 70; // space between rows of cards; relation lines turn in the middle of it
   function autoLayout(tables) {
     // rank = depth along foreign keys (referenced tables on top), like a top-down hierarchy
     const byId = new Map(tables.map((t) => [t.id, t]));
@@ -1762,8 +2016,9 @@
     tables.forEach((t) => rankOf(t.id));
     const rows = [];
     for (const t of tables) (rows[rank.get(t.id)] ||= []).push(t);
-    const W = 200, GX = 60, GY = 70;
-    const height = (t) => 36 + t.columns.length * 20 + (t.relations.length ? 22 : 0);
+    const W = 200, GX = 60, GY = ERD_GAP;
+    // Matches .erd in styles.css. The relations line wraps at about 28 characters.
+    const height = (t) => 42 + t.columns.length * 20 + (t.relations.length ? 12 + 16 * Math.ceil(relText(t).length / 28) : 0);
     const maxPerRow = Math.max(...rows.map((r) => (r ? r.length : 0)));
     const pos = {};
     let y = 0;
@@ -1790,7 +2045,7 @@
           el("span", { class: "marks" }, c.nullable ? el("span", { class: "key nul", text: "?" }) : null, c.isPrimary ? el("span", { class: "key pk" }) : null, c.fk ? el("span", { class: "key fk" }) : null),
           el("span", { class: "n", text: c.name }),
           el("span", { class: "t", text: c.dbType || c.type }))),
-        t.relations.length ? el("div", { class: "rels", text: t.relations.map((r) => `${r.name} → ${r.target}`).join(" · ") }) : null);
+        t.relations.length ? el("div", { class: "rels", text: relText(t) }) : null);
       card.addEventListener("mouseenter", () => hl(t.id, true));
       card.addEventListener("mouseleave", () => hl(t.id, false));
       card.addEventListener("dblclick", () => openTable(t.id));
@@ -1837,12 +2092,29 @@
       const row = card.querySelector(`.row[data-col="${CSS.escape(col)}"]`) || card.querySelector("header");
       return { l: card.offsetLeft, r: card.offsetLeft + card.offsetWidth, t: card.offsetTop, b: card.offsetTop + card.offsetHeight, cx: card.offsetLeft + card.offsetWidth / 2, y: card.offsetTop + row.offsetTop + row.offsetHeight / 2 };
     };
+    // Labels must not cover a card or each other: take the first free spot along the line, starting from its middle.
+    const taken = [...document.querySelectorAll("#viz-stage .erd")].map((n) => ({ l: n.offsetLeft, r: n.offsetLeft + n.offsetWidth, t: n.offsetTop, b: n.offsetTop + n.offsetHeight }));
+    const labelSpot = (points, first) => {
+      const spots = [first];
+      for (const f of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+        for (let i = 1; i < points.length; i++) {
+          const [x1, y1] = points[i - 1], [x2, y2] = points[i];
+          spots.push([x1 + (x2 - x1) * f, y1 + (y2 - y1) * f]);
+        }
+      }
+      const boxOf = ([x, y]) => ({ l: x - 13, r: x + 13, t: y - 9, b: y + 9 });
+      const free = (s) => { const q = boxOf(s); return !taken.some((o) => q.l < o.r && o.l < q.r && q.t < o.b && o.t < q.b); };
+      const spot = spots.find(free) || first;
+      taken.push(boxOf(spot));
+      return spot;
+    };
+    const labels = [];
     for (const t of S.meta.tables) {
       for (const c of t.columns) {
         if (!c.fk) continue;
         const a = anchor(t.id, c.name), b = anchor(c.fk.entity, c.fk.column);
         if (!a || !b) continue;
-        let d, lx, ly;
+        let d, lx, ly, points = [];
         if (t.id === c.fk.entity) {
           d = `M${a.r},${a.y} C${a.r + 40},${a.y} ${b.r + 40},${b.y} ${b.r},${b.y}`;
           lx = a.r + 30; ly = (a.y + b.y) / 2;
@@ -1850,15 +2122,18 @@
           // vertical layout: leave from top/bottom edges with an orthogonal elbow
           const down = a.t >= b.b; // child below parent
           const y1 = down ? a.t : a.b, y2 = down ? b.b : b.t;
-          const mid = (y1 + y2) / 2;
-          d = `M${a.cx},${y1} L${a.cx},${mid} L${b.cx},${mid} L${b.cx},${y2}`;
+          // turn in the gap beside the lower card's row, where the layout puts no cards
+          const low = Math.max(y1, y2), mid = Math.max((y1 + y2) / 2, low - ERD_GAP / 2);
+          points = [[a.cx, y1], [a.cx, mid], [b.cx, mid], [b.cx, y2]];
           lx = (a.cx + b.cx) / 2; ly = mid;
         } else {
           const ltr = a.r < b.l;
           const x1 = ltr ? a.r : a.l, x2 = ltr ? b.l : b.r, mid = (x1 + x2) / 2;
-          d = `M${x1},${a.y} L${mid},${a.y} L${mid},${b.y} L${x2},${b.y}`;
+          points = [[x1, a.y], [mid, a.y], [mid, b.y], [x2, b.y]];
           lx = mid; ly = (a.y + b.y) / 2;
         }
+        if (points.length) d = "M" + points.map((p) => p.join(",")).join(" L");
+        [lx, ly] = labelSpot(points, [lx, ly]);
         const path = document.createElementNS(NS, "path");
         path.setAttribute("d", d);
         path.dataset.a = t.id;
@@ -1877,9 +2152,10 @@
         text.setAttribute("x", lx); text.setAttribute("y", ly + 3); text.setAttribute("text-anchor", "middle");
         text.textContent = label;
         g.append(rect, text);
-        svg.append(g);
+        labels.push(g);
       }
     }
+    svg.append(...labels); // above every line
   }
   function dragCard(card, id) {
     const header = card.querySelector("header");
@@ -1960,7 +2236,7 @@
       else {
         const pending = m.migrations.filter((x) => !x.executed).length;
         parts.push(el("p", {}, el("span", { class: "status-pill " + (pending ? "warn" : "ok"), text: pending ? `${pending} pending` : "All executed" })));
-        parts.push(...m.migrations.map((x) => el("div", { class: "mig" }, el("span", { class: "mono", text: x.name }), el("span", { class: x.executed ? "note" : "err", text: x.executed ? "executed" : "pending" }))));
+        parts.push(...m.migrations.map((x) => el("div", { class: "mig" }, el("span", { text: x.name }), el("span", { class: x.executed ? "note" : "err", text: x.executed ? "executed" : "pending" }))));
       }
     } else if (mig.status === "rejected") parts.push(el("p", { class: "err", text: mig.reason.message }));
     panel.replaceChildren(...parts);
@@ -2018,7 +2294,7 @@
         editor.view.dom.addEventListener("keyup", () => store.set(draftKey(), editor.getValue()));
         call("sql-schema").then((s) => editor.setSchema(s.dialect, s.namespace)).catch(() => undefined);
       } else {
-        const ta = el("textarea", { spellcheck: "false", style: { width: "100%", height: "100%", border: "0", padding: "12px", background: "var(--bg)", fontFamily: "var(--mono)" } });
+        const ta = el("textarea", { spellcheck: "false", style: { width: "100%", height: "100%", border: "0", padding: "12px", background: "var(--bg)", fontFamily: "var(--sans)" } });
         ta.value = initial;
         ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runSql(); } });
         host.append(ta);
@@ -2148,12 +2424,23 @@
       if ($("#app").classList.contains("drawer-open")) closeDrawer();
     });
     wireSidebarResize();
-    document.querySelectorAll("#views a").forEach((a) => (a.onclick = (e) => { e.preventDefault(); setView(a.dataset.view); }));
+    wireRowPanel();
+    $("#more-btn").onclick = openMoreMenu;
+    const themeBtn = $("#theme-btn");
+    const showTheme = () => {
+      const dark = StudioTheme.current() === "dark";
+      themeBtn.title = dark ? "Switch to light theme" : "Switch to dark theme";
+      themeBtn.setAttribute("aria-label", themeBtn.title);
+      themeBtn.firstElementChild.className = "ico ico-" + (dark ? "sun" : "moon");
+    };
+    themeBtn.onclick = () => StudioTheme.toggle();
+    window.addEventListener("themechange", showTheme);
+    showTheme();
     $("#schema").onchange = (e) => { S.schema = e.target.value; renderSidebar(); if (S.view === "visualizer") { vz.fitted = false; renderErd(); } };
     $("#tables-search-btn").onclick = () => { const w = $("#tables-search-wrap"); w.classList.toggle("hidden"); if (!w.classList.contains("hidden")) $("#tables-search").focus(); else { $("#tables-search").value = ""; renderSidebar(); } };
     $("#tables-search").addEventListener("input", renderSidebar);
     $("#tables-search").addEventListener("keydown", (e) => { if (e.key === "Escape") { $("#tables-search").value = ""; $("#tables-search-wrap").classList.add("hidden"); renderSidebar(); } });
-    $("#tables-refresh").onclick = async () => { await bootMeta(); S.counts = {}; renderSchemas(); renderSidebar(); loadCounts(); toast("Tables refreshed"); };
+    $("#tables-refresh").onclick = async () => { await bootMeta(); renderSchemas(); renderSidebar(); toast("Tables refreshed"); };
 
     $("#search-btn").onclick = () => { $("#search-field").classList.remove("hidden"); $("#search-btn").classList.add("hidden"); $("#search").focus(); };
     const runSearch = debounce(() => { if (!T() || !confirmDiscard()) return; S.search = $("#search").value; S.page = 0; resetPending(); writeHash(); load(); }, 300);
@@ -2168,6 +2455,7 @@
     $("#discard-btn").onclick = () => { resetPending(); render(); };
     $("#delete-btn").onclick = deleteSelected;
     $("#duplicate-btn").onclick = duplicateSelected;
+    $("#fit-btn").onclick = () => fitColumns();
     $("#views-btn").onclick = () => T() && openViewsMenu();
     $("#columns-btn").onclick = () => T() && openColumnsMenu();
     $("#export-btn").onclick = () => T() && openExportMenu();
@@ -2224,10 +2512,6 @@
     const inSchema = S.meta.tables.filter((t) => !S.schema || schemaOf(t) === S.schema).sort((a, b) => a.tableName.localeCompare(b.tableName));
     return (inSchema.find((t) => t.kind === "entity") || inSchema[0] || S.meta.tables[0] || {}).id || null;
   }
-  /** Row counts for the sidebar: best effort, in the background. */
-  function loadCounts(tables) {
-    call("count", tables ? { tables } : {}).then((c) => { Object.assign(S.counts, c); renderSidebar(); }, () => undefined);
-  }
   async function bootMeta() {
     S.meta = await call("introspect");
     S.caps = S.meta.capabilities || {};
@@ -2244,13 +2528,10 @@
     }
     $("#conn").textContent = `${S.meta.driver}${S.meta.database ? " · " + S.meta.database : ""}${S.meta.readOnly ? " · read-only" : ""}`;
     $("#conn").title = $("#conn").textContent;
-    $("#nav-sql").classList.toggle("hidden", !S.caps.sqlEditor);
-    $("#nav-queries").classList.toggle("hidden", !S.caps.insights);
     $("#q-reset").classList.toggle("hidden", !!S.meta.readOnly);
     $("#drift-btn").classList.toggle("hidden", S.caps.schemaDiff === false);
     if (isMongo()) {
-      $("#nav-sql .nav-label").textContent = "Query";
-      $("#sql-empty").replaceChildren("Run a command to see its results here. ", el("kbd", {}, "Ctrl/⌘"), " + ", el("kbd", {}, "Enter"), " runs it.");
+      $("#sql-empty").replaceChildren("Run a command to see its results here. ", el("kbd", {}, "Ctrl/Cmd"), " + ", el("kbd", {}, "Enter"), " runs it.");
       $("#sql-run").replaceChildren(ico("play"), " Run");
     }
     readHash();
@@ -2261,7 +2542,6 @@
     syncSearchUi();
     writeHash();
     showView();
-    loadCounts();
     // surface schema drift on the Visualizer button without opening it
     if (S.caps.schemaDiff !== false) loadDrift(false).catch(() => undefined);
   }
