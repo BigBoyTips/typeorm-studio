@@ -4,7 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>TypeORM Studio</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1l6 7-6 7-6-7z' fill='%234f5bd5'/%3E%3C/svg%3E" />
+    <link rel="icon" type="image/svg+xml" href="logo.svg" />
+    <script src="theme.js"></script>
+    <link rel="stylesheet" href="vendor/inter.css" />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
@@ -12,24 +14,15 @@
       <!-- ================= SIDEBAR ================= -->
       <aside id="sidebar" aria-label="Navigation">
         <div class="brand">
-          <svg class="logo" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1l6 7-6 7-6-7z" /></svg>
+          <svg class="logo" viewBox="409 409 1230 1230" aria-hidden="true"><circle cx="1024" cy="1024" r="502.5" /><path class="n" d="M1024 704l105 320H919z" /><path d="M919 1024h210l-105 320z" /></svg>
           <span class="brand-name">TypeORM Studio</span>
+          <button class="icon-btn sm" id="more-btn" aria-label="More options" aria-haspopup="menu" title="Visualizer, Console, SQL, Queries"><span class="ico ico-more"></span></button>
           <button class="icon-btn bare" id="side-close" aria-label="Close navigation" title="Close navigation"><span class="ico ico-x"></span></button>
         </div>
         <label class="schema-select">
           <span>Schema:</span>
           <select id="schema" aria-label="Schema"></select>
         </label>
-
-        <div class="side-section">
-          <div class="side-head"><span class="ico ico-grid"></span><span>Studio</span></div>
-          <nav class="side-links" id="views">
-            <a href="#" data-view="visualizer"><span class="ico ico-diagram"></span>Visualizer</a>
-            <a href="#" data-view="console"><span class="ico ico-terminal"></span>Console</a>
-            <a href="#" data-view="sql" id="nav-sql"><span class="ico ico-code"></span><span class="nav-label">SQL</span></a>
-            <a href="#" data-view="queries" id="nav-queries"><span class="ico ico-activity"></span>Queries</a>
-          </nav>
-        </div>
 
         <div class="side-section grow">
           <div class="side-head" id="tables-head">
@@ -42,9 +35,12 @@
           <div class="tables-search hidden" id="tables-search-wrap">
             <input id="tables-search" type="search" placeholder="Search tables…" autocomplete="off" aria-label="Search tables" />
           </div>
-          <nav class="side-links mono" id="tables"></nav>
+          <nav class="side-links" id="tables"></nav>
         </div>
-        <div class="side-foot muted" id="conn"></div>
+        <div class="side-foot muted">
+          <span id="conn"></span>
+          <button class="icon-btn sm" id="theme-btn"><span class="ico"></span></button>
+        </div>
         <div id="sidebar-resizer" aria-hidden="true"></div>
       </aside>
       <div id="scrim" aria-hidden="true"></div>
@@ -77,10 +73,12 @@
             <span class="muted small" id="table-note"></span>
             <button class="btn" id="views-btn" aria-haspopup="menu" title="Saved views"><span class="ico ico-bookmark"></span><span id="views-label">Views</span><span class="ico ico-chevron"></span></button>
             <button class="btn" id="columns-btn" aria-haspopup="menu" aria-label="Columns" title="Show or hide columns"><span class="ico ico-eye"></span><span class="tb-label">Columns</span></button>
+            <button class="btn" id="fit-btn" aria-label="Fit columns" title="Fit column widths to their values (double-click a column edge to fit one)"><span class="ico ico-fitcols"></span><span class="tb-label">Fit</span></button>
             <button class="btn" id="export-btn" aria-haspopup="menu" aria-label="Export" title="Export rows as CSV or JSON"><span class="ico ico-download"></span><span class="tb-label">Export</span></button>
             <button class="btn" id="import-btn" aria-label="Import" title="Import rows from a CSV, TSV or JSON file"><span class="ico ico-upload"></span><span class="tb-label">Import</span></button>
             <input type="file" id="import-file" class="hidden" accept=".csv,.tsv,.json,text/csv,text/tab-separated-values,application/json" aria-hidden="true" tabindex="-1" />
             <button class="icon-btn" id="refresh-btn" aria-label="Refresh table" title="Refresh table"><span class="ico ico-refresh"></span></button>
+            <button class="icon-btn" id="preview-btn" aria-label="Preview row" aria-controls="row-panel" aria-expanded="false" title="Preview row (Shift+Space)"><span class="ico ico-panel"></span></button>
           </header>
           <div id="filter-bar" class="filter-bar hidden"></div>
 
@@ -149,14 +147,14 @@
             <button class="icon-btn sidebar-toggle" aria-label="Toggle navigation" title="Toggle navigation"><span class="ico ico-sidebar"></span></button>
             <select id="sql-history" class="btn" aria-label="History"><option value="">History</option></select>
             <span class="spacer"></span>
-            <button class="btn primary" id="sql-run" title="Ctrl/⌘ + Enter"><span class="ico ico-play"></span> Run SQL</button>
+            <button class="btn primary" id="sql-run" title="Ctrl/Cmd + Enter"><span class="ico ico-play"></span> Run SQL</button>
           </header>
           <div class="sql-top">
             <div id="sql-editor"></div>
           </div>
           <div class="sql-result">
             <div class="sql-status"><span id="sql-status" class="muted"></span><span class="spacer"></span><button class="btn" id="sql-export" disabled title="Run a query first">Export CSV</button></div>
-            <div class="sql-grid-wrap"><table id="sql-grid" class="plain-grid"></table><div id="sql-empty" class="empty-note">Run a query to see its results here. <kbd>Ctrl/⌘</kbd> + <kbd>Enter</kbd> runs it.</div></div>
+            <div class="sql-grid-wrap"><table id="sql-grid" class="plain-grid"></table><div id="sql-empty" class="empty-note">Run a query to see its results here. <kbd>Ctrl/Cmd</kbd> + <kbd>Enter</kbd> runs it.</div></div>
           </div>
         </section>
 
@@ -174,6 +172,15 @@
           <div class="scroll"><table id="q-grid" class="plain-grid"></table><div id="q-empty" class="empty-note hidden"></div></div>
         </section>
       </main>
+
+      <!-- Row preview: a column of the page, so opening it makes the table narrower instead of covering it. -->
+      <aside id="row-panel" aria-label="Row preview" inert>
+        <div id="panel-resizer" aria-hidden="true"></div>
+        <div class="rp-inner">
+          <header class="rp-head" id="rp-head"></header>
+          <div class="rp-body" id="rp-body" tabindex="0" aria-label="Row fields"></div>
+        </div>
+      </aside>
     </div>
 
     <div id="popover" class="popover hidden" role="dialog"></div>

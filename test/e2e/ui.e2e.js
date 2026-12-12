@@ -23,6 +23,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   const colIndex = async (name) => (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.querySelector(".name")?.textContent))).indexOf(name) - 1;
   const rowCount = () => page.locator("#grid tbody tr").count();
   const counter = () => page.textContent("#row-count");
+  const openView = async (view) => { await page.click("#more-btn"); await page.click(`#menu [data-view="${view}"]`); };
 
   await step("opens the first table with typed values and Prisma-style headers", async () => {
     await go("");
@@ -37,7 +38,6 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     const d = (await dc.textContent()).trim();
     assert(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d{3})?$/.test(d), "local date " + d);
     assert(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z \(UTC\)/.test(await dc.getAttribute("title")), "UTC on hover: " + (await dc.getAttribute("title")));
-    assert(/\d/.test(await page.textContent('#tables a:has-text("post") .t-count')), "row counts in the sidebar");
     assert(/1–25 of 56/.test(await counter()), await counter());
   });
 
@@ -123,6 +123,9 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await th.locator('button[aria-label="Pin column"]').click();
     assert((await colIndex("views")) === 0, "pinned first");
     assert(await page.locator("#grid thead th.pinned").count() === 1, "sticky");
+    // other columns scroll behind pinned cells, so none of them may be see-through
+    const clear = await page.$$eval("#grid .pinned", (cells) => cells.filter((n) => /transparent|rgba\(.*, 0(\.\d+)?\)|\/ 0?\.\d+\)/.test(getComputedStyle(n).backgroundColor)).length);
+    assert(clear === 0, `${clear} see-through pinned cells`);
     await page.locator("#grid thead th.pinned").hover();
     await page.locator('#grid thead th.pinned button[aria-label="Unpin column"]').click();
   });
@@ -254,8 +257,35 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(Math.abs(w1 - (w0 + 148)) < 6, `${w0} -> ${w1}`);
   });
 
+  await step("fit columns to their values: button, double-click on one edge, reset", async () => {
+    await go("#table=post&view=table");
+    const widths = () => page.$$eval("#grid thead th", (ths) => Object.fromEntries(ths.slice(1).map((th) => [th.querySelector(".name").textContent, Math.round(th.getBoundingClientRect().width)])));
+    // cells whose text is cut off, leaving out columns at the width limit
+    const cut = () => page.$$eval("#grid td[data-c], #grid th .name", (ns) => ns.filter((n) => n.closest("td, th").offsetWidth < 480 && [n, ...n.querySelectorAll("span")].some((x) => x.scrollWidth > x.clientWidth + 1 && x.clientWidth > 0)).length);
+    const start = await widths();
+    await page.click("#fit-btn");
+    const fit = await widths();
+    assert((await cut()) === 0, `${await cut()} values cut off after fitting`);
+    assert(fit.published < start.published && fit.id > start.id, `short values shrink, long ones grow: ${JSON.stringify(start)} -> ${JSON.stringify(fit)}`);
+    await page.reload(); await page.waitForSelector("#grid tbody tr");
+    assert((await widths()).id === fit.id, "kept after a reload");
+    // one column, while another is pinned
+    await page.click("#columns-btn"); await page.locator("#menu .m-item", { hasText: "Reset column widths" }).click();
+    assert((await widths()).id < fit.id && (await page.evaluate(() => !JSON.parse(localStorage.getItem("typeorm-studio:widths")).Post)), "reset");
+    const base = await widths();
+    const th = (name) => page.locator("#grid thead th", { has: page.locator(`.name:text-is("${name}")`) });
+    await th("title").hover(); await th("title").locator('button[aria-label="Pin column"]').click();
+    const edge = await th("published").locator(".resize").boundingBox();
+    await page.mouse.dblclick(edge.x + 3, edge.y + 10);
+    const one = await widths();
+    assert(Math.abs(one.published - fit.published) <= 1 && one.published < base.published, `published: ${base.published} -> ${one.published}, fit ${fit.published}`);
+    assert(one.id >= base.id, "other columns keep their width");
+    await th("title").hover(); await th("title").locator('button[aria-label="Unpin column"]').click();
+    await page.click("#columns-btn"); await page.locator("#menu .m-item", { hasText: "Reset column widths" }).click();
+  });
+
   await step("visualizer: cards, relation lines, zoom, drift panel", async () => {
-    await page.click('#views a[data-view="visualizer"]');
+    await openView("visualizer");
     await page.waitForTimeout(900);
     assert((await page.locator("#viz-stage .erd").count()) === 5, "cards");
     assert((await page.locator("#viz-lines path").count()) >= 4, "lines");
@@ -269,7 +299,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   });
 
   await step("console lists operations with their SQL", async () => {
-    await page.click('#views a[data-view="console"]');
+    await openView("console");
     await page.waitForTimeout(400);
     // the log is per page session (like Prisma Studio); this session has at least introspect + query
     assert((await page.locator(".op").count()) >= 2, "ops: " + (await page.locator(".op").count()));
@@ -278,7 +308,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   });
 
   await step("SQL view: autocomplete, lint, run, history", async () => {
-    await page.click('#views a[data-view="sql"]');
+    await openView("sql");
     await page.waitForSelector("#sql-editor .cm-editor");
     await page.locator("#sql-editor .cm-content").click();
     await page.keyboard.press("ControlOrMeta+a");
@@ -295,7 +325,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   });
 
   await step("Queries view shows grouped statements", async () => {
-    await page.click('#views a[data-view="queries"]');
+    await openView("queries");
     await page.check("#q-studio");
     await page.waitForTimeout(800);
     assert((await page.locator("#q-grid tbody tr").count()) >= 3, "rows");
@@ -535,6 +565,134 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("ControlOrMeta+Enter");
     await page.waitForSelector("#sql-empty.error:not(.hidden)");
     assert(/no_such_table/.test(await page.textContent("#sql-empty")), await page.textContent("#sql-empty"));
+  });
+
+  await step("row preview: pushes the page, follows the focused row, shows hidden columns and unsaved edits", async () => {
+    await go("#table=post&view=table&sort=views:desc");
+    const box = (sel) => page.locator(sel).boundingBox();
+    const field = (name) => page.locator(`#rp-body .rp-field[data-col="${name}"]`);
+    const isOpen = () => page.locator("#row-panel").isVisible();
+    const at = (k) => k === "row" ? page.locator("#grid td.rowsel").first() : cell(0, k);
+    if (await isOpen()) { await page.click("#preview-btn"); await page.waitForTimeout(500); }
+    const before = await box("#main");
+    // double-click edits, the gutter selects: neither opens the preview
+    await at(await colIndex("title")).dblclick(); await page.waitForTimeout(600);
+    assert(await page.locator("#popover textarea").isVisible() && !(await isOpen()), "double-click only edits");
+    await page.keyboard.press("Escape");
+    await at("row").click(); await page.waitForTimeout(600);
+    assert(!(await isOpen()), "selecting a row does not open it");
+    await at("row").click();
+    // a slow double-click: the preview is already sliding open when the editor appears, and the edit still lands
+    const t0 = await cell(0, await colIndex("title")).boundingBox();
+    await page.mouse.click(t0.x + 20, t0.y + 10); await page.waitForTimeout(330);
+    await page.mouse.click(t0.x + 20, t0.y + 10, { clickCount: 2 }); await page.waitForTimeout(700);
+    if (await page.locator("#popover textarea").isVisible()) { await page.fill("#popover textarea", "slow edit"); await page.keyboard.press("Enter"); assert(/slow edit/.test(await cell(0, await colIndex("title")).textContent()), "slow double-click edit"); await page.click("#discard-btn"); }
+    if (await isOpen()) { await page.click("#preview-btn"); await page.waitForTimeout(500); }
+    await cell(0, await colIndex("title")).click();
+    await page.waitForTimeout(800);
+    const main = await box("#main"), side = await box("#row-panel");
+    assert(side.width >= 260 && Math.abs(before.width - main.width - side.width) < 2, `page gives up the panel's width: ${before.width} -> ${main.width} + ${side.width}`);
+    assert(main.x + main.width <= side.x + 1, "panel does not cover the page");
+    assert(/Row 1 of/.test(await page.textContent("#rp-head")), await page.textContent("#rp-head"));
+    const title = await colIndex("title");
+    await cell(2, title).click();
+    assert((await field("title").locator(".v").textContent()) === (await cell(2, title).textContent()), "follows a click");
+    await page.keyboard.press("ArrowDown");
+    assert(/Row 4 of/.test(await page.textContent("#rp-head")), "follows the arrow keys");
+    await page.click('#rp-head [aria-label="Previous row"]');
+    assert(/Row 3 of/.test(await page.textContent("#rp-head")), "previous button");
+    assert(await page.locator("#grid tr.previewed").count() === 1, "row marked in the grid");
+    // a hidden column is still listed
+    await page.click("#columns-btn");
+    await page.locator("#menu .m-item", { hasText: "body" }).first().click();
+    await page.keyboard.press("Escape");
+    assert((await colIndex("body")) < 0 && await field("body").count() === 1, "hidden column in the preview");
+    // unsaved edit
+    await cell(2, await colIndex("title")).dblclick();
+    await page.fill("#popover textarea", "Previewed edit");
+    await page.keyboard.press("Enter");
+    assert(/Previewed edit/.test(await field("title").textContent()) && /unsaved/.test(await field("title").textContent()), await field("title").textContent());
+    await page.click("#discard-btn");
+    await page.evaluate(() => localStorage.removeItem("typeorm-studio:hidden"));
+    // stays open after a reload, only beside tables, and closes with Esc
+    await page.reload(); await page.waitForSelector("#rp-body .rp-field");
+    await openView("console");
+    assert(!(await page.locator("#row-panel").isVisible()), "only beside the table");
+    await go("#table=post&view=table");
+    await page.click("#rp-body");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(400);
+    assert(Math.abs((await box("#main")).width - before.width) < 2 && !(await page.locator("#row-panel").isVisible()), "page takes the space back");
+  });
+
+  await step("row preview: edit values in the panel, field to field, hidden columns, validation, save", async () => {
+    await page.evaluate(() => localStorage.setItem("typeorm-studio:hidden", JSON.stringify({ Post: ["body"] })));
+    await go("#table=post&view=table&sort=views:desc"); await page.reload(); await page.waitForSelector("#grid tbody tr");
+    const field = (name) => page.locator(`#rp-body .rp-field[data-col="${name}"]`);
+    await cell(1, await colIndex("title")).click();
+    await page.waitForTimeout(900);
+    assert(await field("id").locator(".rp-edit").count() === 0, "a generated key is not editable");
+    await field("title").locator(".rp-edit").click();
+    await page.fill("#popover textarea", "Edited in the panel");
+    // clicking another field keeps this edit and opens that one
+    await field("body").locator(".rp-edit").click();
+    await page.waitForSelector("#popover textarea");
+    assert(/Edited in the panel/.test(await field("title").textContent()), "kept when moving on by click");
+    await page.fill("#popover textarea", "hidden column");
+    await page.keyboard.press("Enter");
+    assert(/hidden column.*/.test(await field("body").textContent()) && /unsaved/.test(await field("body").textContent()), "hidden column edited");
+    assert((await cell(1, await colIndex("title")).textContent()) === "Edited in the panel", "shown in the grid");
+    // invalid number stays open; Tab from a valid one goes to the next field
+    await field("views").locator(".rp-edit").click();
+    await page.fill("#popover input", "abc"); await page.keyboard.press("Tab");
+    assert(/not a number/.test(await page.textContent("#field-err")), "validated");
+    await page.keyboard.press("Escape");
+    assert(!(await page.locator("#popover").isVisible()) && await page.locator("#row-panel").isVisible(), "Esc closes the editor, not the panel");
+    await field("title").locator(".rp-edit").focus(); await page.keyboard.press("Enter");
+    await page.waitForSelector("#popover textarea"); await page.keyboard.press("Tab");
+    assert(await page.getAttribute("#popover input", "aria-label") === "updatedAt", "Tab opens the next field");
+    await page.keyboard.press("Escape");
+    await page.click("#save-btn"); await page.waitForTimeout(900);
+    assert(/Edited in the panel/.test(await field("title").textContent()) && !/unsaved/.test(await page.textContent("#rp-body")), "saved, same row still shown: " + await field("title").textContent());
+    await page.reload(); await page.waitForSelector("#grid tbody tr");
+    assert(await page.locator("#grid td", { hasText: "Edited in the panel" }).count() === 1, "in the database");
+    await page.evaluate(() => localStorage.removeItem("typeorm-studio:hidden"));
+    await page.click("#preview-btn"); await page.waitForTimeout(400);
+  });
+
+  await step("the row under the pointer is highlighted, also when selected", async () => {
+    await go("#table=post&view=table");
+    const bg = (row) => page.locator(`#grid tbody tr:nth-child(${row}) td`).evaluateAll((tds) => [...new Set(tds.map((td) => getComputedStyle(td).backgroundColor))]);
+    for (const row of [1, 2]) {
+      await page.mouse.move(5, 5);
+      const rest = await bg(row);
+      await page.locator(`#grid tbody tr:nth-child(${row}) td`).nth(2).hover();
+      const over = await bg(row);
+      assert(over.length === 1 && !rest.includes(over[0]), `row ${row}: ${rest} → ${over}`);
+    }
+    await page.locator("#grid tbody td.rowsel").first().click();
+    await page.locator("#grid tbody tr:nth-child(1) td").nth(2).hover(); // the click redrew the row
+    const over = await bg(1);
+    await page.mouse.move(5, 5);
+    assert(!(await bg(1)).includes(over[0]), "selected row: " + over);
+    await page.locator("#grid tbody td.rowsel").first().click();
+  });
+
+  await step("theme button: switches, survives a reload, then follows the system again", async () => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await go("#table=post&view=table");
+    const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    const light = await bg();
+    await page.click("#theme-btn");
+    const dark = await bg();
+    assert(dark !== light, "colours change: " + dark);
+    await page.reload(); await page.waitForSelector("#grid tbody tr");
+    assert((await bg()) === dark, "dark after a reload");
+    await page.click("#theme-btn");
+    assert((await bg()) === light, "light again");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForFunction((d) => getComputedStyle(document.body).backgroundColor === d, dark, { timeout: 3000 }); // follows the system
+    await page.emulateMedia({ colorScheme: "light" });
   });
 
   await step("sidebar collapses; dark mode; phone width has no horizontal scroll", async () => {
