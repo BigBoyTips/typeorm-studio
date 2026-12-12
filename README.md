@@ -1,3 +1,5 @@
+<img src="ui/logo.svg" width="72" alt="" />
+
 # TypeORM Studio
 
 [![npm version](https://img.shields.io/npm/v/typeorm-studio)](https://www.npmjs.com/package/typeorm-studio)
@@ -48,8 +50,10 @@ filters them as ObjectIds.
 ## Features
 
 ### Tables (the Prisma Studio grid)
-- **Sidebar**: a schema picker, the Studio views (Visualizer, Console, SQL,
-  Queries) and a searchable table list. You can collapse and resize it.
+- **Sidebar**: a schema picker and a searchable table list. You can collapse and
+  resize it. The **⋯** button at the top switches between the Studio views
+  (Tables, Visualizer, Console, SQL, Queries). The sun or moon button at the
+  bottom switches between the light and dark theme.
 - **Toolbar**: sidebar toggle, row search that expands in place, filter menu,
   **Insert row** and refresh. Context buttons appear when needed:
   - **Save N rows** and **Discard edits** while you have pending edits;
@@ -88,6 +92,17 @@ filters them as ObjectIds.
   **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets.
 - **Rows**: click the left gutter (a checkbox appears on hover) to select a
   row; Shift+click selects a range.
+- **Fit columns**: the **Fit** button sizes every column to its header and the
+  longest value loaded, like AutoFit in Excel. Double-click a column's right
+  edge to fit only that one, or drag it to set your own width. **Columns →
+  Reset column widths** goes back to the default.
+- **Row preview**: click a row to open it in full beside the table (or use the
+  panel button in the toolbar, or **Shift+Space**). The page makes room
+  for it instead of being covered, and you can drag its edge to resize it. It
+  shows every column in full, also the hidden ones, with formatted JSON, unsaved
+  edits and links to related rows, and follows the row you click or move to.
+  Click a value to edit it with the same editors as in the grid; **Tab** goes
+  on to the next field. Edits are staged until you save, like those in the grid.
 - **Relations**: the **→** button in a foreign-key cell (shown when you hover
   over or focus the row) opens the referenced row. Columns for the "many" side of a relation (for example `posts` on
   `user`) have a **→** that opens the related rows, with the filter shown as a
@@ -118,8 +133,8 @@ filters them as ObjectIds.
   a column that doesn't exist) shows its message in place of the rows, with
   buttons to remove the SQL filters, clear all filters, or retry, and the
   failing filter pill turns red. Error messages stay until you dismiss them.
-- **Sidebar**: each table shows its row count. On a phone the sidebar is a
-  drawer that opens from the toolbar button and closes once you pick a table.
+- **Phones**: the sidebar is a drawer that opens from the toolbar button and
+  closes once you pick a table.
 - **Duplicate rows**: copies the selected rows into draft rows. Primary keys,
   generated columns and create/update dates are left out, so the database fills
   them in when you save.
