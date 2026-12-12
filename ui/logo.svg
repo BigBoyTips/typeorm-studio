@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="324 324 1400 1400" role="img" aria-label="TypeORM Studio">
+  <rect x="324" y="324" width="1400" height="1400" rx="300" fill="#f6f1e7"/>
+  <circle cx="1024" cy="1024" r="502.5" fill="none" stroke="#2b2b28" stroke-width="224"/>
+  <path d="M1024 704l105 320H919z" fill="#5c7a5c"/>
+  <path d="M919 1024h210l-105 320z" fill="#2b2b28"/>
+</svg>

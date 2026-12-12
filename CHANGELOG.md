@@ -6,13 +6,55 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Row preview**: click a row to see it in full in a panel on the right. The
+  panel moves the page over instead of covering it, and you can drag its edge
+  to resize it. It shows every column, also hidden ones, with formatted JSON,
+  unsaved edits and links to related rows. The toolbar button and Shift+Space
+  open it too.
+- **Editing in the row preview**: click a value to edit it with the same
+  editors as in the grid. Tab goes on to the next field.
+- **Fit columns**: a toolbar button that sizes every column to its values, like
+  AutoFit in Excel. Double-clicking a column's edge fits only that column.
+- **Light and dark theme switch**: the sun or moon button at the bottom of the
+  sidebar. Studio remembers your choice. Until you make one, it follows your
+  system setting as before.
+- The row under the pointer is highlighted across its full width, in tables,
+  SQL results and Queries.
+
+### Changed
+
+- New look, modelled on the Minimal UI kit: bolder buttons, soft status
+  colours, rounded cards and menus, a shaded table header and a teal colour
+  scheme in both themes. Most text is 1px larger.
+- New logo in the sidebar, the browser tab and the README.
+- The whole UI, including table data, SQL and JSON, now uses the Inter font.
+  Digits in tables have equal widths, so numbers still line up. The font comes
+  with the package and is served by Studio, so it works offline and the
+  Content-Security-Policy is unchanged.
+- The Studio views (Visualizer, Console, SQL, Queries) moved from the sidebar
+  into a **⋯** menu at the top of it, which leaves more room for tables.
+- The sidebar no longer shows row counts, so Studio no longer counts every
+  table when it opens. The open table's count is still under the grid.
+- Double-clicking a column's edge used to reset its width. To reset widths, use
+  **Columns → Reset column widths**, which resets all of them.
+
+### Fixed
+
+- Visualizer: relation labels (`1:n`, `1:1`) no longer cover cards or each
+  other, and cards with several relations get the room they need.
+- Pinned columns are no longer see-through on every other row.
+- Double-clicking a column's edge now works while a column is pinned.
+- A request over 10 MiB now gets the "too large" error. Sometimes the
+  connection was dropped before the message arrived.
+
 ## [2.0.2] - 2026-12-11
 
 ### Security
 
-- This is the first version published from GitHub Actions with npm
-  provenance, so its page on npmjs.com links to the commit and workflow run
-  that built it. Version 2.0.1 was published without provenance.
+- The release workflow on GitHub Actions can publish with npm provenance.
+  Versions 2.0.1 and 2.0.2 were published by hand, so they don't have it.
 - The bundled editor no longer reads environment variables. A debug-logging
   check in the SQL parser read `process.env.LOG`.
 - Removed a fallback that loaded this package's own copy of `tsx`, which is

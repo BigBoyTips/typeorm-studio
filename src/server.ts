@@ -12,12 +12,15 @@ import type { ColumnFilter, ExportResult, FilterGroup, QueryDetails, SortOrderIt
 
 const UI_DIR = path.resolve(__dirname, "..", "ui");
 const MAX_BODY = 10 * 1024 * 1024;
+/** How much of an oversized body is read and dropped before the connection is cut. */
+const MAX_DRAIN = 10 * MAX_BODY;
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
+  ".woff2": "font/woff2",
   ".map": "application/json",
 };
 
@@ -182,15 +185,16 @@ function readBody(req: http.IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     let size = 0;
     let chunks: Buffer[] | null = [];
+    const tooLarge = () => reject(new BodyTooLarge(`Request body is larger than ${MAX_BODY / 1024 / 1024} MiB`));
     req.on("data", (c: Buffer) => {
-      if (!chunks) return; // over the limit: the rest is read and dropped so a 413 can be sent
       size += c.length;
-      if (size > MAX_BODY) {
-        chunks = null;
-        reject(new BodyTooLarge(`Request body is larger than ${MAX_BODY / 1024 / 1024} MiB`));
-      } else chunks.push(c);
+      // Over the limit: drop the rest, but let the upload finish before answering. Closing the
+      // connection while the client is still sending resets it, and the client never sees the 413.
+      if (size > MAX_BODY) chunks = null;
+      else chunks?.push(c);
+      if (size > MAX_DRAIN) tooLarge();
     });
-    req.on("end", () => chunks && resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("end", () => (chunks ? resolve(Buffer.concat(chunks).toString("utf8")) : tooLarge()));
     req.on("error", reject);
   });
 }
