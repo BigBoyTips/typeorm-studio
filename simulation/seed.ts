@@ -1,7 +1,20 @@
+import type { DataSource } from "typeorm";
 import {
-  Address, Country, Customer, Event, EventLevel, Oddity, Order, OrderItem, OrderStatus, Product,
-  SimulationDataSource as ds, Tier,
-} from "./data-source";
+  Address, Country, Customer, Event, EventLevel, Oddity, Order, OrderItem, OrderStatus, Product, Tier,
+} from "./entities";
+
+// `tsx simulation/seed.ts [sqlite|postgres|mysql]`: an argument, not an env var, so it works in every shell
+const TARGETS: Record<string, () => DataSource> = {
+  sqlite: () => require("./data-source").SimulationDataSource,
+  postgres: () => require("./postgres").SimulationPostgres,
+  mysql: () => require("./mysql").SimulationMysql,
+};
+const target = process.argv[2] ?? "sqlite";
+if (!TARGETS[target]) {
+  console.error(`Unknown database "${target}". Use one of: ${Object.keys(TARGETS).join(", ")}`);
+  process.exit(1);
+}
+const ds = TARGETS[target]();
 
 /** Seeded PRNG (mulberry32), so every run produces the same data. */
 let seed = 42;
@@ -24,7 +37,12 @@ const EVENT_TYPES = ["user.login", "user.logout", "order.created", "order.paid",
 
 async function main() {
   await ds.initialize();
-  await ds.synchronize(true);
+  await ds.dropDatabase();
+  if (target === "postgres") {
+    // synchronize creates tables but not the schemas they live in
+    for (const s of ["billing", "audit"]) await ds.query(`CREATE SCHEMA IF NOT EXISTS ${s}`);
+  }
+  await ds.synchronize();
 
   const countries = await ds.getRepository(Country).save([
     { code: "KH", name: "Cambodia", region: "Asia" },
@@ -135,13 +153,76 @@ async function main() {
     { label: "default kept" },
   ]);
 
+  if (target === "postgres") await seedSchemas(customers);
+
   const count = async (e: Function) => ds.getRepository(e).count({ withDeleted: true } as never);
   console.log(
-    `seeded ${ds.options.database}: ${await count(Country)} countries, ${await count(Address)} addresses, ` +
+    `seeded ${target === "sqlite" ? ds.options.database : target}: ${await count(Country)} countries, ${await count(Address)} addresses, ` +
       `${await count(Customer)} customers, ${await count(Product)} products (3 soft-deleted), ` +
       `${await count(Order)} orders, ${await count(OrderItem)} order items, ${await count(Event)} events, ${await count(Oddity)} oddities`,
   );
   await ds.destroy();
+}
+
+/** PostgreSQL only: the `billing` and `audit` schemas (see postgres-schemas.ts). */
+async function seedSchemas(customers: Customer[]) {
+  const { AuditAction, AuditEvent, Invoice, InvoiceStatus, Payment, Session } = require("./postgres-schemas") as typeof import("./postgres-schemas");
+  const money = (n: number) => n.toFixed(2);
+
+  const invoices = await ds.getRepository(Invoice).save(
+    Array.from({ length: 120 }, (_, i) => {
+      const issuedAt = dateIn(330);
+      return {
+        number: `INV-2026-${String(i + 1).padStart(4, "0")}`,
+        customer: pick(customers),
+        status: pick([InvoiceStatus.Draft, InvoiceStatus.Open, InvoiceStatus.Paid, InvoiceStatus.Paid, InvoiceStatus.Void]),
+        amount: money(int(500, 500_000) / 100),
+        currency: pick(["USD", "USD", "EUR", "KHR"]),
+        issuedAt,
+        dueOn: chance(0.8) ? new Date(issuedAt.getTime() + 30 * 86_400_000).toISOString().slice(0, 10) : null,
+      };
+    }),
+  );
+  const payments = invoices.filter((inv) => inv.status === InvoiceStatus.Paid).flatMap((inv) => {
+    const parts = chance(0.25) ? 2 : 1;
+    return Array.from({ length: parts }, (_, k) => ({
+      invoice: inv,
+      method: pick(["card", "bank transfer", "ABA Pay", "cash"]),
+      amount: money(Number(inv.amount) / parts),
+      paidAt: new Date(inv.issuedAt.getTime() + (k + 1) * int(1, 20) * 86_400_000),
+    }));
+  });
+  await ds.getRepository(Payment).save(payments);
+
+  const actors = ["ada@studio.dev", "alan@studio.dev", "grace@studio.dev", "system"];
+  const audit = Array.from({ length: 300 }, () => {
+    const action = pick([AuditAction.Insert, AuditAction.Update, AuditAction.Update, AuditAction.Delete]);
+    const actor = pick(actors);
+    return {
+      action,
+      tableName: pick(["customer", "order", "billing.invoice", "product"]),
+      rowId: String(int(1, 200)),
+      actor,
+      ip: actor === "system" ? null : `10.0.${int(0, 9)}.${int(1, 254)}`,
+      tags: ["api", "admin", "bulk", "retry"].filter(() => chance(0.3)),
+      changes: action === AuditAction.Update ? { field: pick(["status", "email", "total"]), from: int(1, 9), to: int(10, 99) } : null,
+      at: dateIn(330),
+    };
+  });
+  await ds.getRepository(AuditEvent).insert(audit);
+
+  await ds.getRepository(Session).save(
+    Array.from({ length: 40 }, () => {
+      const startedAt = dateIn(330);
+      return {
+        actor: pick(actors),
+        userAgent: chance(0.85) ? pick(["Mozilla/5.0 (Windows NT 10.0)", "Mozilla/5.0 (Macintosh)", "curl/8.6"]) : null,
+        startedAt,
+        endedAt: chance(0.7) ? new Date(startedAt.getTime() + int(1, 240) * 60_000) : null,
+      };
+    }),
+  );
+  console.log(`schemas: billing (${invoices.length} invoices, ${payments.length} payments), audit (${audit.length} events, 40 sessions)`);
 }
 
 main().catch((e) => {
