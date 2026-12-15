@@ -1,6 +1,7 @@
 # Simulation
 
-A small SQLite project for trying the Studio UI by hand. The data is generated
+A small project for trying the Studio UI by hand, on SQLite (no setup) or on
+PostgreSQL or MySQL (below). The data is generated
 from a fixed seed, so every run gives the same rows. It is not published to npm.
 
 ```bash
@@ -10,6 +11,43 @@ pnpm studio:simulation   # opens http://127.0.0.1:5556
 ```
 
 Set `SIMULATION_DB` to use a different database file.
+
+## On PostgreSQL or MySQL
+
+The same tables and rows also run on a real server, to see how Studio handles
+each database's types (`uuid`, `timestamp`, native enums, `bigint` returned as
+text…). `npm run db:up` starts both servers in Docker (see
+[docker-compose.yml](../docker-compose.yml)), each with a `simulation` database
+kept apart from the `studio` database the tests drop and recreate.
+
+```bash
+pnpm build
+npm run db:up                       # PostgreSQL on 127.0.0.1:5433, MySQL on 127.0.0.1:3307
+pnpm seed:simulation:postgres       # or seed:simulation:mysql (run again to reset)
+pnpm studio:simulation:postgres     # or studio:simulation:mysql, at http://127.0.0.1:5556
+npm run db:down                     # stop the servers; the data stays for next time
+```
+
+To use a server of your own, set `SIMULATION_PG_URL` (default
+`postgres://postgres@127.0.0.1:5433/simulation`) or `SIMULATION_MYSQL_URL`
+(default `mysql://studio:studio@127.0.0.1:3307/simulation`). The database must
+exist; seeding drops and recreates its tables.
+
+### Schemas (PostgreSQL)
+
+The PostgreSQL simulation has two more schemas, for the **Schema** switch at the
+top of the sidebar (defined in [postgres-schemas.ts](postgres-schemas.ts)):
+
+| Schema | Table | Rows | Use it to check |
+|---|---|---|---|
+| `public` | the tables below | | The default schema, selected on start |
+| `billing` | `invoice` | 120 | A relation into another schema (`customer` is in `public`): join `customer.name`, follow it, see the line in the Visualizer. Native enum, `numeric`, `char(3)`, `timestamptz` |
+| `billing` | `payment` | 62 | A uuid key; a relation inside the schema |
+| `audit` | `event` | 300 | The same table name as `public.event`: each schema must show its own rows. `jsonb`, `inet`, `text[]`, a `bigint` key |
+| `audit` | `session` | 40 | Nullable `timestamptz` |
+
+Identifiers are quoted differently: `"order"` on PostgreSQL and SQLite,
+`` `order` `` on MySQL.
 
 ## What each table is for
 
