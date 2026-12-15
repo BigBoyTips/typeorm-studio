@@ -1,0 +1,40 @@
+# Local database servers for the test suite and the simulation (not part of the package).
+#   npm run db:up     start them and wait until they accept connections
+#   npm run db:down   stop them (add -v to docker compose down to also delete their data)
+# Ports and credentials match the defaults in test/adapter.test.js and simulation/. Both servers
+# listen on 127.0.0.1 only. Each has two databases: `studio` for tests (which drop their schema)
+# and `simulation` for the demo data, so running the tests never wipes the simulation.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: studio
+    ports: ["127.0.0.1:5433:5432"]
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      retries: 30
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: studio
+      MYSQL_DATABASE: studio
+      MYSQL_USER: studio
+      MYSQL_PASSWORD: studio
+    ports: ["127.0.0.1:3307:3306"]
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./docker/mysql-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-ustudio", "-pstudio"]
+      interval: 2s
+      retries: 60
+
+volumes:
+  pg-data:
+  mysql-data:
