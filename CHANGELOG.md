@@ -22,8 +22,34 @@ All notable changes to this project are listed here. The format follows
   system setting as before.
 - The row under the pointer is highlighted across its full width, in tables,
   SQL results and Queries.
+- **Table info**: a button under the grid that shows the open table in the side
+  panel: its row count, columns with their types and keys, its relations and
+  the tables that reference it. Click a related table to open it.
+- **Table details in the Visualizer**: click a card to see the same details in a
+  panel. The card and its relation lines are highlighted, and clicking a related
+  table moves the diagram to it. Esc or a click on empty canvas closes the panel.
+- Postgres and MySQL simulation databases for contributors. `npm run db:up`
+  starts both in Docker, and the Postgres one has extra `billing` and `audit`
+  schemas for trying the schema picker. See
+  [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
+
+- **Large tables stay fast**: the grid draws only the rows in view, so it
+  holds about 1,000 page elements whatever the number of rows loaded (80,000 for
+  5,000 rows before). With 5,000 rows loaded, ticking a row now takes 3 ms
+  instead of 875 ms, selecting all takes 5 ms instead of 811 ms and moving with
+  the arrow keys takes 2 ms instead of 47 ms. Resizing the window and opening
+  the row preview no longer redraw the table. Scrolling, keys, selection and
+  copying behave as before.
+- The **schema** and **rows per page** pickers open a styled list instead of the
+  browser's own. The list works with the arrow keys, Home, End, Enter and Esc,
+  and the schema list shows how many tables each schema has. With a single
+  schema the picker is disabled.
+- Soft shadows set the table, toolbars, sidebar and side panel apart from the
+  page, and buttons have a light outline shadow.
+- The row preview shows each value in its own box, and the column type after
+  it.
 
 - New look, modelled on the Minimal UI kit: bolder buttons, soft status
   colours, rounded cards and menus, a shaded table header and a teal colour
@@ -42,6 +68,8 @@ All notable changes to this project are listed here. The format follows
 
 ### Fixed
 
+- Visualizer: the pointer is now dark with a light edge, so you can see it over
+  the white cards and canvas.
 - Visualizer: relation labels (`1:n`, `1:1`) no longer cover cards or each
   other, and cards with several relations get the room they need.
 - Pinned columns are no longer see-through on every other row.

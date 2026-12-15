@@ -21,13 +21,14 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   const go = async (hash) => { await page.goto(BASE + hash); await page.waitForTimeout(900); };
   const cell = (r, c) => page.locator(`#grid td[data-r="${r}"][data-c="${c}"]`);
   const colIndex = async (name) => (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.querySelector(".name")?.textContent))).indexOf(name) - 1;
-  const rowCount = () => page.locator("#grid tbody tr").count();
+  // rows in the page: the grid holds only those in view (plus a margin), between two spacer rows
+  const rowCount = () => page.locator("#grid tbody tr[data-r]").count();
   const counter = () => page.textContent("#row-count");
   const openView = async (view) => { await page.click("#more-btn"); await page.click(`#menu [data-view="${view}"]`); };
 
   await step("opens the first table with typed values and Prisma-style headers", async () => {
     await go("");
-    await page.waitForSelector("#grid tbody tr");
+    await page.waitForSelector("#grid tbody tr[data-r]");
     assert(/table=post/.test(page.url()), page.url());
     const heads = await page.$$eval("#grid thead th .name", (n) => n.map((x) => x.textContent));
     assert(heads[0] === "id" && heads[1] === "authorId", "PK first, then alphabetical: " + heads.join(","));
@@ -235,14 +236,21 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await page.inputValue("#pg-input")) === "3", "last page");
     await page.fill("#pg-input", "2"); await page.press("#pg-input", "Enter"); await page.waitForTimeout(400);
     assert(/26–50/.test(await counter()), await counter());
-    await page.selectOption("#pg-size", "10"); await page.waitForTimeout(400);
+    const pageSize = async (n) => { // a listbox picker, not a <select>
+      await page.click("#pg-size");
+      await page.locator('#menu [role="option"]', { hasText: new RegExp(`^${n}\\b`) }).click();
+      await page.waitForTimeout(400);
+    };
+    await pageSize(10);
     assert((await rowCount()) === 10, "10 rows");
-    await page.selectOption("#pg-size", "25");
+    assert(/10 rows per page/.test(await page.textContent("#pg-size")), "page size label");
+    await pageSize(25);
     await page.locator("label.toggle", { hasText: "infinite scroll" }).click(); await page.waitForTimeout(500);
     assert((await rowCount()) === 25, "first chunk");
     await page.locator("#grid-wrap").evaluate((el) => (el.scrollTop = el.scrollHeight));
     await page.waitForTimeout(800);
-    assert((await rowCount()) === 50, "appended: " + (await rowCount()));
+    // Only the rows in view are rendered, so read the loaded count from the counter rather than counting rows.
+    assert(/^50 of /.test(await counter()), "appended: " + (await counter()));
     await page.locator("label.toggle", { hasText: "infinite scroll" }).click(); await page.waitForTimeout(400);
   });
 
@@ -252,7 +260,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     const hb = await th.locator(".resize").boundingBox();
     await page.mouse.move(hb.x + 2, hb.y + 10); await page.mouse.down();
     await page.mouse.move(hb.x + 150, hb.y + 10, { steps: 5 }); await page.mouse.up();
-    await page.reload(); await page.waitForSelector("#grid tbody tr");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     const w1 = (await page.locator("#grid thead th", { has: page.locator('.name:text-is("body")') }).boundingBox()).width;
     assert(Math.abs(w1 - (w0 + 148)) < 6, `${w0} -> ${w1}`);
   });
@@ -267,7 +275,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     const fit = await widths();
     assert((await cut()) === 0, `${await cut()} values cut off after fitting`);
     assert(fit.published < start.published && fit.id > start.id, `short values shrink, long ones grow: ${JSON.stringify(start)} -> ${JSON.stringify(fit)}`);
-    await page.reload(); await page.waitForSelector("#grid tbody tr");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     assert((await widths()).id === fit.id, "kept after a reload");
     // one column, while another is pinned
     await page.click("#columns-btn"); await page.locator("#menu .m-item", { hasText: "Reset column widths" }).click();
@@ -388,7 +396,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.locator("#menu label", { hasText: "title" }).locator("input").uncheck();
     assert(!(await heads()).includes("title"), "title hidden");
     assert(await page.locator("#columns-btn.active").count() === 1, "button shows that columns are hidden");
-    await page.reload(); await page.waitForSelector("#grid tbody tr");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     assert(!(await heads()).includes("title"), "still hidden after reload");
     await page.click("#columns-btn");
     await page.locator("#menu .m-item", { hasText: "Show all columns" }).click();
@@ -507,7 +515,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click("#save-btn");
     await page.waitForTimeout(700);
     assert(new RegExp(`of ${before + 2} rows`).test(await counter()), await counter());
-    const labels = await page.$$eval("#grid tbody tr", (trs) => trs.map((tr) => tr.textContent));
+    const labels = await page.$$eval("#grid tbody tr[data-r]", (trs) => trs.map((tr) => tr.textContent));
     assert(labels.some((t) => t.includes("imported, b")), "quoted comma kept");
     await page.setInputFiles("#import-file", { name: "tags.json", mimeType: "application/json", buffer: Buffer.from('[{"label":"from json"}]') });
     await page.click("#import-confirm");
@@ -627,7 +635,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
 
   await step("row preview: edit values in the panel, field to field, hidden columns, validation, save", async () => {
     await page.evaluate(() => localStorage.setItem("typeorm-studio:hidden", JSON.stringify({ Post: ["body"] })));
-    await go("#table=post&view=table&sort=views:desc"); await page.reload(); await page.waitForSelector("#grid tbody tr");
+    await go("#table=post&view=table&sort=views:desc"); await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     const field = (name) => page.locator(`#rp-body .rp-field[data-col="${name}"]`);
     await cell(1, await colIndex("title")).click();
     await page.waitForTimeout(900);
@@ -654,7 +662,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Escape");
     await page.click("#save-btn"); await page.waitForTimeout(900);
     assert(/Edited in the panel/.test(await field("title").textContent()) && !/unsaved/.test(await page.textContent("#rp-body")), "saved, same row still shown: " + await field("title").textContent());
-    await page.reload(); await page.waitForSelector("#grid tbody tr");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     assert(await page.locator("#grid td", { hasText: "Edited in the panel" }).count() === 1, "in the database");
     await page.evaluate(() => localStorage.removeItem("typeorm-studio:hidden"));
     await page.click("#preview-btn"); await page.waitForTimeout(400);
@@ -662,16 +670,16 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
 
   await step("the row under the pointer is highlighted, also when selected", async () => {
     await go("#table=post&view=table");
-    const bg = (row) => page.locator(`#grid tbody tr:nth-child(${row}) td`).evaluateAll((tds) => [...new Set(tds.map((td) => getComputedStyle(td).backgroundColor))]);
+    const bg = (row) => page.locator(`#grid tbody tr[data-r="${row - 1}"] td`).evaluateAll((tds) => [...new Set(tds.map((td) => getComputedStyle(td).backgroundColor))]);
     for (const row of [1, 2]) {
       await page.mouse.move(5, 5);
       const rest = await bg(row);
-      await page.locator(`#grid tbody tr:nth-child(${row}) td`).nth(2).hover();
+      await page.locator(`#grid tbody tr[data-r="${row - 1}"] td`).nth(2).hover();
       const over = await bg(row);
       assert(over.length === 1 && !rest.includes(over[0]), `row ${row}: ${rest} → ${over}`);
     }
     await page.locator("#grid tbody td.rowsel").first().click();
-    await page.locator("#grid tbody tr:nth-child(1) td").nth(2).hover(); // the click redrew the row
+    await page.locator('#grid tbody tr[data-r="0"] td').nth(2).hover(); // the click redrew the row
     const over = await bg(1);
     await page.mouse.move(5, 5);
     assert(!(await bg(1)).includes(over[0]), "selected row: " + over);
@@ -686,7 +694,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click("#theme-btn");
     const dark = await bg();
     assert(dark !== light, "colours change: " + dark);
-    await page.reload(); await page.waitForSelector("#grid tbody tr");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     assert((await bg()) === dark, "dark after a reload");
     await page.click("#theme-btn");
     assert((await bg()) === light, "light again");
@@ -701,7 +709,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.locator("#app.collapsed").count() === 1, "collapsed");
     await page.locator("#view-table .sidebar-toggle").click();
     await page.emulateMedia({ colorScheme: "dark" });
-    await page.reload(); await page.waitForSelector("#grid tbody tr");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     await page.setViewportSize({ width: 390, height: 800 });
     for (const v of ["#view=table", "#view=visualizer", "#view=console", "#view=sql", "#view=queries"]) {
       await go(v);

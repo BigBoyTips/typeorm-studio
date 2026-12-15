@@ -50,8 +50,8 @@ filters them as ObjectIds.
 ## Features
 
 ### Tables (the Prisma Studio grid)
-- **Sidebar**: a schema picker and a searchable table list. You can collapse and
-  resize it. The **⋯** button at the top switches between the Studio views
+- **Sidebar**: a schema picker (each schema with its number of tables) and a
+  searchable table list. You can collapse and resize it. The **⋯** button at the top switches between the Studio views
   (Tables, Visualizer, Console, SQL, Queries). The sun or moon button at the
   bottom switches between the light and dark theme.
 - **Toolbar**: sidebar toggle, row search that expands in place, filter menu,
@@ -103,6 +103,9 @@ filters them as ObjectIds.
   edits and links to related rows, and follows the row you click or move to.
   Click a value to edit it with the same editors as in the grid; **Tab** goes
   on to the next field. Edits are staged until you save, like those in the grid.
+- **Table info**: the button under the grid shows the open table in the same
+  panel: its row count, columns with types and keys, its relations, and the
+  tables that reference it. Click a related table to open it.
 - **Relations**: the **→** button in a foreign-key cell (shown when you hover
   over or focus the row) opens the referenced row. Columns for the "many" side of a relation (for example `posts` on
   `user`) have a **→** that opens the related rows, with the filter shown as a
@@ -126,6 +129,8 @@ filters them as ObjectIds.
   - Not available for MongoDB.
 - **Pagination** (first, previous, page number, rows per page, next, last) or
   an **infinite scroll** toggle.
+- **Large tables**: the grid draws only the rows in view, so scrolling,
+  selecting and moving around stay quick with thousands of rows loaded.
 - **Typed values**: booleans, JSON and column transformers appear as your
   entities see them. Timestamps are shown in your local time
   (`2026-12-10 09:38:05`), with the UTC value in the cell's tooltip.
@@ -163,6 +168,9 @@ filters them as ObjectIds.
 - Pan by dragging, zoom with the wheel or the +, − and fit buttons, and drag
   cards to rearrange them. Double-click a card, or use its ↗ button, to open
   the table.
+- **Table details**: click a card to see its columns, relations and the tables
+  that reference it in a side panel. The card and its lines are highlighted,
+  and clicking a related table moves the diagram to it. Esc closes the panel.
 - **Schema drift**: the SQL that `synchronize` would run to make the database
   match your entities (computed, never executed), plus which migrations have
   run.
