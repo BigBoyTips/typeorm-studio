@@ -19,10 +19,12 @@
           <button class="icon-btn sm" id="more-btn" aria-label="More options" aria-haspopup="menu" title="Visualizer, Console, SQL, Queries"><span class="ico ico-more"></span></button>
           <button class="icon-btn bare" id="side-close" aria-label="Close navigation" title="Close navigation"><span class="ico ico-x"></span></button>
         </div>
-        <label class="schema-select">
-          <span>Schema:</span>
-          <select id="schema" aria-label="Schema"></select>
-        </label>
+        <button class="schema-select" id="schema" type="button" aria-haspopup="listbox" aria-expanded="false">
+          <span class="ico ico-db" aria-hidden="true"></span>
+          <span class="schema-label">Schema</span>
+          <span class="schema-cur" id="schema-cur"></span>
+          <span class="ico ico-chevron" aria-hidden="true"></span>
+        </button>
 
         <div class="side-section grow">
           <div class="side-head" id="tables-head">
@@ -92,19 +94,17 @@
               <button class="pg" id="pg-first" aria-label="First page"><span class="ico ico-first"></span></button>
               <button class="pg" id="pg-prev" aria-label="Previous page"><span class="ico ico-prev"></span></button>
               <span class="pg-pos"><input id="pg-input" type="text" inputmode="numeric" aria-label="Page" /> of <span id="pg-total">1</span></span>
-              <span class="pg-size">
-                <select id="pg-size" aria-label="Rows per page">
-                  <option value="10">10 rows per page</option><option value="25" selected>25 rows per page</option>
-                  <option value="50">50 rows per page</option><option value="100">100 rows per page</option>
-                  <option value="250">250 rows per page</option><option value="500">500 rows per page</option>
-                </select>
-              </span>
+              <button class="pg-size" id="pg-size" type="button" aria-haspopup="listbox" aria-expanded="false" title="Rows per page">
+                <span id="pg-size-label">25 rows per page</span>
+                <span class="ico ico-chevron" aria-hidden="true"></span>
+              </button>
               <button class="pg" id="pg-next" aria-label="Next page"><span class="ico ico-next"></span></button>
               <button class="pg" id="pg-last" aria-label="Last page"><span class="ico ico-last"></span></button>
             </div>
             <label class="toggle"><input type="checkbox" id="infinite" /><span class="track"></span> infinite scroll</label>
             <span class="spacer"></span>
             <span class="muted small" id="row-count"></span>
+            <button class="btn" id="info-btn" aria-controls="row-panel" aria-expanded="false" title="Columns, relations and references of this table"><span class="ico ico-info"></span><span class="tb-label">Table info</span></button>
           </footer>
         </section>
 
@@ -128,6 +128,10 @@
               </div>
             </div>
             <aside id="drift-panel" class="hidden" aria-label="Schema drift"></aside>
+            <aside id="erd-panel" class="hidden" aria-label="Table details">
+              <header class="rp-head" id="ep-head"></header>
+              <div class="ep-body" id="ep-body"></div>
+            </aside>
           </div>
         </section>
 
