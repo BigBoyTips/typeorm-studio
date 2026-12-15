@@ -378,9 +378,82 @@
   function renderSchemas() {
     const schemas = [...new Set(S.meta.tables.map(schemaOf))].sort();
     if (!S.schema || !schemas.includes(S.schema)) S.schema = schemas.includes(defaultSchemaName()) ? defaultSchemaName() : schemas[0];
-    const sel = $("#schema");
-    sel.replaceChildren(...schemas.map((s) => el("option", { value: s, text: s, selected: s === S.schema })));
-    sel.disabled = schemas.length < 2;
+    const btn = $("#schema");
+    $("#schema-cur").textContent = S.schema || "";
+    btn.disabled = schemas.length < 2;
+    btn.title = schemas.length < 2 ? "This database has one schema" : "Switch schema";
+    btn.setAttribute("aria-label", `Schema: ${S.schema || "none"}`);
+  }
+  function setSchema(s) {
+    if (s === S.schema) return;
+    S.schema = s;
+    renderSchemas();
+    renderSidebar();
+    if (S.view === "visualizer") { vz.fitted = false; vz.sel = null; renderErd(); }
+  }
+  /**
+   * A styled replacement for a <select>'s list (the browser draws that one and it cannot be styled):
+   * the app's menu under `btn`, one option per item, the current one checked. Arrow keys, Home/End
+   * move, Enter picks, Esc/Tab close; a second click on `btn` closes it.
+   * items: [{ value, label, icon?, badge?, badgeTitle? }]
+   */
+  function openPicker(btn, { title, items, current, onPick, minWidth = 0 }) {
+    if (btn.getAttribute("aria-expanded") === "true") { closeFloating(); btn.focus(); return; }
+    closeFloating();
+    const pick = (v) => { closeFloating(); btn.focus(); if (v !== current) onPick(v); };
+    const options = items.map((it) => el("button", {
+      class: "m-item" + (it.value === current ? " cur" : ""), role: "option", "aria-selected": String(it.value === current),
+      onclick: () => pick(it.value),
+    },
+    it.icon ? ico(it.icon) : null,
+    el("span", { text: it.label }),
+    it.badge !== undefined ? el("span", { class: "count", text: String(it.badge), title: it.badgeTitle || null }) : null,
+    it.value === current ? ico("check", "m-cur-ico") : null));
+    const list = el("div", { class: "m-items picker", role: "listbox", "aria-label": title }, el("div", { class: "m-group", text: title }), options);
+    list.addEventListener("keydown", (e) => {
+      const all = [...list.querySelectorAll(".m-item")];
+      const i = all.indexOf(document.activeElement);
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); all[(i + (e.key === "ArrowDown" ? 1 : all.length - 1)) % all.length].focus(); }
+      else if (e.key === "Home" || e.key === "End") { e.preventDefault(); all[e.key === "Home" ? 0 : all.length - 1].focus(); }
+      else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); closeFloating(); btn.focus(); }
+    });
+    $("#menu").replaceChildren(list);
+    floatingOnClose = null;
+    btn.setAttribute("aria-expanded", "true");
+    place($("#menu"), btn, { width: Math.max(btn.offsetWidth, minWidth) });
+    ($("#menu .m-item.cur") || $("#menu .m-item"))?.focus();
+  }
+  /** Lets Up/Down on a picker button open its list, as on a <select>. */
+  function pickerKeys(btn, open) {
+    btn.addEventListener("keydown", (e) => { if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !btn.disabled) { e.preventDefault(); open(); } });
+  }
+  function openSchemaMenu() {
+    const counts = new Map();
+    for (const t of S.meta.tables) counts.set(schemaOf(t), (counts.get(schemaOf(t)) || 0) + 1);
+    openPicker($("#schema"), {
+      title: "Schemas",
+      current: S.schema,
+      items: [...counts.keys()].sort().map((s) => ({ value: s, label: s, icon: "db", badge: counts.get(s), badgeTitle: plural(counts.get(s), "table") })),
+      onPick: setSchema,
+    });
+  }
+  const PAGE_SIZES = [10, 25, 50, 100, 250, 500];
+  function setPageSize(n) {
+    if (!confirmDiscard()) return;
+    S.size = n;
+    S.page = 0;
+    resetPending();
+    writeHash();
+    load({ keepCount: true });
+  }
+  function openPageSizeMenu() {
+    openPicker($("#pg-size"), {
+      title: "Rows per page",
+      current: S.size,
+      minWidth: 180,
+      items: PAGE_SIZES.map((n) => ({ value: n, label: `${n} rows` })),
+      onPick: setPageSize,
+    });
   }
   function renderSidebar() {
     $("#more-btn").classList.toggle("active", S.view !== "table");
@@ -582,7 +655,8 @@
     $("#pg-next").disabled = inf || S.page >= pages - 1;
     $("#pg-last").disabled = inf || S.page >= pages - 1;
     $("#pg-input").disabled = inf;
-    $("#pg-size").value = String(S.size);
+    $("#pg-size-label").textContent = `${S.size} rows per page`;
+    $("#pg-size").setAttribute("aria-label", `Rows per page: ${S.size}`);
     $("#infinite").checked = inf;
     const shown = S.rows.length;
     $("#row-count").textContent = S.total ? (inf ? `${shown.toLocaleString()} of ${S.total.toLocaleString()} rows` : `${(S.page * S.size + 1).toLocaleString()}–${(S.page * S.size + shown).toLocaleString()} of ${S.total.toLocaleString()} rows`) : "";
@@ -599,34 +673,53 @@
     return 200;
   }
 
-  /* ---------- grid ---------- */
-  function renderGrid() {
-    const t = T();
-    const cols = gridColumns();
-    const ro = isReadOnly();
-    const drs = displayRows();
+  /* ---------- grid ----------
+   * Only the rows in view, plus OVERSCAN rows each side, are in the page. Two spacer rows stand in
+   * for the others, so the scrollbar and scroll position are those of the full list; scrolling
+   * swaps rows in and out (renderWindow). With every loaded row in the page, 5,000 rows meant
+   * 80,000 elements: each scroll, append and redraw got slower with every row.
+   * Cells carry data-r / data-c and the grid has one set of listeners (wireGrid), not a set per cell.
+   */
+  const OVERSCAN = 12;
+  // gridLayout: { table, cols, ro, widths, lefts, lastPin, drs, start, end } of the grid on screen
+  let gridLayout = null;
+  // measured once: the height of a row and of the header (CSS sets 40 and 44)
+  const rowMetrics = { rowH: 40, headH: 44, measured: false };
+
+  /** Column widths: stored or by type, stretched to fill the view (as in Prisma Studio; user-resized ones stay fixed). */
+  function columnWidths(cols) {
     const widths = [36, ...cols.map(colWidth)];
-    // like Prisma Studio, columns stretch to fill the view when there is room (user-resized widths stay fixed)
     const avail = $("#grid-wrap").clientWidth;
     const total = widths.reduce((a, b) => a + b, 0);
     const userSized = S.widths[S.table] || {};
     const flex = cols.map((gc, i) => (userSized[gc.key] ? 0 : widths[i + 1]));
     const flexSum = flex.reduce((a, b) => a + b, 0);
     if (avail > total && flexSum > 0) {
-      let extra = avail - total - 1;
-      cols.forEach((_, i) => { if (flex[i]) { const add = Math.floor(((avail - total - 1) * flex[i]) / flexSum); widths[i + 1] += add; extra -= add; } });
+      cols.forEach((_, i) => { if (flex[i]) widths[i + 1] += Math.floor(((avail - total - 1) * flex[i]) / flexSum); });
     }
     const lefts = [0];
     for (let i = 0; i < cols.length; i++) lefts.push(lefts[i] + widths[i]);
     const lastPin = cols.reduce((n, c, i) => (c.pinned ? i : n), -1);
-    const grid = $("#grid");
-    grid.style.width = widths.reduce((a, b) => a + b, 0) + "px";
-    const pinStyle = (i) => (cols[i].pinned ? { left: lefts[i + 1] + "px" } : null);
-    const pinClass = (i) => (cols[i].pinned ? "pinned" + (i === lastPin ? " lastpin" : "") : "");
+    return { widths, lefts, lastPin, sum: widths.reduce((a, b) => a + b, 0) };
+  }
+  const pinStyle = (i) => (gridLayout.cols[i].pinned ? { left: gridLayout.lefts[i + 1] + "px" } : null);
+  const pinClass = (i) => (gridLayout.cols[i].pinned ? "pinned" + (i === gridLayout.lastPin ? " lastpin" : "") : "");
+  const allRowsSelected = () => S.rows.length > 0 && S.selected.size === S.rows.length;
 
-    const allSel = S.rows.length > 0 && S.selected.size === S.rows.length;
+  function renderGrid() {
+    const cols = gridColumns();
+    const ro = isReadOnly();
+    const drs = displayRows();
+    const wrap = $("#grid-wrap");
+    // read before the table changes, while the layout is clean
+    const view = { top: wrap.scrollTop, height: wrap.clientHeight };
+    const { widths, lefts, lastPin, sum } = columnWidths(cols);
+    gridLayout = { table: S.table, cols, ro, widths, lefts, lastPin, drs, start: 0, end: 0 };
+    const grid = $("#grid");
+    grid.style.width = sum + "px";
+
     const head = el("tr", {},
-      el("th", { class: "rowsel", title: ro ? "" : allSel ? "Deselect all" : "Select all rows", onclick: () => !ro && toggleAll(!allSel) }, allSel ? el("span", { class: "ico ico-check" }) : ""),
+      el("th", { class: "rowsel" }),
       cols.map((gc, i) => {
         if (gc.rel) {
           return el("th", { class: pinClass(i), style: pinStyle(i), title: `${gc.rel.kind} → ${gc.rel.target}` },
@@ -652,14 +745,84 @@
       }),
     );
 
-    const body = el("tbody");
-    // kept so that infinite scroll can append rows without rebuilding the grid
-    gridLayout = { table: S.table, cols, ro, pinClass, pinStyle };
-    body.append(...gridRows(drs, 0));
-    grid.replaceChildren(el("colgroup", {}, widths.map((w) => el("col", { style: { width: w + "px" } }))), el("thead", {}, head), body);
+    const pad = () => el("tr", { class: "vpad", "aria-hidden": "true" }, el("td", { colspan: String(cols.length + 1) }));
+    grid.replaceChildren(el("colgroup", {}, widths.map((w) => el("col", { style: { width: w + "px" } }))), el("thead", {}, head), el("tbody", {}, pad(), pad()));
     grid.classList.toggle("selectable", !ro);
+    syncHeadCheck();
+    renderWindow(...visibleRange(view), true);
+    measureRows();
     renderEmptyNote(drs.length);
     renderRowPanel();
+    // a scroll before the first paint fires no scroll event: check the window once painted
+    requestAnimationFrame(onGridScroll);
+  }
+  /** The rows to have in the page for a scroll position: those in view and OVERSCAN more each side. */
+  function visibleRange(view) {
+    const wrap = $("#grid-wrap");
+    const { top, height } = view || { top: wrap.scrollTop, height: wrap.clientHeight };
+    const { rowH, headH } = rowMetrics;
+    const y = Math.max(0, top - headH);
+    const n = gridLayout.drs.length;
+    return [Math.max(0, Math.floor(y / rowH) - OVERSCAN), Math.min(n, Math.ceil((y + height) / rowH) + OVERSCAN)];
+  }
+  /** Put rows [start, end) in the page, keeping the ones already there; the spacers stand in for the rest. */
+  function renderWindow(start, end, force = false) {
+    const L = gridLayout;
+    const body = $("#grid tbody");
+    if (!L || !body) return;
+    const [top, bottom] = [body.firstElementChild, body.lastElementChild];
+    if (force || start >= L.end || end <= L.start) {
+      // nothing to keep
+      while (top.nextElementSibling !== bottom) top.nextElementSibling.remove();
+      top.after(...buildRows(start, end));
+    } else {
+      for (; L.start < start; L.start++) top.nextElementSibling.remove();
+      for (; L.end > end; L.end--) bottom.previousElementSibling.remove();
+      if (start < L.start) top.after(...buildRows(start, L.start));
+      if (end > L.end) bottom.before(...buildRows(L.end, end));
+    }
+    L.start = start;
+    L.end = end;
+    const setPad = (tr, h) => { tr.hidden = h <= 0; tr.firstElementChild.style.height = h + "px"; };
+    setPad(top, start * rowMetrics.rowH);
+    setPad(bottom, (L.drs.length - end) * rowMetrics.rowH);
+  }
+  /** Scrolling: swap rows in and out (browsers send at most one scroll event per frame). */
+  function onGridScroll() {
+    if (S.view === "table" && gridLayout && gridLayout.table === S.table && $("#grid tbody")) renderWindow(...visibleRange());
+  }
+  /** Read the real row and header heights once (fonts or zoom can change them), and redo the window if they differ. */
+  function measureRows() {
+    if (rowMetrics.measured) return;
+    const tr = $("#grid tbody tr:not(.vpad)");
+    const th = $("#grid thead tr");
+    if (!tr || !th) return;
+    rowMetrics.measured = true;
+    const rowH = tr.getBoundingClientRect().height, headH = th.getBoundingClientRect().height;
+    if (!rowH || (Math.abs(rowH - rowMetrics.rowH) < 0.5 && Math.abs(headH - rowMetrics.headH) < 0.5)) return;
+    Object.assign(rowMetrics, { rowH, headH });
+    renderWindow(...visibleRange(), true);
+  }
+  /**
+   * Window resized, preview opened, a column resized or fitted: only the widths change, so set
+   * them on the columns and the pinned cells instead of rebuilding the grid.
+   */
+  function layoutColumns() {
+    const L = gridLayout;
+    if (!L || L.table !== S.table || !$("#grid colgroup")) return renderGrid();
+    const { widths, lefts, lastPin, sum } = columnWidths(L.cols);
+    Object.assign(L, { widths, lefts, lastPin });
+    const grid = $("#grid");
+    grid.style.width = sum + "px";
+    [...grid.querySelector("colgroup").children].forEach((col, i) => (col.style.width = widths[i] + "px"));
+    const heads = grid.querySelector("thead tr").children;
+    L.cols.forEach((gc, i) => {
+      if (!gc.pinned) return;
+      const left = lefts[i + 1] + "px";
+      heads[i + 1].style.left = left;
+      grid.querySelectorAll(`tbody td[data-c="${i}"]`).forEach((td) => (td.style.left = left));
+    });
+    renderWindow(...visibleRange());
   }
   /** Header of a joined column: the relation path, muted, then the column; sortable and pinnable, never editable. */
   function joinedHeader(gc, i, cls, style) {
@@ -679,31 +842,53 @@
           el("button", { title: "Remove joined column", "aria-label": `Remove joined column ${c.name}`, onclick: (e) => { e.stopPropagation(); setJoins(joinKeys().filter((k) => k !== c.name)); } }, ico("x")))),
       resizeHandle(gc.key));
   }
-  let gridLayout = null;
-  function gridRows(drs, from) {
-    const { cols, ro, pinClass, pinStyle } = gridLayout;
+  function buildRows(from, to) {
     const range = selectionRange();
-    return drs.slice(from).map((dr, i) => {
-      const r = from + i;
-      const selected = dr.kind === "row" && S.selected.has(dr.ri);
-      const rs = el("td", {
-        class: "rowsel",
-        title: dr.kind === "new" ? "Remove this new row" : selected ? "Deselect row" : "Select row (Shift: range)",
-        onclick: (e) => dr.kind === "new" ? removeDraft(dr.ni) : !ro && toggleRow(dr.ri, e.shiftKey),
-      }, dr.kind === "new" ? "−" : selected ? el("span", { class: "ico ico-check" }) : "");
-      return el("tr", { class: dr.kind === "new" ? "new" : selected ? "selected" : "" }, rs, cols.map((gc, ci) => dataCell(dr, r, gc, ci, range, pinClass(ci), pinStyle(ci))));
-    });
+    const out = [];
+    for (let r = from; r < to; r++) out.push(buildRow(gridLayout.drs[r], r, range));
+    return out;
   }
-  /**
-   * Infinite scroll: add the rows just loaded under the ones on screen. Rebuilding the whole
-   * grid on every append grew to seconds once a few thousand rows were loaded.
-   */
+  const isPreviewed = (r) => panelShown() && panel.mode === "row" && panel.table === S.table && panel.r === r;
+  function buildRow(dr, r, range) {
+    const { cols } = gridLayout;
+    const tr = el("tr", { "data-r": r }, el("td", { class: "rowsel" }), cols.map((gc, ci) => dataCell(dr, r, gc, ci, range, pinClass(ci), pinStyle(ci))));
+    syncRowState(tr, dr, r);
+    return tr;
+  }
+  /** A row's classes and its checkbox cell, from the selection and the preview. */
+  function syncRowState(tr, dr, r) {
+    const selected = dr.kind === "row" && S.selected.has(dr.ri);
+    // zebra stripes by row number: with rows coming and going, :nth-child would flicker
+    tr.className = [dr.kind === "new" ? "new" : selected ? "selected" : "", r % 2 ? "alt" : "", isPreviewed(r) ? "previewed" : ""].filter(Boolean).join(" ");
+    const rs = tr.firstElementChild;
+    rs.title = dr.kind === "new" ? "Remove this new row" : selected ? "Deselect row" : "Select row (Shift: range)";
+    const want = dr.kind === "new" ? "−" : selected ? "check" : "";
+    if (rs.dataset.state !== want) {
+      rs.dataset.state = want;
+      rs.replaceChildren(...(want === "check" ? [el("span", { class: "ico ico-check" })] : want ? [want] : []));
+    }
+  }
+  function syncHeadCheck() {
+    const th = $("#grid thead th.rowsel");
+    if (!th) return;
+    const all = allRowsSelected();
+    th.title = gridLayout.ro ? "" : all ? "Deselect all" : "Select all rows";
+    th.replaceChildren(...(all ? [el("span", { class: "ico ico-check" })] : []));
+  }
+  /** Selection changed: restyle the rows in the page instead of rebuilding the grid. */
+  function refreshSelection() {
+    const L = gridLayout;
+    if (!L || L.table !== S.table) return renderGrid();
+    $("#grid tbody").querySelectorAll("tr[data-r]").forEach((tr) => syncRowState(tr, L.drs[+tr.dataset.r], +tr.dataset.r));
+    syncHeadCheck();
+  }
+  /** Infinite scroll: the new rows only extend the list; the window adds those that come into view. */
   function appendGridRows(before) {
-    const body = $("#grid tbody");
-    if (!gridLayout || gridLayout.table !== S.table || !body || body.children.length !== before) return renderGrid();
-    body.append(...gridRows(displayRows(), before));
-    const head = $("#grid thead th.rowsel");
-    if (head) head.replaceChildren(...(S.rows.length > 0 && S.selected.size === S.rows.length ? [el("span", { class: "ico ico-check" })] : []));
+    const L = gridLayout;
+    if (!L || L.table !== S.table || !$("#grid tbody") || L.drs.length !== before) return renderGrid();
+    L.drs = displayRows();
+    renderWindow(...visibleRange());
+    syncHeadCheck();
   }
   const hasSqlFilter = (g) => g.filters.some((f) => f.kind === "SqlFilter" || (f.kind === "FilterGroup" && hasSqlFilter(f)));
   function renderEmptyNote(shownRows) {
@@ -733,17 +918,11 @@
   function dataCell(dr, r, gc, ci, range, pinCls, pinSt) {
     const focused = S.focus && S.focus.r === r && S.focus.c === ci;
     const inRange = range && !focused && r >= range.r1 && r <= range.r2 && ci >= range.c1 && ci <= range.c2;
+    // no handlers here: wireGrid listens once on the grid and reads data-r / data-c / data-act
     const base = { "data-r": r, "data-c": ci, style: pinSt };
-    const onDown = (e) => {
-      if (e.target.closest("button")) return;
-      if (e.shiftKey && S.focus) { S.anchor ||= { ...S.focus }; S.focus = { r, c: ci }; }
-      else { S.focus = { r, c: ci }; S.anchor = null; }
-      paintFocus();
-      $("#grid-wrap").focus({ preventScroll: true });
-    };
     if (gc.rel) {
-      return el("td", { ...base, class: [pinCls, focused && "focus", inRange && "in-range"].filter(Boolean).join(" "), onmousedown: onDown, onclick: previewOnClick },
-        dr.kind === "new" ? "" : el("div", { class: "cellwrap" }, el("span", {}), el("button", { class: "go", title: `Show related ${gc.rel.target} rows`, "aria-label": `Show related ${gc.rel.target} rows`, onclick: () => followRelation(gc.rel, dr.data) }, ico("arrow"))));
+      return el("td", { ...base, class: [pinCls, focused && "focus", inRange && "in-range"].filter(Boolean).join(" ") },
+        dr.kind === "new" ? "" : el("div", { class: "cellwrap" }, el("span", {}), el("button", { class: "go", "data-act": "rel", title: `Show related ${gc.rel.target} rows`, "aria-label": `Show related ${gc.rel.target} rows` }, ico("arrow"))));
     }
     const c = gc.col;
     const v = cellValue(dr, c.name);
@@ -754,43 +933,110 @@
       ...base,
       class: [pinCls, edited && "edited", set && "set", !editable && "readonly", gc.joined && "joined", focused && "focus", inRange && "in-range"].filter(Boolean).join(" "),
       title: asDate(c, v) ? `${localStamp(asDate(c, v))} (local, ${tzLabel()})\n${new Date(v).toISOString()} (UTC)` : asText(v, c).slice(0, 400),
-      onmousedown: onDown,
-      onclick: previewOnClick,
-      ondblclick: () => editable && beginEdit(r, ci),
     });
     let content;
     if (gc.joined && dr.kind === "new") content = "";
     else if (dr.kind === "new" && !set) content = unsetText(c);
     else content = format(c, v);
     if (c.fk && v !== null && v !== undefined && dr.kind === "row") {
-      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("button", { class: "go fk-go", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: () => followFk(c, v) }, ico("arrow"))));
+      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("button", { class: "go fk-go", "data-act": "fk", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}` }, ico("arrow"))));
     } else td.append(content);
     return td;
   }
 
+  /**
+   * Show the focus and the selected range. Only the rows in the page are touched (a window, not
+   * the whole list); a focused row out of view is scrolled to first, below the sticky header.
+   */
   function paintFocus() {
+    if (S.focus && gridLayout && gridLayout.table === S.table) revealRow(S.focus.r);
     const range = selectionRange();
-    document.querySelectorAll("#grid td[data-r]").forEach((td) => {
+    let focused = null;
+    $("#grid tbody")?.querySelectorAll("td[data-r]").forEach((td) => {
       const r = +td.dataset.r, c = +td.dataset.c;
-      const f = S.focus && S.focus.r === r && S.focus.c === c;
-      td.classList.toggle("focus", !!f);
-      td.classList.toggle("in-range", !!(range && !f && r >= range.r1 && r <= range.r2 && c >= range.c1 && c <= range.c2));
-      if (f) td.scrollIntoView({ block: "nearest", inline: "nearest" });
+      const f = !!S.focus && S.focus.r === r && S.focus.c === c;
+      const inRange = !!range && !f && r >= range.r1 && r <= range.r2 && c >= range.c1 && c <= range.c2;
+      if (td.classList.contains("focus") !== f) td.classList.toggle("focus", f);
+      if (td.classList.contains("in-range") !== inRange) td.classList.toggle("in-range", inRange);
+      if (f) focused = td;
     });
+    focused?.scrollIntoView({ block: "nearest", inline: "nearest" });
     renderRowPanel();
+  }
+  function revealRow(r) {
+    const wrap = $("#grid-wrap");
+    const { rowH, headH } = rowMetrics;
+    const y = headH + r * rowH, top = wrap.scrollTop, h = wrap.clientHeight;
+    let to = top;
+    if (y < top + headH) to = y - headH;
+    else if (y + rowH > top + h) to = y + rowH - h;
+    if (to !== top) wrap.scrollTop = to;
+    renderWindow(...visibleRange());
+  }
+  /** One set of listeners for every cell (instead of 3–4 handlers on each of thousands of cells). */
+  function wireGrid() {
+    const grid = $("#grid");
+    const cellOf = (e) => e.target.closest("td[data-r]");
+    const at = (td) => ({ r: +td.dataset.r, c: +td.dataset.c, dr: gridLayout.drs[+td.dataset.r], gc: gridLayout.cols[+td.dataset.c] });
+    grid.addEventListener("mousedown", (e) => {
+      const td = cellOf(e);
+      if (!td || !gridLayout || e.target.closest("button")) return;
+      const { r, c } = at(td);
+      if (e.shiftKey && S.focus) { S.anchor ||= { ...S.focus }; S.focus = { r, c }; }
+      else { S.focus = { r, c }; S.anchor = null; }
+      paintFocus();
+      $("#grid-wrap").focus({ preventScroll: true });
+    });
+    grid.addEventListener("click", (e) => {
+      if (!gridLayout) return;
+      const btn = e.target.closest("button[data-act]");
+      if (btn) {
+        const { dr, gc } = at(btn.closest("td[data-r]"));
+        if (btn.dataset.act === "rel") followRelation(gc.rel, dr.data);
+        else followFk(gc.col, cellValue(dr, gc.col.name));
+        return;
+      }
+      if (e.target.closest("th.rowsel")) { if (!gridLayout.ro) toggleAll(!allRowsSelected()); return; }
+      const rs = e.target.closest("td.rowsel");
+      if (rs) {
+        const dr = gridLayout.drs[+rs.parentElement.dataset.r];
+        if (dr && dr.kind === "new") removeDraft(dr.ni);
+        else if (dr && !gridLayout.ro) toggleRow(dr.ri, e.shiftKey);
+        return;
+      }
+      if (cellOf(e)) previewOnClick(e);
+    });
+    grid.addEventListener("dblclick", (e) => {
+      const td = cellOf(e);
+      if (!td || !gridLayout || e.target.closest("button")) return;
+      const { r, c, dr, gc } = at(td);
+      if (dr && gc && cellEditable(dr, gc)) beginEdit(r, c);
+    });
+    $("#grid-wrap").addEventListener("scroll", onGridScroll, { passive: true });
   }
 
   /* ---------- row preview (right-hand panel) ---------- */
-  const panel = { open: store.get("panel", false), r: 0, key: null, table: null };
+  // mode: "row" previews the focused row, "table" shows the table's columns and relations
+  const panel = { open: store.get("panel", false), mode: store.get("panel-mode", "row"), r: 0, key: null, table: null, info: null };
   const panelShown = () => panel.open && S.view === "table" && !!T();
+  /** The preview and table-info buttons share the panel: open it in `mode`, or close it when that mode is showing. */
+  function togglePanelMode(mode) {
+    if (panelShown() && panel.mode === mode) return toggleRowPanel(false);
+    panel.mode = mode;
+    panel.info = null;
+    store.set("panel-mode", mode);
+    if (panelShown()) { syncRowPanel(); renderRowPanel(); } else toggleRowPanel(true);
+  }
   /** Identifies a row across reloads, so a refresh or a save keeps showing the same one. */
   const rowKey = (dr) => (dr.kind === "new" || !T().primaryKeys.length ? null : JSON.stringify(pkOf(dr.data)));
   /** Open or close the column for the current view. `slide` animates it; the grid then re-fits its columns. */
   function syncRowPanel(slide = false) {
     const app = $("#app");
     const show = panelShown();
-    $("#preview-btn").classList.toggle("active", show);
-    $("#preview-btn").setAttribute("aria-expanded", String(show));
+    for (const [btn, mode] of [["#preview-btn", "row"], ["#info-btn", "table"]]) {
+      $(btn).classList.toggle("active", show && panel.mode === mode);
+      $(btn).setAttribute("aria-expanded", String(show && panel.mode === mode));
+    }
     $("#row-panel").inert = !show;
     if (app.classList.contains("previewing") === show) return;
     app.classList.toggle("panel-slide", slide);
@@ -802,7 +1048,7 @@
       app.classList.remove("panel-slide");
       // an open cell editor hangs on its cell: re-fit the grid once it is closed
       if (floatingAnchor) { panel.timer = setTimeout(settle, 240); return; }
-      if (S.view === "table" && T()) { renderGrid(); if (S.focus) paintFocus(); }
+      if (S.view === "table" && T()) { layoutColumns(); if (S.focus) paintFocus(); }
     };
     panel.timer = setTimeout(settle, 240);
   }
@@ -818,7 +1064,7 @@
     if (panel.open || e.detail > 1 || e.shiftKey || e.ctrlKey || e.metaKey || e.target.closest("button")) return;
     // where the panel is about to appear, wait out a slow double-click: its second click would land on the panel
     const covered = isNarrow() ? e.clientY > window.innerHeight * 0.55 : e.clientX > window.innerWidth - Math.min(store.get("panel-w", 0) || 360, window.innerWidth / 2);
-    panel.clickTimer = setTimeout(() => { if (!panel.open && !floatingAnchor && S.view === "table" && S.focus) toggleRowPanel(true); }, covered ? 480 : 250);
+    panel.clickTimer = setTimeout(() => { if (!panel.open && !floatingAnchor && S.view === "table" && S.focus) togglePanelMode("row"); }, covered ? 480 : 250);
   }
   /** The previewed row: the focused one, else the row shown before, else the first. */
   function panelRow(drs) {
@@ -836,6 +1082,8 @@
   function renderRowPanel() {
     document.querySelectorAll("#grid tr.previewed").forEach((tr) => tr.classList.remove("previewed"));
     if (!panelShown()) return;
+    if (panel.mode === "table") return renderTableInfo();
+    panel.info = null;
     const t = T();
     const drs = displayRows();
     const close = el("button", { class: "icon-btn sm", title: "Close preview (Esc)", "aria-label": "Close preview", onclick: () => { toggleRowPanel(false); $("#preview-btn").focus(); } }, ico("x"));
@@ -850,8 +1098,8 @@
     const key = rowKey(dr);
     const sameRow = panel.table === S.table && panel.key === key && panel.r === r;
     Object.assign(panel, { r, key, table: S.table });
-    const tr = $("#grid tbody") && $("#grid tbody").children[r];
-    if (tr) tr.classList.add("previewed");
+    // the row may be out of the page (only rows in view are): buildRow marks it when it comes in
+    $(`#grid tbody tr[data-r="${r}"]`)?.classList.add("previewed");
 
     const at = S.newRows.length ? r - S.newRows.length : r;
     const where = dr.kind === "new" ? "New row, not saved yet" : `Row ${((S.infinite ? 0 : S.page * S.size) + at + 1).toLocaleString()} of ${S.total.toLocaleString()}`;
@@ -878,6 +1126,23 @@
         links.map((gc) => el("button", { class: "rp-rel", title: `Show related ${gc.rel.target} rows`, onclick: () => followRelation(gc.rel, dr.data) }, el("span", { text: gc.rel.name }), el("span", { class: "muted small", text: gc.rel.target }), ico("arrow")))) : "");
     body.scrollTop = sameRow ? top : 0;
   }
+  /** The panel in "table" mode: what the diagram shows for a table, beside its rows. */
+  function renderTableInfo() {
+    const t = T();
+    // the grid redraws the panel on every focus move: rebuild only when what it shows changed
+    const key = `${t.id}|${S.total}`;
+    if (panel.info === key) return;
+    panel.info = key;
+    const d = tableDetails(t, (id) => openTable(id), [S.total ? plural(S.total, "row") : null]);
+    $("#rp-head").replaceChildren(
+      el("div", { class: "rp-title" }, el("span", { class: "rp-name", text: t.tableName }), el("span", { class: "muted small", text: d.subtitle })),
+      el("button", { class: "icon-btn sm", title: "Preview rows instead", "aria-label": "Preview rows", onclick: () => togglePanelMode("row") }, ico("panel")),
+      el("button", { class: "icon-btn sm", title: "Close (Esc)", "aria-label": "Close table info", onclick: () => { toggleRowPanel(false); $("#info-btn").focus(); } }, ico("x")));
+    const body = $("#rp-body");
+    body.tabIndex = 0;
+    body.replaceChildren(...d.sections);
+    body.scrollTop = 0;
+  }
   function panelField(dr, gc) {
     const c = gc.col;
     const v = cellValue(dr, c.name);
@@ -886,9 +1151,11 @@
       el("dt", {},
         c.isPrimary ? ico("key", "pk") : c.fk ? ico("key", "fk") : gc.joined ? ico("link", "jn") : null,
         el("span", { class: "n", text: c.name }),
-        el("span", { class: "t", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }),
-        edited ? el("span", { class: "rp-tag", text: "unsaved" }) : null),
-      el("dd", {}, cellEditable(dr, gc) ? el("div", { class: "rp-edit", role: "button", tabindex: "0", title: "Click to edit", "aria-label": `Edit ${c.name}` }, panelValue(dr, gc, v)) : panelValue(dr, gc, v),
+        edited ? el("span", { class: "rp-tag", text: "unsaved" }) : null,
+        el("span", { class: "t", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") })),
+      el("dd", {}, cellEditable(dr, gc)
+          ? el("div", { class: "rp-val rp-edit", role: "button", tabindex: "0", title: "Click to edit", "aria-label": `Edit ${c.name}` }, panelValue(dr, gc, v))
+          : el("div", { class: "rp-val" }, panelValue(dr, gc, v)),
         c.fk && v !== null && v !== undefined && dr.kind === "row"
           ? el("button", { class: "icon-btn sm", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: () => followFk(c, v) }, ico("arrow")) : null));
   }
@@ -949,7 +1216,8 @@
     const setWidth = (w) => app.style.setProperty("--panel-w", w + "px");
     if (store.get("panel-w", 0)) setWidth(store.get("panel-w", 0));
     wirePanelEditing();
-    $("#preview-btn").onclick = () => toggleRowPanel();
+    $("#preview-btn").onclick = () => togglePanelMode("row");
+    $("#info-btn").onclick = () => togglePanelMode("table");
     $("#row-panel").addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || floatingAnchor) return;
       e.preventDefault();
@@ -960,7 +1228,7 @@
       e.preventDefault();
       closeFloating();
       const move = (ev) => { const w = Math.round(Math.min(window.innerWidth / 2, Math.max(260, window.innerWidth - ev.clientX))); setWidth(w); store.set("panel-w", w); };
-      const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); if (S.view === "table" && T()) renderGrid(); };
+      const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); if (S.view === "table" && T()) layoutColumns(); };
       window.addEventListener("mousemove", move);
       window.addEventListener("mouseup", up);
     });
@@ -982,6 +1250,8 @@
     const grid = $("#grid"), wrap = $("#grid-wrap");
     const at = [wrap.scrollLeft, wrap.scrollTop];
     const cols = gridColumns();
+    // "the longest value loaded": put every loaded row in the page for the measurement, not just those in view
+    if (gridLayout && gridLayout.table === S.table) renderWindow(0, gridLayout.drs.length);
     // let the browser lay the table out at its natural size and read that; nothing is painted in between
     const cells = [...grid.querySelectorAll("colgroup col")];
     cells.forEach((c) => (c.style.width = ""));
@@ -992,13 +1262,13 @@
     const widths = (S.widths[S.table] ||= {});
     cols.forEach((gc, i) => { if (!only || gc.key === only) widths[gc.key] = Math.min(FIT_MAX, Math.max(FIT_MIN, Math.ceil(natural[i]) + 1)); });
     store.set("widths", S.widths);
-    renderGrid();
     wrap.scrollTo(...at);
+    layoutColumns(); // also takes the rows out of view back out of the page
   }
   function resetWidths() {
     delete S.widths[S.table];
     store.set("widths", S.widths);
-    renderGrid();
+    layoutColumns();
   }
   function resizeHandle(key) {
     return el("span", {
@@ -1030,7 +1300,7 @@
           window.removeEventListener("mouseup", up);
           if (!moved) return; // a plain click: redrawing here would swallow a double-click
           store.set("widths", S.widths);
-          if ((S.pinned[S.table] || []).length) renderGrid();
+          if ((S.pinned[S.table] || []).length) layoutColumns();
         };
         window.addEventListener("mousemove", move);
         window.addEventListener("mouseup", up);
@@ -1056,16 +1326,17 @@
     else S.selected.add(ri);
     lastToggled = ri;
     renderToolbar();
-    renderGrid();
+    refreshSelection();
   }
   function toggleAll(on) {
     S.selected = new Set(on ? S.rows.map((_, i) => i) : []);
     renderToolbar();
-    renderGrid();
+    refreshSelection();
   }
 
   /* ---------- popover editors ---------- */
   function closeFloating() {
+    if (floatingAnchor?.anchor.getAttribute("aria-expanded") === "true") floatingAnchor.anchor.setAttribute("aria-expanded", "false");
     floatingAnchor = null;
     $("#popover").classList.add("hidden");
     $("#popover").classList.remove("import");
@@ -1076,6 +1347,9 @@
   }
   function outsideClose(e) {
     if (e.target.closest("#popover, #menu")) return;
+    // a press on the picker button that opened the menu: its click closes it (else the click would reopen it)
+    const a = floatingAnchor?.anchor;
+    if (a && a.getAttribute("aria-haspopup") === "listbox" && a.contains(e.target)) return;
     if (floatingOnClose) floatingOnClose();
     closeFloating();
   }
@@ -1138,11 +1412,11 @@
     const dr = displayRows()[r];
     const gc = gridColumns()[ci];
     if (!dr || !gc || !cellEditable(dr, gc)) return;
-    const td = document.querySelector(`#grid td[data-r="${r}"][data-c="${ci}"]`);
-    if (!td) return;
     S.focus = { r, c: ci };
     S.anchor = null;
-    paintFocus();
+    paintFocus(); // scrolls the row into the page first: only rows in view have cells
+    const td = document.querySelector(`#grid td[data-r="${r}"][data-c="${ci}"]`);
+    if (!td) return;
     editValue(dr, gc, td, {
       initialText,
       refocus: () => $("#grid-wrap").focus({ preventScroll: true }),
@@ -1270,7 +1544,7 @@
     if (mod && e.key.toLowerCase() === "s") { if (hasPending()) { e.preventDefault(); save(); } return; }
     if (document.activeElement !== $("#grid-wrap")) return;
     const k = e.key;
-    if (k === " " && e.shiftKey && !mod) { e.preventDefault(); toggleRowPanel(); return; }
+    if (k === " " && e.shiftKey && !mod) { e.preventDefault(); togglePanelMode("row"); return; }
     const nav = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
     if (nav[k]) { e.preventDefault(); moveFocus(mod ? nav[k][0] * 99999 : nav[k][0], mod ? nav[k][1] * 99999 : nav[k][1], e.shiftKey); return; }
     if (k === "Home") { e.preventDefault(); moveFocus(mod ? -99999 : 0, -99999, e.shiftKey); return; }
@@ -1992,7 +2266,7 @@
   /* ================================================================ */
   /* VISUALIZER                                                       */
   /* ================================================================ */
-  const vz = { x: 40, y: 30, k: 1, positions: store.get("viz", {}), fitted: false };
+  const vz = { x: 40, y: 30, k: 1, positions: store.get("viz", {}), fitted: false, sel: null, dragged: false };
   function enterVisualizer() {
     renderErd();
     loadDrift(false);
@@ -2049,9 +2323,14 @@
       card.addEventListener("mouseenter", () => hl(t.id, true));
       card.addEventListener("mouseleave", () => hl(t.id, false));
       card.addEventListener("dblclick", () => openTable(t.id));
+      // a click (not the end of a drag, nor the open button) shows the table's details
+      card.addEventListener("pointerdown", () => (vz.dragged = false));
+      card.addEventListener("click", (e) => { if (!vz.dragged && !e.target.closest("button")) selectErd(t.id); });
       dragCard(card, t.id);
       stage.append(card);
     }
+    if (vz.sel && !tables.some((t) => t.id === vz.sel)) vz.sel = null;
+    renderErdPanel();
     applyTransform();
     requestAnimationFrame(() => { if (!vz.fitted) { fitView(true); vz.fitted = true; } drawLines(); });
   }
@@ -2138,6 +2417,7 @@
         path.setAttribute("d", d);
         path.dataset.a = t.id;
         path.dataset.b = c.fk.entity;
+        if (vz.sel && (vz.sel === t.id || vz.sel === c.fk.entity)) path.classList.add("sel");
         const title = document.createElementNS(NS, "title");
         title.textContent = `${t.tableName}.${c.name} → ${c.fk.entity}.${c.fk.column}`;
         path.append(title);
@@ -2165,7 +2445,8 @@
       e.stopPropagation();
       header.setPointerCapture(e.pointerId);
       const sx = e.clientX, sy = e.clientY, ox = card.offsetLeft, oy = card.offsetTop;
-      const move = (ev) => { card.style.left = ox + (ev.clientX - sx) / vz.k + "px"; card.style.top = oy + (ev.clientY - sy) / vz.k + "px"; drawLines(); };
+      vz.dragged = false;
+      const move = (ev) => { if (Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 3) vz.dragged = true; card.style.left = ox + (ev.clientX - sx) / vz.k + "px"; card.style.top = oy + (ev.clientY - sy) / vz.k + "px"; drawLines(); };
       const up = () => {
         header.removeEventListener("pointermove", move);
         header.removeEventListener("pointerup", up);
@@ -2182,9 +2463,13 @@
       if (e.target.closest(".erd, .viz-zoom")) return;
       viz.setPointerCapture(e.pointerId);
       viz.classList.add("panning");
-      const sx = e.clientX - vz.x, sy = e.clientY - vz.y;
+      const sx = e.clientX - vz.x, sy = e.clientY - vz.y, x0 = e.clientX, y0 = e.clientY;
       const move = (ev) => { vz.x = ev.clientX - sx; vz.y = ev.clientY - sy; applyTransform(); };
-      const up = () => { viz.classList.remove("panning"); viz.removeEventListener("pointermove", move); viz.removeEventListener("pointerup", up); };
+      const up = (ev) => {
+        viz.classList.remove("panning"); viz.removeEventListener("pointermove", move); viz.removeEventListener("pointerup", up);
+        // a click on the empty canvas (no pan) clears the selection
+        if (vz.sel && Math.abs(ev.clientX - x0) + Math.abs(ev.clientY - y0) <= 3) selectErd(null);
+      };
       viz.addEventListener("pointermove", move);
       viz.addEventListener("pointerup", up);
     });
@@ -2198,12 +2483,111 @@
       if (e.key === "+" || e.key === "=") zoomAt(1.2, b.width / 2, b.height / 2);
       else if (e.key === "-") zoomAt(1 / 1.2, b.width / 2, b.height / 2);
       else if (e.key === "0") fitView();
+      else if (e.key === "Escape" && vz.sel) selectErd(null);
       else if (e.key.startsWith("Arrow")) { const d = 40; if (e.key === "ArrowLeft") vz.x += d; if (e.key === "ArrowRight") vz.x -= d; if (e.key === "ArrowUp") vz.y += d; if (e.key === "ArrowDown") vz.y -= d; applyTransform(); }
     });
     $("#zoom-in").onclick = () => { const b = viz.getBoundingClientRect(); zoomAt(1.2, b.width / 2, b.height / 2); };
     $("#zoom-out").onclick = () => { const b = viz.getBoundingClientRect(); zoomAt(1 / 1.2, b.width / 2, b.height / 2); };
     $("#zoom-fit").onclick = fitView;
-    $("#drift-btn").onclick = () => { const p = $("#drift-panel"); p.classList.toggle("hidden"); if (!p.classList.contains("hidden")) loadDrift(true); };
+    $("#drift-btn").onclick = () => {
+      const p = $("#drift-panel");
+      p.classList.toggle("hidden");
+      if (!p.classList.contains("hidden")) { selectErd(null); loadDrift(true); }
+    };
+    $("#erd-panel").addEventListener("keydown", (e) => { if (e.key === "Escape") { selectErd(null); viz.focus(); } });
+  }
+
+  /* ---------- table details (side panel of the diagram) ---------- */
+  /** Select a card (or none) and show its details beside the diagram. `reveal` pans it into view. */
+  function selectErd(id, reveal = false) {
+    vz.sel = id;
+    if (id) $("#drift-panel").classList.add("hidden");
+    renderErdPanel();
+    if (id && reveal) revealErd(id);
+  }
+  function revealErd(id) {
+    const card = $(`#viz-stage .erd[data-id="${CSS.escape(id)}"]`);
+    if (!card) return;
+    const box = $("#viz").getBoundingClientRect();
+    vz.x = box.width / 2 - (card.offsetLeft + card.offsetWidth / 2) * vz.k;
+    vz.y = Math.min(box.height / 2 - (card.offsetTop + card.offsetHeight / 2) * vz.k, 40 - card.offsetTop * vz.k);
+    $("#viz-stage").classList.add("gliding");
+    applyTransform();
+    setTimeout(() => $("#viz-stage").classList.remove("gliding"), 260);
+  }
+  function renderErdPanel() {
+    const panel = $("#erd-panel");
+    document.querySelectorAll("#viz-stage .erd.sel").forEach((c) => c.classList.remove("sel"));
+    document.querySelectorAll("#viz-lines path.sel").forEach((p) => p.classList.remove("sel"));
+    const t = vz.sel && S.meta.tables.find((x) => x.id === vz.sel);
+    panel.classList.toggle("hidden", !t);
+    if (!t) return;
+    $(`#viz-stage .erd[data-id="${CSS.escape(t.id)}"]`)?.classList.add("sel");
+    document.querySelectorAll("#viz-lines path").forEach((p) => { if (p.dataset.a === t.id || p.dataset.b === t.id) p.classList.add("sel"); });
+
+    const d = tableDetails(t, (id) => selectErd(id, true));
+    $("#ep-head").replaceChildren(
+      el("div", { class: "rp-title" },
+        el("span", { class: "rp-name", text: t.tableName }),
+        el("span", { class: "muted small", text: d.subtitle })),
+      el("button", { class: "btn ep-open", title: `Open ${t.tableName} in the table view`, onclick: () => openTable(t.id) }, ico("open"), "Open"),
+      el("button", { class: "icon-btn sm", title: "Close (Esc)", "aria-label": "Close table details", onclick: () => { selectErd(null); $("#viz").focus(); } }, ico("x")));
+    const body = $("#ep-body");
+    body.replaceChildren(...d.sections);
+    body.scrollTop = 0;
+  }
+  /**
+   * A table's columns, relations and incoming references, for the diagram's side panel and the
+   * table view's info panel. `onJump(id)` runs when a related table is clicked.
+   */
+  function tableDetails(t, onJump, extra = []) {
+    const byId = new Map(S.meta.tables.map((x) => [x.id, x]));
+    const nameOf = (id) => byId.get(id)?.tableName || id;
+    const jump = (id, ...kids) => byId.has(id)
+      ? el("button", { class: "ep-link", title: `Show ${nameOf(id)}`, onclick: () => onJump(id) }, ...kids)
+      : el("span", { class: "ep-link off" }, ...kids);
+    const kindLabel = { entity: "Table", view: "View", junction: "Junction table", closure: "Closure table" }[t.kind] || t.kind;
+    const subtitle = [kindLabel, t.schema, plural(t.columns.length, "column"), ...extra].filter(Boolean).join(" · ");
+
+    // one compact row per column, with the same key markers as the diagram cards (and the toolbar legend)
+    const meta = (c) => [
+      c.isGenerated && (c.generationStrategy ? `auto (${c.generationStrategy})` : "auto"),
+      c.length && `length ${c.length}`,
+      c.defaultValue && `default ${c.defaultValue}`,
+      c.enumValues?.length && `enum: ${c.enumValues.join(", ")}`,
+    ].filter(Boolean).join(" · ");
+    const cols = orderedColumns(t).map((c) => {
+      const m = meta(c);
+      return el("li", { class: "ep-col" + (c.isPrimary ? " pk" : c.fk ? " fk" : "") },
+        el("span", { class: "marks" },
+          c.isPrimary ? el("span", { class: "key pk", title: "Primary key" }) : null,
+          c.fk ? el("span", { class: "key fk", title: "Foreign key" }) : null,
+          c.nullable ? el("span", { class: "key nul", title: "Nullable", text: "?" }) : null),
+        el("div", { class: "ep-col-main" },
+          el("span", { class: "ep-col-name", text: c.name }),
+          m ? el("span", { class: "ep-meta", text: m, title: m }) : null,
+          c.fk ? el("span", { class: "ep-ref" }, "→ ", jump(c.fk.entity, `${nameOf(c.fk.entity)}.${c.fk.column}`)) : null),
+        el("span", { class: "ep-type", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }));
+    });
+
+    const kindText = { "one-to-one": "1:1", "one-to-many": "1:n", "many-to-one": "n:1", "many-to-many": "n:m" };
+    const rels = t.relations.map((r) => el("li", {},
+      jump(r.target, el("span", { class: "ep-kind", text: kindText[r.kind] || r.kind }), el("span", { class: "ep-rel-name", text: r.name }), el("span", { class: "muted", text: nameOf(r.target) }), ico("arrow"))));
+
+    const incoming = [];
+    for (const o of S.meta.tables) for (const c of o.columns) if (c.fk && c.fk.entity === t.id && o.id !== t.id) incoming.push([o, c]);
+    const refs = incoming.map(([o, c]) => el("li", {},
+      jump(o.id, el("span", { class: "ep-rel-name", text: `${o.tableName}.${c.name}` }), el("span", { class: "muted", text: `→ ${c.fk.column}` }), ico("arrow"))));
+
+    const section = (title, n, list) => el("section", { class: "ep-sec" },
+      el("h3", {}, title, el("span", { class: "ep-count", text: String(n) })), list);
+    // replaceChildren would print a null as the text "null": leave empty sections out
+    const sections = [
+      section("Columns", t.columns.length, el("ul", { class: "ep-cols" }, cols)),
+      rels.length && section("Relations", rels.length, el("ul", { class: "ep-list" }, rels)),
+      refs.length && section("Referenced by", refs.length, el("ul", { class: "ep-list" }, refs)),
+    ].filter(Boolean);
+    return { subtitle, sections };
   }
   async function loadDrift(render) {
     const panel = $("#drift-panel");
@@ -2425,6 +2809,7 @@
     });
     wireSidebarResize();
     wireRowPanel();
+    wireGrid();
     $("#more-btn").onclick = openMoreMenu;
     const themeBtn = $("#theme-btn");
     const showTheme = () => {
@@ -2436,7 +2821,8 @@
     themeBtn.onclick = () => StudioTheme.toggle();
     window.addEventListener("themechange", showTheme);
     showTheme();
-    $("#schema").onchange = (e) => { S.schema = e.target.value; renderSidebar(); if (S.view === "visualizer") { vz.fitted = false; renderErd(); } };
+    $("#schema").onclick = openSchemaMenu;
+    pickerKeys($("#schema"), openSchemaMenu);
     $("#tables-search-btn").onclick = () => { const w = $("#tables-search-wrap"); w.classList.toggle("hidden"); if (!w.classList.contains("hidden")) $("#tables-search").focus(); else { $("#tables-search").value = ""; renderSidebar(); } };
     $("#tables-search").addEventListener("input", renderSidebar);
     $("#tables-search").addEventListener("keydown", (e) => { if (e.key === "Escape") { $("#tables-search").value = ""; $("#tables-search-wrap").classList.add("hidden"); renderSidebar(); } });
@@ -2470,7 +2856,8 @@
     $("#pg-last").onclick = () => goPage(Math.ceil(S.total / S.size) - 1);
     $("#pg-input").addEventListener("keydown", (e) => { if (e.key === "Enter") goPage(Number(e.target.value) - 1 || 0); });
     $("#pg-input").addEventListener("blur", (e) => (e.target.value = String(S.page + 1)));
-    $("#pg-size").onchange = (e) => { if (!confirmDiscard()) { e.target.value = String(S.size); return; } S.size = Number(e.target.value); S.page = 0; resetPending(); writeHash(); load({ keepCount: true }); };
+    $("#pg-size").onclick = openPageSizeMenu;
+    pickerKeys($("#pg-size"), openPageSizeMenu);
     $("#infinite").onchange = (e) => { if (!confirmDiscard()) { e.target.checked = S.infinite; return; } S.infinite = e.target.checked; store.set("infinite", S.infinite); S.page = 0; resetPending(); writeHash(); load({ keepCount: true }); };
     $("#grid-wrap").addEventListener("scroll", () => {
       const w = $("#grid-wrap");
@@ -2493,7 +2880,7 @@
     document.addEventListener("keydown", onGridKey);
     document.addEventListener("copy", onCopy);
     document.addEventListener("paste", onPaste);
-    window.addEventListener("resize", debounce(() => { closeFloating(); if (S.view === "visualizer") drawLines(); if (S.view === "table" && T()) renderGrid(); }, 100));
+    window.addEventListener("resize", debounce(() => { closeFloating(); if (S.view === "visualizer") drawLines(); if (S.view === "table" && T()) layoutColumns(); }, 100));
     window.addEventListener("hashchange", () => {
       const before = S.table;
       readHash();
