@@ -3,7 +3,7 @@ import "reflect-metadata";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { DataSource } from "typeorm";
-import { startStudio } from "./server";
+import { createStudioToken, startStudio } from "./server";
 import { projectRequire } from "./project-require";
 
 const HELP = `typeorm-studio — browse and edit your TypeORM data in the browser
@@ -20,15 +20,18 @@ Options:
                            addresses always work; other names are refused to block DNS
                            rebinding. ".example.com" also allows its subdomains.
       --read-only          Disable edits and the SQL console
-  -h, --help               Show help
+      --no-token           Don't require the access token in the printed link
+                           (anyone who can reach the port can then use Studio)
+  -h, --help              Show help
 `;
 
 function parseArgs(argv: string[]) {
-  const out: { dataSource?: string; port: number; host: string; readOnly: boolean; allowedHosts: string[] } = {
+  const out: { dataSource?: string; port: number; host: string; readOnly: boolean; allowedHosts: string[]; token: boolean } = {
     port: 5555,
     host: "127.0.0.1",
     readOnly: false,
     allowedHosts: [],
+    token: true,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -39,6 +42,7 @@ function parseArgs(argv: string[]) {
     else if (a === "-p" || a === "--port") out.port = Number(argv[++i]);
     else if (a === "--host") out.host = argv[++i];
     else if (a === "--read-only") out.readOnly = true;
+    else if (a === "--no-token") out.token = false;
     else if (a === "--allowed-host" || a === "--allowed-hosts") out.allowedHosts.push(...String(argv[++i] ?? "").split(",").map((h) => h.trim()).filter(Boolean));
     else {
       console.error(`Unknown argument ${a}\n\n${HELP}`);
@@ -86,14 +90,17 @@ async function main() {
   }
   const ds = await loadDataSource(args.dataSource);
   if (!ds.isInitialized) await ds.initialize();
-  const server = await startStudio(ds, { port: args.port, host: args.host, readOnly: args.readOnly, allowedHosts: args.allowedHosts });
+  const token = args.token ? createStudioToken() : undefined;
+  const server = await startStudio(ds, { port: args.port, host: args.host, readOnly: args.readOnly, allowedHosts: args.allowedHosts, token });
   if (!["127.0.0.1", "localhost", "::1"].includes(args.host)) {
     console.warn(
-      `Warning: Studio is listening on ${args.host}. Anyone who can reach this address can read and change your database${args.readOnly ? "" : " and run SQL"}. Put authentication in front of it or use --read-only.`,
+      `Warning: Studio is listening on ${args.host}. Anyone who can reach this address${token ? " and has the link" : ""} can read and change your database${args.readOnly ? "" : " and run SQL"}. Put authentication in front of it or use --read-only.`,
     );
   }
+  const port = (server.address() as { port: number }).port;
+  const host = args.host.includes(":") ? `[${args.host}]` : args.host;
   console.log(
-    `TypeORM Studio is up on http://${args.host}:${args.port}  (${ds.entityMetadatas.length} entities, ${ds.options.type}${args.readOnly ? ", read-only" : ""})`,
+    `TypeORM Studio is up on http://${host}:${port}/${token ? `?token=${token}` : ""}  (${ds.entityMetadatas.length} entities, ${ds.options.type}${args.readOnly ? ", read-only" : ""})`,
   );
   const shutdown = async () => {
     server.close();

@@ -1,6 +1,6 @@
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as http from "http";
-import * as net from "net";
 import * as path from "path";
 import * as zlib from "zlib";
 import type { DataSource } from "typeorm";
@@ -45,7 +45,61 @@ export interface StudioHandlerOptions {
    * or pass "all" to turn the check off (only behind a proxy that validates Host itself).
    */
   allowedHosts?: string[] | "all";
+  /**
+   * A secret that every API request and the page itself must present, so other programs
+   * and users on the same machine can't use Studio. Open the page once with `?token=<token>`:
+   * Studio then keeps it in an HttpOnly cookie. API clients can send an `x-studio-token`
+   * header instead. The CLI generates one on each start; see `createStudioToken()`.
+   */
+  token?: string;
+  /**
+   * Your app authenticates every request before it reaches Studio (for example an Express
+   * middleware in front of the route). This only stops the warning `createStudioHandler`
+   * prints when it has no `token` and is not read-only. It does not add any check.
+   */
+  authenticated?: boolean;
 }
+
+let warnedUnprotected = false;
+/**
+ * Studio runs any SQL its caller sends, so a handler with no token, no read-only mode and no
+ * authentication in front of it gives full database access to whoever reaches the route.
+ * Said once per process, so the person embedding it notices.
+ */
+function warnIfUnprotected(options: StudioHandlerOptions) {
+  if (warnedUnprotected || options.token || options.readOnly || options.authenticated) return;
+  warnedUnprotected = true;
+  console.warn(
+    "typeorm-studio: this Studio handler has no access token. Anyone who can reach its route can read and change " +
+      "the database and run any SQL. Put your app's authentication in front of it and pass { authenticated: true }, " +
+      "or pass { token } (see createStudioToken()) or { readOnly: true }.",
+  );
+}
+
+/** A random token for `StudioHandlerOptions.token`. */
+export function createStudioToken(): string {
+  return crypto.randomBytes(24).toString("base64url");
+}
+
+function sameSecret(given: string | undefined, token: string): boolean {
+  if (!given) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(token);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function cookieValue(header: string | undefined, name: string): string | undefined {
+  for (const part of (header ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return undefined;
+}
+
+const LOCKED_PAGE = `<!doctype html><meta charset="utf-8"><title>TypeORM Studio</title>
+<body style="font-family:system-ui,sans-serif;max-width:36rem;margin:15vh auto;padding:0 1.5rem;line-height:1.5">
+<h1 style="font-size:1.25rem">This Studio needs its access token</h1>
+<p>Open the link that <code>typeorm-studio</code> printed in your terminal. It ends with <code>?token=…</code>.</p>`;
 
 const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "insights", "schema-diff", "migrations"]);
 
@@ -204,7 +258,11 @@ function readBody(req: http.IncomingMessage): Promise<string> {
  *   app.use("/studio", createStudioHandler(dataSource))
  */
 export function createStudioHandler(dataSource: DataSource, options: StudioHandlerOptions = {}) {
+  warnIfUnprotected(options);
   const dispatch = createStudioDispatcher(dataSource, options);
+  const token = options.token || null;
+  // Named after the token, so two Studios on different localhost ports don't overwrite each other's cookie.
+  const cookieName = token ? `typeorm_studio_${crypto.createHash("sha256").update(token).digest("hex").slice(0, 12)}` : "";
   return async function handler(req: http.IncomingMessage, res: http.ServerResponse) {
     const url = new URL(req.url ?? "/", "http://localhost");
     // strip any mount prefix: everything after the last "/api" or static file name
@@ -212,14 +270,36 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
 
     const fail = (status: number, message: string, extra: http.OutgoingHttpHeaders = {}) => {
       res.writeHead(status, { "content-type": "application/json", ...NOSNIFF, ...extra });
-      res.end(JSON.stringify({ ok: false, error: { name: status === 413 ? "PayloadTooLarge" : "Forbidden", message } }));
+      const name = status === 413 ? "PayloadTooLarge" : status === 401 ? "Unauthorized" : "Forbidden";
+      res.end(JSON.stringify({ ok: false, error: { name, message } }));
     };
     if (options.allowedHosts !== "all" && !hostAllowed(req.headers.host, options.allowedHosts ?? [])) {
       const name = hostName(req.headers.host) ?? "";
       return fail(403, `Invalid Host header${name ? ` "${name}"` : ""}. To serve Studio under this name, add it to allowedHosts (CLI: --allowed-host ${name || "<name>"}).`);
     }
 
+    const given = String(req.headers["x-studio-token"] ?? "") || cookieValue(req.headers.cookie, cookieName);
+    const authorized = !token || sameSecret(given, token);
+
+    // Opening the link with ?token=… stores the token in a cookie and drops it from the address bar.
+    const fromUrl = url.searchParams.get("token");
+    if (token && fromUrl !== null && (req.method === "GET" || req.method === "HEAD")) {
+      if (!sameSecret(fromUrl, token)) {
+        res.writeHead(401, { "content-type": "text/html; charset=utf-8", ...NOSNIFF }).end(LOCKED_PAGE);
+        return;
+      }
+      url.searchParams.delete("token");
+      res.writeHead(303, {
+        location: pathname + url.search,
+        "set-cookie": `${cookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`,
+        "cache-control": "no-store",
+      });
+      res.end();
+      return;
+    }
+
     if (req.method === "POST" && pathname.endsWith("/api")) {
+      if (!authorized) return fail(401, "Missing or wrong access token. Open the link typeorm-studio printed in your terminal.");
       // CSRF: only same-origin JSON requests. A non-JSON content type would let any web page
       // send a "simple" cross-site request without a CORS preflight.
       const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
@@ -232,8 +312,15 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
         if (e instanceof BodyTooLarge) return fail(413, e.message, { connection: "close" });
         body = { ok: false, error: { name: "BadRequest", message: (e as Error).message } };
       }
+      // encoded before the headers go out, so a value that can't be encoded is an error reply, not a dropped connection
+      let payload: string;
+      try {
+        payload = JSON.stringify(body, replacer);
+      } catch (e) {
+        payload = JSON.stringify({ ok: false, error: { name: "EncodeError", message: `The result can't be sent as JSON: ${(e as Error).message}` } });
+      }
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", ...NOSNIFF });
-      res.end(JSON.stringify(body, replacer));
+      res.end(payload);
       return;
     }
 
@@ -241,6 +328,12 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
       // Works under any mount prefix: serve "<file>" or "vendor/<file>" from the UI folder.
       const m = /(?:^|\/)((?:vendor\/)?[\w.-]+)$/.exec(pathname);
       const file = m && MIME[path.extname(m[1])] ? m[1] : "index.html";
+      // The scripts and styles are the same for everyone; only the page itself is locked.
+      if (file === "index.html" && !authorized) {
+        res.writeHead(401, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...NOSNIFF });
+        res.end(req.method === "HEAD" ? undefined : LOCKED_PAGE);
+        return;
+      }
       const full = path.join(UI_DIR, file);
       const asset = full.startsWith(UI_DIR) ? await loadAsset(full) : null;
       if (!asset) {
@@ -342,15 +435,22 @@ const PAGE_HEADERS = {
   ].join("; "),
 };
 
-/** The host name in a Host header, lower-cased and without brackets or port. */
-function hostName(hostHeader: string | undefined): string | null {
+/**
+ * The host in a Host header: its name, lower-cased and without brackets or port, and whether it
+ * is an IP address. The URL parser validates IP literals: an IPv6 address keeps its brackets,
+ * and a host whose last label is a number must be a valid IPv4 address (or parsing fails),
+ * which comes out in dotted-decimal form ("127.1" → "127.0.0.1"). So no `net.isIP` is needed.
+ */
+function parseHost(hostHeader: string | undefined): { name: string; ip: boolean } | null {
   if (!hostHeader) return null;
   try {
-    return new URL(`http://${hostHeader}`).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    const h = new URL(`http://${hostHeader}`).hostname.toLowerCase();
+    return { name: h.replace(/^\[|\]$/g, ""), ip: h.startsWith("[") || /^\d{1,3}(\.\d{1,3}){3}$/.test(h) };
   } catch {
     return null;
   }
 }
+const hostName = (hostHeader: string | undefined) => parseHost(hostHeader)?.name ?? null;
 
 /**
  * DNS rebinding points an attacker's domain name at your machine, so the browser treats it
@@ -358,9 +458,10 @@ function hostName(hostHeader: string | undefined): string | null {
  * accepted; any other name has to be listed.
  */
 export function hostAllowed(hostHeader: string | undefined, allowed: string[]): boolean {
-  const host = hostName(hostHeader);
-  if (!host) return false;
-  if (host === "localhost" || host.endsWith(".localhost") || net.isIP(host)) return true;
+  const parsed = parseHost(hostHeader);
+  if (!parsed) return false;
+  const host = parsed.name;
+  if (host === "localhost" || host.endsWith(".localhost") || parsed.ip) return true;
   return allowed.some((entry) => {
     const h = entry.replace(/^\[|\]$/g, "").toLowerCase();
     return h.startsWith(".") ? host === h.slice(1) || host.endsWith(h) : host === h;
@@ -380,10 +481,17 @@ export function startStudio(
   const handler = createStudioHandler(dataSource, {
     ...opts,
     allowedHosts: opts.allowedHosts === "all" ? "all" : [...(opts.allowedHosts ?? []), ...(loopback ? [] : [host])],
+    // a standalone server, not an embedded route: whoever starts it decides on the token (the CLI warns itself)
+    authenticated: opts.authenticated ?? true,
   });
   const server = http.createServer((req, res) => {
     handler(req, res).catch((e) => {
-      res.writeHead(500).end(String(e));
+      // Logged here, not sent: the message can hold driver or file-system details. A failure
+      // after the headers went out (e.g. while encoding the reply) must not throw again, or the
+      // rejection would be unhandled and stop the process.
+      console.error("typeorm-studio:", e);
+      if (res.headersSent) res.destroy();
+      else res.writeHead(500, { "content-type": "text/plain; charset=utf-8", ...NOSNIFF }).end("Internal error");
     });
   });
   return new Promise((resolve, reject) => {
