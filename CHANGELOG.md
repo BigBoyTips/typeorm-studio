@@ -50,21 +50,60 @@ All notable changes to this project are listed here. The format follows
   page, and buttons have a light outline shadow.
 - The row preview shows each value in its own box, and the column type after
   it.
+- **Faster start**: the SQL editor is minified (456 KB instead of 970 KB, 150 KB
+  instead of 233 KB gzipped) and is only downloaded the first time you open the
+  SQL view, so the other views no longer load it.
+- **SQL history** opens a styled menu instead of the browser's own list. The
+  list no longer repeats "History (n)" as its first entry, and a new **Clear
+  history** item empties it.
+- Smoother scrolling: in infinite-scroll mode the table is no longer laid out
+  again on every scroll frame. Cell tooltips are built when you first hover a
+  cell, not for every cell drawn, and moving with the arrow keys no longer
+  copies the list of loaded rows.
+- In infinite-scroll mode, when the first page does not fill the view, the next
+  page loads straight away instead of waiting for a scroll.
+- The SQL draft and the sidebar width are saved when you pause typing or let go
+  of the sidebar edge, not on every key press or mouse move.
 
 - New look, modelled on the Minimal UI kit: bolder buttons, soft status
   colours, rounded cards and menus, a shaded table header and a teal colour
   scheme in both themes. Most text is 1px larger.
 - New logo in the sidebar, the browser tab and the README.
-- The whole UI, including table data, SQL and JSON, now uses the Inter font.
-  Digits in tables have equal widths, so numbers still line up. The font comes
-  with the package and is served by Studio, so it works offline and the
-  Content-Security-Policy is unchanged.
+- The UI uses your system's font (Segoe UI, San Francisco, Roboto, …) instead
+  of the bundled Inter font. The package is about 220 KB smaller and no longer
+  ships files under the SIL Open Font License, so it is MIT throughout.
 - The Studio views (Visualizer, Console, SQL, Queries) moved from the sidebar
   into a **⋯** menu at the top of it, which leaves more room for tables.
 - The sidebar no longer shows row counts, so Studio no longer counts every
   table when it opens. The open table's count is still under the grid.
 - Double-clicking a column's edge used to reset its width. To reset widths, use
   **Columns → Reset column widths**, which resets all of them.
+
+### Security
+
+- **Access token**: the CLI now prints a link with a random token
+  (`http://127.0.0.1:5555/?token=…`), new on every start. Without it the page
+  and the API answer `401`, so other programs and users on the same machine
+  can no longer read your data or run SQL through Studio. Opening the link
+  keeps the token in an HttpOnly, `SameSite=Strict` cookie. `--no-token` turns
+  it off. The embedded handler takes a `token` option, and
+  `createStudioToken()` makes one.
+- `createStudioHandler()` warns once when it has no `token` and is not
+  read-only, because anyone who reaches the route can then run any SQL. If your
+  app already checks every request before it reaches Studio, pass the new
+  `authenticated: true` option to say so. `startStudio()` and the CLI don't
+  warn.
+- An unexpected server error no longer sends its message to the browser. The
+  CLI's server answers `Internal error` and logs the details to the console. A
+  failure while sending a reply can no longer stop the process, and a result
+  that can't be encoded as JSON now gets an error reply instead of a dropped
+  connection.
+- The server no longer imports Node's `net` module. The `Host` check now asks
+  the URL parser whether a host is an IP address, with the same results, so
+  security scanners have one less network module to report.
+- The README's Security section now says plainly that the SQL view and SQL
+  filters run your SQL on purpose, and who should be able to reach Studio.
+  SECURITY.md lists 2.1.x as the supported version (it still said 1.2.x).
 
 ### Fixed
 
