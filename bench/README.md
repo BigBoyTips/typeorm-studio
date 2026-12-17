@@ -7,7 +7,7 @@ These scripts measure Studio on a large database: 1,000 orgs, 100,000 accounts a
 npm run build
 BENCH_DB=postgres node bench/seed.js      # or BENCH_DB=sqlite (writes bench/bench.sqlite)
 BENCH_DB=postgres node bench/run.js       # server: each operation, 1 warm-up + 7 runs
-BENCH_DB=postgres node dist/cli.js -d bench/data-source.js -p 5556 &
+BENCH_DB=postgres node dist/cli.js -d bench/data-source.js -p 5556 --no-token &
 node bench/load.js                        # HTTP: 1, 8 and 32 clients for 10 s per scenario
 node bench/ui.js                          # browser: grid timings (needs Playwright)
 ```

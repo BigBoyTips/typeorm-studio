@@ -1,5 +1,5 @@
 // HTTP load test: CONCURRENCY clients send the same request back-to-back for SECONDS each scenario.
-// Start Studio first: BENCH_DB=postgres node dist/cli.js -d bench/data-source.js -p 5556 --no-open
+// Start Studio first: BENCH_DB=postgres node dist/cli.js -d bench/data-source.js -p 5556 --no-token
 const BASE = process.env.BASE || "http://127.0.0.1:5556";
 const SECONDS = Number(process.env.SECONDS || 10);
 const LEVELS = (process.env.CONCURRENCY || "1,8,32").split(",").map(Number);

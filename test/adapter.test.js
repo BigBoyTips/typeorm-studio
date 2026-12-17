@@ -420,19 +420,34 @@ test("HTTP security: Host allowlist by default (DNS rebinding), page headers, 41
   const api = (host, body = JSON.stringify({ procedure: "count" })) => ({ headers: { "content-type": "application/json", host, origin: `http://${host}` }, body });
 
   // the rule itself
-  for (const h of ["localhost:5555", "studio.localhost", "127.0.0.1:1", "[::1]:5555", "192.168.1.20", "[fe80::1]"]) assert.equal(hostAllowed(h, []), true, h);
-  for (const h of ["evil.example", "localhost.evil.example", "127.0.0.1.nip.io", "", undefined]) assert.equal(hostAllowed(h, []), false, String(h));
+  for (const h of ["localhost:5555", "studio.localhost", "127.0.0.1:1", "[::1]:5555", "192.168.1.20", "[fe80::1]", "127.1", "0x7f.0.0.1", "[::ffff:127.0.0.1]"]) assert.equal(hostAllowed(h, []), true, h);
+  for (const h of ["evil.example", "localhost.evil.example", "127.0.0.1.nip.io", "1.2.3.999", "1.2.3.4.5", "a.1", "", undefined]) assert.equal(hostAllowed(h, []), false, String(h));
   assert.equal(hostAllowed("admin.example.com", ["admin.example.com"]), true);
   assert.equal(hostAllowed("a.example.com", [".example.com"]), true);
   assert.equal(hostAllowed("example.com", [".example.com"]), true);
   assert.equal(hostAllowed("badexample.com", [".example.com"]), false);
 
-  // embedded with default options: a rebound domain can no longer reach the API or the page
-  const embedded = await listen(createStudioHandler(ds));
-  const ro = await listen(createStudioHandler(ds, { readOnly: true }));
-  const named = await listen(createStudioHandler(ds, { allowedHosts: ["admin.example.com"] }));
-  const open = await listen(createStudioHandler(ds, { allowedHosts: "all" }));
-  const cli = await startStudio(ds, { port: 0, host: "0.0.0.0" });
+  // an embedded handler with no token, not read-only and not marked authenticated warns, once per process;
+  // startStudio (a server you start yourself) and protected handlers stay quiet
+  const warnings = [];
+  const realWarn = console.warn;
+  console.warn = (...a) => warnings.push(a.join(" "));
+  let embedded, ro, named, open, cli;
+  try {
+    createStudioHandler(ds, { token: "t" });
+    createStudioHandler(ds, { authenticated: true });
+    ro = await listen(createStudioHandler(ds, { readOnly: true }));
+    cli = await startStudio(ds, { port: 0, host: "0.0.0.0" });
+    assert.deepEqual(warnings, []);
+    // embedded with default options: a rebound domain can no longer reach the API or the page
+    embedded = await listen(createStudioHandler(ds));
+    named = await listen(createStudioHandler(ds, { allowedHosts: ["admin.example.com"] }));
+    open = await listen(createStudioHandler(ds, { allowedHosts: "all" }));
+  } finally {
+    console.warn = realWarn;
+  }
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /no access token.*run any SQL/);
   const port = (s) => s.address().port;
   try {
     const rebound = await send(port(embedded), api(`evil.example:${port(embedded)}`, JSON.stringify({ procedure: "raw", sql: "select 1" })));
@@ -469,7 +484,56 @@ test("HTTP security: Host allowlist by default (DNS rebinding), page headers, 41
     assert.match(reset.error.message, /read-only/);
     assert.equal(JSON.parse((await send(port(ro), api("localhost", JSON.stringify({ procedure: "insights" })))).body).ok, true);
   } finally {
-    for (const s of [embedded, ro, named, open, cli]) s.close();
+    for (const s of [embedded, ro, named, open, cli]) s?.close();
+  }
+});
+
+test("HTTP security: access token", async () => {
+  const http = require("http");
+  const { createStudioHandler, createStudioToken } = require("../dist");
+  const token = createStudioToken();
+  assert.ok(token.length >= 32);
+  assert.notEqual(token, createStudioToken());
+  const server = await new Promise((resolve) => { const s = http.createServer(createStudioHandler(ds, { token })).listen(0, "127.0.0.1", () => resolve(s)); });
+  const port = server.address().port;
+  const send = ({ method = "POST", path = "/api", headers = {}, body } = {}) =>
+    new Promise((resolve, reject) => {
+      const r = http.request({ host: "127.0.0.1", port, method, path, headers: { host: `127.0.0.1:${port}`, ...headers } }, (res) => {
+        let data = "";
+        res.on("data", (c) => (data += c));
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+      });
+      r.on("error", reject);
+      r.end(body);
+    });
+  const api = (headers = {}) => send({ headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ procedure: "raw", sql: "select 1" }) });
+  try {
+    // no token, or a wrong one: no API, no page
+    const none = await api();
+    assert.equal(none.status, 401);
+    assert.equal(JSON.parse(none.body).error.name, "Unauthorized");
+    assert.equal((await api({ "x-studio-token": token.slice(1) + "x" })).status, 401);
+    assert.equal((await send({ method: "GET", path: "/" })).status, 401);
+    assert.equal((await send({ method: "GET", path: "/?token=wrong" })).status, 401);
+    // static assets are not secret
+    assert.equal((await send({ method: "GET", path: "/styles.css" })).status, 200);
+
+    // the header works for API clients
+    assert.equal(JSON.parse((await api({ "x-studio-token": token })).body).ok, true);
+
+    // the printed link sets an HttpOnly cookie and drops the token from the address bar
+    const open = await send({ method: "GET", path: `/?token=${token}&x=1` });
+    assert.equal(open.status, 303);
+    assert.equal(open.headers.location, "/?x=1");
+    const cookie = open.headers["set-cookie"][0];
+    assert.match(cookie, /HttpOnly/);
+    assert.match(cookie, /SameSite=Strict/);
+    const pair = cookie.split(";")[0];
+    assert.equal((await send({ method: "GET", path: "/", headers: { cookie: pair } })).status, 200);
+    assert.equal(JSON.parse((await api({ cookie: `other=1; ${pair}` })).body).ok, true);
+    assert.equal((await api({ cookie: pair.replace(/=.*/, "=nope") })).status, 401);
+  } finally {
+    server.close();
   }
 });
 
