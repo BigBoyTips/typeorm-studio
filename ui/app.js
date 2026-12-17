@@ -278,6 +278,10 @@
   function displayRows() {
     return [...S.newRows.map((data, ni) => ({ kind: "new", ni, data })), ...S.rows.map((data, ri) => ({ kind: "row", ri, data }))];
   }
+  /** displayRows().length, without building the list. */
+  const rowCount = () => S.newRows.length + S.rows.length;
+  /** displayRows()[i], without building the list. */
+  const rowAt = (i) => (i < 0 ? undefined : i < S.newRows.length ? { kind: "new", ni: i, data: S.newRows[i] } : i < rowCount() ? { kind: "row", ri: i - S.newRows.length, data: S.rows[i - S.newRows.length] } : undefined);
   function cellValue(dr, key) {
     if (dr.kind === "new") return dr.data[key];
     const e = S.edits.get(dr.ri);
@@ -489,8 +493,10 @@
     if (w) app.style.setProperty("--side-w", w + "px");
     $("#sidebar-resizer").addEventListener("mousedown", (e) => {
       e.preventDefault();
-      const move = (ev) => { const nw = Math.min(420, Math.max(160, ev.clientX)); app.style.setProperty("--side-w", nw + "px"); store.set("side-w", nw); };
-      const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); };
+      let nw = 0;
+      const move = (ev) => { nw = Math.min(420, Math.max(160, ev.clientX)); app.style.setProperty("--side-w", nw + "px"); };
+      // saved once on release: localStorage writes are synchronous
+      const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); if (nw) store.set("side-w", nw); };
       window.addEventListener("mousemove", move);
       window.addEventListener("mouseup", up);
     });
@@ -592,7 +598,7 @@
         count: reuseCount ? false : undefined,
       });
       if (id !== S.reqId) return;
-      if (append) appendFrom = displayRows().length;
+      if (append) appendFrom = rowCount();
       S.rows = append ? S.rows.concat(r.rows) : r.rows;
       if (r.filteredRowCount >= 0) { S.total = r.filteredRowCount; S.countKey = countKey; }
       if (S.loadError) { S.loadError = null; renderFilterBar(); }
@@ -613,7 +619,7 @@
     } finally {
       if (id === S.reqId) { $("#refresh-btn").disabled = false; S.loadingMore = false; }
     }
-    if (S.focus && S.focus.r >= displayRows().length) S.focus = null;
+    if (S.focus && S.focus.r >= rowCount()) S.focus = null;
     if (appendFrom >= 0) { renderToolbar(); appendGridRows(appendFrom); renderPager(); }
     else render();
   }
@@ -789,7 +795,14 @@
   }
   /** Scrolling: swap rows in and out (browsers send at most one scroll event per frame). */
   function onGridScroll() {
-    if (S.view === "table" && gridLayout && gridLayout.table === S.table && $("#grid tbody")) renderWindow(...visibleRange());
+    if (!(S.view === "table" && gridLayout && gridLayout.table === S.table && $("#grid tbody"))) return;
+    // read the layout before changing the rows: a read after would force a synchronous relayout every frame
+    const wrap = $("#grid-wrap");
+    const view = { top: wrap.scrollTop, height: wrap.clientHeight };
+    const nearEnd = view.top + view.height >= wrap.scrollHeight - 200;
+    renderWindow(...visibleRange(view));
+    // infinite scroll: fetch the next page when the bottom is close
+    if (nearEnd && S.infinite && !S.loadingMore && S.rows.length < S.total) { S.loadingMore = true; load({ append: true }); }
   }
   /** Read the real row and header heights once (fonts or zoom can change them), and redo the window if they differ. */
   function measureRows() {
@@ -929,10 +942,10 @@
     const editable = cellEditable(dr, gc);
     const edited = dr.kind === "row" && c.name in (S.edits.get(dr.ri) || {});
     const set = dr.kind === "new" && c.name in dr.data;
+    // the tooltip is built on first hover (see wireGrid), not for every cell of every row drawn
     const td = el("td", {
       ...base,
       class: [pinCls, edited && "edited", set && "set", !editable && "readonly", gc.joined && "joined", focused && "focus", inRange && "in-range"].filter(Boolean).join(" "),
-      title: asDate(c, v) ? `${localStamp(asDate(c, v))} (local, ${tzLabel()})\n${new Date(v).toISOString()} (UTC)` : asText(v, c).slice(0, 400),
     });
     let content;
     if (gc.joined && dr.kind === "new") content = "";
@@ -1006,6 +1019,17 @@
       }
       if (cellOf(e)) previewOnClick(e);
     });
+    // tooltips: a cell's full value (or its timestamp in local time and UTC), set the first time it is hovered
+    grid.addEventListener("mouseover", (e) => {
+      const td = cellOf(e);
+      if (!td || !gridLayout || td.dataset.tip) return;
+      td.dataset.tip = "1";
+      const { dr, gc } = at(td);
+      if (!dr || !gc || !gc.col) return;
+      const v = cellValue(dr, gc.col.name);
+      const d = asDate(gc.col, v);
+      td.title = d ? `${localStamp(d)} (local, ${tzLabel()})\n${d.toISOString()} (UTC)` : asText(v, gc.col).slice(0, 400);
+    });
     grid.addEventListener("dblclick", (e) => {
       const td = cellOf(e);
       if (!td || !gridLayout || e.target.closest("button")) return;
@@ -1074,7 +1098,7 @@
     return Math.max(0, drs.findIndex((dr) => rowKey(dr) === panel.key));
   }
   function stepRowPanel(by) {
-    const last = displayRows().length - 1;
+    const last = rowCount() - 1;
     S.focus = { r: Math.min(last, Math.max(0, panel.r + by)), c: S.focus ? S.focus.c : 0 };
     S.anchor = null;
     paintFocus();
@@ -1173,7 +1197,7 @@
   }
   const panelFieldEl = (key) => $(`#rp-body .rp-field[data-col="${CSS.escape(key)}"] .rp-edit`);
   function editPanelField(key) {
-    const dr = displayRows()[panel.r];
+    const dr = rowAt(panel.r);
     const gc = allGridColumns().find((x) => x.key === key);
     const anchor = panelFieldEl(key);
     if (!dr || !gc || !anchor) return;
@@ -1409,7 +1433,7 @@
 
   /** Cell editor in a popover under the cell (Prisma Studio style). Enter saves, Esc cancels. */
   function beginEdit(r, ci, initialText) {
-    const dr = displayRows()[r];
+    const dr = rowAt(r);
     const gc = gridColumns()[ci];
     if (!dr || !gc || !cellEditable(dr, gc)) return;
     S.focus = { r, c: ci };
@@ -1530,7 +1554,7 @@
 
   /* ---------- keyboard navigation, copy & paste ---------- */
   function moveFocus(dr, dc, extend = false) {
-    const rows = displayRows().length;
+    const rows = rowCount();
     const cols = gridColumns().length;
     if (!rows || !cols) return;
     if (!S.focus) { S.focus = { r: 0, c: 0 }; paintFocus(); return; }
@@ -1553,7 +1577,7 @@
     if (k === "PageUp") { e.preventDefault(); moveFocus(-15, 0); return; }
     if (k === "Escape") { S.focus = null; S.anchor = null; paintFocus(); return; }
     if (!S.focus) return;
-    const dr = displayRows()[S.focus.r];
+    const dr = rowAt(S.focus.r);
     const gc = gridColumns()[S.focus.c];
     if (k === "Enter" || k === "F2") { e.preventDefault(); beginEdit(S.focus.r, S.focus.c); return; }
     if (k === " " && !mod && gc && gc.col && gc.col.group === "boolean" && cellEditable(dr, gc)) {
@@ -2666,40 +2690,77 @@
   /* ================================================================ */
   let editor = null;
   let lastResult = null;
-  function enterSql() {
-    if (!editor) {
-      const host = $("#sql-editor");
-      const initial = store.get(draftKey(), isMongo() ? "db.getCollectionNames()" : "SELECT 1;");
-      if (window.StudioCM) {
-        editor = window.StudioCM.createSqlEditor(host, {
-          doc: initial, dialect: "standard", onRun: runSql,
-          lint: S.caps.sqlLint ? (sql) => call("sql-lint", { sql }).then((r) => r.diagnostics) : null,
-        });
-        editor.view.dom.addEventListener("keyup", () => store.set(draftKey(), editor.getValue()));
-        call("sql-schema").then((s) => editor.setSchema(s.dialect, s.namespace)).catch(() => undefined);
-      } else {
-        const ta = el("textarea", { spellcheck: "false", style: { width: "100%", height: "100%", border: "0", padding: "12px", background: "var(--bg)", fontFamily: "var(--sans)" } });
-        ta.value = initial;
-        ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runSql(); } });
-        host.append(ta);
-        editor = { getValue: () => ta.value, setValue: (v) => (ta.value = v), getSelection: () => ta.value.slice(ta.selectionStart, ta.selectionEnd), focus: () => ta.focus() };
-      }
-      renderHistory();
-    }
-    setTimeout(() => editor.focus(), 0);
+  /**
+   * CodeMirror (~450 KB) is only needed by the SQL view, so it is fetched the first time that
+   * view opens instead of being parsed on every page load. Resolves even if it fails to load
+   * (the view then falls back to a plain textarea).
+   */
+  let cmLoading = null;
+  const loadCodeMirror = () => (cmLoading ||= window.StudioCM ? Promise.resolve() : new Promise((resolve) => {
+    const s = el("script", { src: "vendor/codemirror.js" });
+    s.onload = s.onerror = () => resolve();
+    document.head.append(s);
+  }));
+  let editorReady = null;
+  /** Build the editor once; every caller that needs `editor` awaits this. */
+  const ensureEditor = () => (editorReady ||= loadCodeMirror().then(createEditor));
+  async function enterSql() {
+    renderHistory();
+    await ensureEditor();
+    if (S.view === "sql") setTimeout(() => editor.focus(), 0);
   }
-  function openSqlWith(sql) {
+  function createEditor() {
+    if (editor) return;
+    const host = $("#sql-editor");
+    const initial = store.get(draftKey(), isMongo() ? "db.getCollectionNames()" : "SELECT 1;");
+    if (window.StudioCM) {
+      editor = window.StudioCM.createSqlEditor(host, {
+        doc: initial, dialect: "standard", onRun: runSql,
+        lint: S.caps.sqlLint ? (sql) => call("sql-lint", { sql }).then((r) => r.diagnostics) : null,
+      });
+      // the whole document goes to localStorage: once typing pauses, not on every key
+      const saveDraft = () => store.set(draftKey(), editor.getValue());
+      editor.view.dom.addEventListener("keyup", debounce(saveDraft, 400));
+      editor.view.dom.addEventListener("focusout", saveDraft);
+      call("sql-schema").then((s) => editor.setSchema(s.dialect, s.namespace)).catch(() => undefined);
+    } else {
+      const ta = el("textarea", { spellcheck: "false", style: { width: "100%", height: "100%", border: "0", padding: "12px", background: "var(--bg)", fontFamily: "var(--sans)" } });
+      ta.value = initial;
+      ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runSql(); } });
+      host.append(ta);
+      editor = { getValue: () => ta.value, setValue: (v) => (ta.value = v), getSelection: () => ta.value.slice(ta.selectionStart, ta.selectionEnd), focus: () => ta.focus() };
+    }
+  }
+  async function openSqlWith(sql) {
     S.view = "sql";
     writeHash(true);
     showView();
+    await ensureEditor();
     editor.setValue(sql);
     store.set(draftKey(), sql);
   }
   function renderHistory() {
     const h = store.get(historyKey(), []);
-    $("#sql-history").replaceChildren(el("option", { value: "", text: h.length ? `History (${h.length})` : "History" }), ...h.map((q, i) => el("option", { value: String(i), text: q.replace(/\s+/g, " ").slice(0, 90) })));
+    $("#sql-history-label").textContent = h.length ? `History (${h.length})` : "History";
+  }
+  function openHistoryMenu() {
+    const btn = $("#sql-history");
+    const h = store.get(historyKey(), []);
+    $("#menu").replaceChildren(el("div", { class: "m-items", role: "menu" },
+      el("div", { class: "m-group", text: h.length ? "Recent queries" : "No queries run yet" }),
+      h.map((q) => el("button", {
+        class: "m-item", role: "menuitem", title: q,
+        onclick: async () => { closeFloating(); await ensureEditor(); editor.setValue(q); store.set(draftKey(), q); editor.focus(); },
+      }, ico("code"), el("span", { text: q.replace(/\s+/g, " ").slice(0, 200) }))),
+      h.length ? el("div", { class: "m-sep" }) : null,
+      h.length ? el("button", { class: "m-item", role: "menuitem", onclick: () => { closeFloating(); store.set(historyKey(), []); renderHistory(); btn.focus(); } }, ico("x"), el("span", { text: "Clear history" })) : null));
+    floatingOnClose = null;
+    btn.setAttribute("aria-expanded", "true");
+    place($("#menu"), btn, { width: 360 });
+    $("#menu .m-item")?.focus();
   }
   async function runSql() {
+    if (!editor) return; // still loading
     const sel = editor.getSelection();
     const sql = (sel && sel.trim()) || editor.getValue().trim();
     if (!sql) return;
@@ -2859,16 +2920,11 @@
     $("#pg-size").onclick = openPageSizeMenu;
     pickerKeys($("#pg-size"), openPageSizeMenu);
     $("#infinite").onchange = (e) => { if (!confirmDiscard()) { e.target.checked = S.infinite; return; } S.infinite = e.target.checked; store.set("infinite", S.infinite); S.page = 0; resetPending(); writeHash(); load({ keepCount: true }); };
-    $("#grid-wrap").addEventListener("scroll", () => {
-      const w = $("#grid-wrap");
-      if (!S.infinite || S.loadingMore || S.rows.length >= S.total) return;
-      if (w.scrollTop + w.clientHeight >= w.scrollHeight - 200) { S.loadingMore = true; load({ append: true }); }
-    });
-    $("#grid-wrap").addEventListener("scroll", followAnchor);
+    $("#grid-wrap").addEventListener("scroll", followAnchor, { passive: true });
 
     $("#sql-run").onclick = runSql;
     $("#sql-export").onclick = exportCsv;
-    $("#sql-history").onchange = (e) => { const h = store.get(historyKey(), []); if (e.target.value !== "") { editor.setValue(h[+e.target.value]); editor.focus(); } e.target.value = ""; };
+    $("#sql-history").onclick = openHistoryMenu;
 
     $("#console-clear").onclick = () => { S.log = []; renderConsole(); };
     $("#q-reset").onclick = () => loadInsights(true);

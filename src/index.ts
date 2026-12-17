@@ -1,5 +1,5 @@
 export { TypeormStudioAdapter, StudioError } from "./adapter";
-export { createStudioDispatcher, createStudioHandler, startStudio } from "./server";
+export { createStudioDispatcher, createStudioHandler, createStudioToken, startStudio } from "./server";
 export type { StudioHandlerOptions } from "./server";
 export * from "./types";
 export { QueryInsights, studioContext } from "./insights";

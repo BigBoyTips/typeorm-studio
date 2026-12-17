@@ -4,9 +4,9 @@
 
 [![npm version](https://img.shields.io/npm/v/typeorm-studio)](https://www.npmjs.com/package/typeorm-studio)
 [![Socket security](https://socket.dev/api/badge/npm/package/typeorm-studio)](https://socket.dev/npm/package/typeorm-studio)
-[![Bundle size](https://img.shields.io/bundlephobia/minzip/typeorm-studio)](https://bundlephobia.com/package/typeorm-studio)
+[![Unpacked size](https://img.shields.io/npm/unpacked-size/typeorm-studio)](https://www.npmjs.com/package/typeorm-studio)
 [![Snyk vulnerabilities](https://snyk.io/test/npm/typeorm-studio/badge.svg)](https://security.snyk.io/package/npm/typeorm-studio)
-[![Package health](https://snyk.io/advisor/npm-package/typeorm-studio/badge.svg)](https://snyk.io/advisor/npm-package/typeorm-studio)
+[![npm downloads](https://img.shields.io/npm/dm/typeorm-studio)](https://www.npmjs.com/package/typeorm-studio)
 [![Dependencies](https://img.shields.io/badge/dependencies-npmgraph-blue)](https://npmgraph.js.org/?q=typeorm-studio)
 [![License: MIT](https://img.shields.io/npm/l/typeorm-studio)](LICENSE)
 
@@ -207,7 +207,8 @@ npm i -D typeorm-studio
 npx typeorm-studio -d src/data-source.ts
 ```
 
-This opens on http://127.0.0.1:5555.
+Open the link it prints, `http://127.0.0.1:5555/?token=…`. The token is new on
+every start and keeps other programs and users on your machine out of Studio.
 
 | Flag | |
 |---|---|
@@ -216,6 +217,7 @@ This opens on http://127.0.0.1:5555.
 | `--host <host>` | Bind address (default `127.0.0.1`). Studio warns when this is not a loopback address. |
 | `--allowed-host <name>` | Also answer to this host name (repeatable, or comma-separated). `localhost`, `*.localhost` and IP addresses always work; `.example.com` also allows its subdomains. See [Security](#security). |
 | `--read-only` | Disable edits, SQL filters and the SQL view |
+| `--no-token` | Don't require the access token. Anyone who can reach the port can then use Studio. |
 
 `.ts` data sources load with `ts-node` when it is installed (it emits the
 decorator metadata TypeORM uses to infer column types), otherwise with `tsx`.
@@ -234,7 +236,22 @@ const app = express();
 app.use("/admin/studio/", createStudioHandler(AppDataSource));
 ```
 
-Options: `readOnly`, `insights` (default `true`), `allowedHosts`.
+Options: `readOnly`, `insights` (default `true`), `allowedHosts`, `token`,
+`authenticated`.
+
+Put your app's own authentication in front of the handler, or pass a `token`
+(for example from `createStudioToken()`). With a token, open the page once as
+`/admin/studio/?token=<token>`; Studio keeps it in an HttpOnly cookie. API
+clients can send it in an `x-studio-token` header instead.
+
+A handler with no `token` that is not `readOnly` prints a warning once when it
+is created, because anyone who reaches the route can run SQL. If your app
+already checks every request before it reaches Studio, pass
+`authenticated: true` to say so. It only stops the warning:
+
+```ts
+app.use("/admin/studio/", requireAdmin, createStudioHandler(AppDataSource, { authenticated: true }));
+```
 
 If Studio is reached under a host name (for example
 `https://admin.example.com/admin/studio/`), list that name, or `.example.com`
@@ -260,10 +277,20 @@ const { result, queries } = await studio({ procedure: "query", table: "Post", pa
 
 ## Security
 
-Studio can read and change everything the DataSource can reach. It protects you
-in these ways:
+Studio can read and change everything the DataSource can reach. Running SQL is
+part of what it does: the SQL view sends your statements to the database as
+written (the `raw` procedure), and SQL filters add your expression to the
+query's `WHERE`. Security scanners report this as a risk, and they are right
+that it is one if untrusted people can reach Studio. So only you, or people you
+trust with the database, should be able to open it. It protects you in these
+ways:
 
 - **Localhost only by default**: the CLI binds to `127.0.0.1`.
+- **Access token**: the CLI prints a link with a random token, new on every
+  start. Without it, the page and the API answer `401`, so other programs and
+  other users on the same machine can't read your data or run SQL through
+  Studio. Opening the link stores the token in an HttpOnly, `SameSite=Strict`
+  cookie.
 - **DNS rebinding is blocked everywhere**: the CLI and the embedded handler
   only answer to `localhost`, `*.localhost`, IP addresses and the names you
   list in `allowedHosts` / `--allowed-host`. Without this, a website you visit
@@ -288,8 +315,13 @@ in these ways:
 - **`--read-only`** turns off writes, SQL filters, the SQL view and resetting
   Query Insights.
 
+- **Errors stay on the server**: in the CLI and `startStudio`, an unexpected failure answers
+  `Internal error` and is logged to the console, instead of sending its
+  message (which can hold driver or file details) to the browser.
+
 When you embed Studio in your own server, put your app's authentication in
-front of the route.
+front of the route, or pass a `token`. Without either, `createStudioHandler`
+warns you once at start-up.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
