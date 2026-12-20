@@ -119,6 +119,28 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await settle(400);
   });
 
+  await step("column stats: counts, values, and a value filters the table", async () => {
+    const th = page.locator("#grid thead th", { has: page.locator('.name:text-is("published")') });
+    await th.hover();
+    await th.locator("button.stats").click();
+    await page.waitForSelector("#popover .cs-top");
+    const text = await page.innerText("#popover");
+    assert(/Rows\s+56/.test(text) && /Distinct\s+2/.test(text), text);
+    const counts = await page.$$eval("#popover .cs-n", (x) => x.map((n) => Number(n.textContent.split(" ")[0].replace(/,/g, ""))));
+    assert(counts.length === 2 && counts[0] + counts[1] === 56 && counts[0] >= counts[1], JSON.stringify(counts));
+    await page.locator("#popover .cs-top").first().click();
+    await settle(500);
+    assert(new RegExp(`of ${counts[0]} rows`).test(await counter()), await counter());
+    // under the filter, the same column has one value
+    await th.hover();
+    await th.locator("button.stats").click();
+    await page.waitForSelector("#popover .cs-top");
+    assert(/Rows\s+\d+ \(filtered\)/.test(await page.innerText("#popover")) && (await page.locator("#popover .cs-top").count()) === 1, await page.innerText("#popover"));
+    await page.keyboard.press("Escape");
+    await page.locator(".pill .remove").click();
+    await settle(400);
+  });
+
   await step("sort and pin from the header controls", async () => {
     const th = page.locator("#grid thead th", { has: page.locator('.name:text-is("views")') });
     await th.hover();

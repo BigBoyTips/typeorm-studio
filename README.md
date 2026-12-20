@@ -65,8 +65,11 @@ edits and filters them as ObjectIds.
 - **Column headers** show `name type`. The type is the database's own name
   (`int4`, `varchar`, `timestamp`, `user_role_enum`…). Headers also show a key
   icon for primary and foreign keys and a red `*` for required columns. On
-  hover you get **pin** (column sticks to the left) and **sort** (Shift adds a
-  second sort). Primary keys come first, then columns in alphabetical order.
+  hover you get **values**, **pin** (column sticks to the left) and **sort**
+  (Shift adds a second sort). **Values** shows, under the current filter and
+  search, the row count, nulls, distinct values, the range and the 10 most common
+  values with their share. Click one to filter on it. It runs under the same
+  5 s limit as search. Primary keys come first, then columns in alphabetical order.
 - **Filters**: pick a column from a searchable menu, then an operator from
   grouped lists (comparison, text, list, null checks). Each filter becomes a
   **pill** with column, operator, value, ✓ and ✕. Click the join between two
@@ -397,6 +400,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `delete` | `table, rows[] (pk)` | `{ affected }` |
 | `raw` | `sql` | `{ rows, rowCount, durationMs }` |
 | `count` | `tables?` | `{ [entity]: number }` |
+| `column-stats` | `table, column, filter?, search?` | `{ rows, nulls, distinct, min?, max?, top[] }` |
 | `sql-schema` | none | `{ dialect, namespace }` |
 | `sql-lint` | `sql` | `{ diagnostics[] }` |
 | `insights` | `since?, limit?, includeStudio?, reset?` | `{ totalQueries, queries[] }` |

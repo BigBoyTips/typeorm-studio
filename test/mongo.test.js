@@ -226,3 +226,16 @@ test("shell parser: literals, helpers and errors (no server needed)", () => {
   assert.throws(() => parseShell("db.x.find({ a: process.env })", bson), /Unknown value "process"/);
   assert.throws(() => parseShell("db.x.find({ a: 'x })", bson), /Unterminated string/);
 });
+
+test("column-stats aggregates a field under the filter", { skip }, async () => {
+  const pages = await call({ procedure: "column-stats", table: "Book", column: "pages" });
+  assert.deepEqual([pages.rows, pages.nulls, pages.distinct, pages.min, pages.max, pages.top.length], [30, 0, 30, 0, 290, 10]);
+  const kind = await call({ procedure: "column-stats", table: "Book", column: "kind", filter: { kind: "FilterGroup", id: "root", after: "and", filters: [f("published", "=", true)] } });
+  assert.equal(kind.rows, 15);
+  assert.deepEqual(kind.top.map((t) => t.value).sort(), ["manual", "novel"]);
+  assert.equal(kind.top.reduce((n, t) => n + t.count, 0), 15);
+  const city = await call({ procedure: "column-stats", table: "Book", column: "publisher.city" });
+  assert.deepEqual(city.top.map((t) => [t.value, t.count]), [["Lima", 15], ["Oslo", 15]]);
+  const meta = await call({ procedure: "column-stats", table: "Book", column: "meta" });
+  assert.deepEqual([meta.nulls, meta.distinct, meta.top], [29, null, []]);
+});

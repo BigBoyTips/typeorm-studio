@@ -266,6 +266,20 @@ export interface DbObjectDetails extends DbObject {
   canCascade: boolean;
 }
 
+/** A column's values under the table view's filter and search. */
+export interface ColumnStats {
+  /** Rows the filter and search keep. */
+  rows: number;
+  nulls: number;
+  /** Distinct non-null values; null when the database can't count them for this type. */
+  distinct: number | null;
+  /** Smallest and largest value, for ordered types (numbers, text, dates). */
+  min?: unknown;
+  max?: unknown;
+  /** The most common values, most frequent first (at most 10); left out for JSON and binary columns. */
+  top: { value: unknown; count: number }[];
+}
+
 export type StudioRequest =
   | { procedure: "introspect" }
   | { procedure: "count"; tables?: string[] }
@@ -284,6 +298,7 @@ export type StudioRequest =
   | { procedure: "insights"; since?: number; limit?: number; includeStudio?: boolean; reset?: boolean }
   | { procedure: "schema-diff" }
   | { procedure: "migrations" }
+  | { procedure: "column-stats"; table: string; column: string; filter?: FilterGroup; search?: string }
   | { procedure: "db-objects" }
   | { procedure: "db-object"; type: DbObjectType; id: string }
   | {
