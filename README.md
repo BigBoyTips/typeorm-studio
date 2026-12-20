@@ -43,9 +43,9 @@ Other databases TypeORM supports may work, but are untested.
 **MongoDB** gets a mongosh-style console instead of the SQL editor (for
 example `db.users.find({ age: { $gt: 30 } }).sort({ name: 1 })`), and raw
 filters take a MongoDB query document instead of a SQL `WHERE` clause. The
-Queries view and schema drift are not available for MongoDB. Mark ObjectId
-reference fields with `@Column({ type: "objectId" })` so Studio edits and
-filters them as ObjectIds.
+Queries view, the Objects view and schema drift are not available for MongoDB.
+Mark ObjectId reference fields with `@Column({ type: "objectId" })` so Studio
+edits and filters them as ObjectIds.
 
 ## Features
 
@@ -246,7 +246,7 @@ every start and keeps other programs and users on your machine out of Studio.
 | `-p, --port <n>` | Port (default `5555`) |
 | `--host <host>` | Bind address (default `127.0.0.1`). Studio warns when this is not a loopback address. |
 | `--allowed-host <name>` | Also answer to this host name (repeatable, or comma-separated). `localhost`, `*.localhost` and IP addresses always work; `.example.com` also allows its subdomains. See [Security](#security). |
-| `--read-only` | Disable edits, SQL filters and the SQL view |
+| `--read-only` | Disable edits, SQL filters, the SQL view, and creating, editing and dropping database objects |
 | `--no-token` | Don't require the access token. Anyone who can reach the port can then use Studio. |
 
 `.ts` data sources load with `ts-node` when it is installed (it emits the
@@ -362,12 +362,13 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 - **One runtime dependency**, `reflect-metadata`. TypeORM is a peer
   dependency, so Studio uses your project's copy, and there are no install
   scripts.
-- **Published with provenance** (from 2.0.2): each release is built and
-  published by GitHub Actions, and its npm page links to the commit and
-  workflow run that built it. Check it with `npm audit signatures`.
-- **Reviewable code**: the package ships compiled TypeScript and an
-  unminified editor bundle (`ui/vendor/codemirror.js`), with each module's
-  source path marked in a comment.
+- **Provenance**: a release that GitHub Actions publishes has a *Provenance*
+  badge on its npm page, which links to the commit and workflow run that built
+  it. Check it with `npm audit signatures`. Versions up to 2.2.0 were published
+  by hand and have none.
+- **Reviewable code**: the package ships compiled TypeScript and the UI's own
+  source. Only the editor bundle (`ui/vendor/codemirror.js`) is minified. Its
+  source is `ui-src/`, and `npm run build:ui` in the repository rebuilds it.
 - **No outgoing network calls and no environment variables**: the package
   only opens the local server Studio runs on, and the only file it loads from
   a path you give it is the data source passed with `-d`. `ts-node` and `tsx`
@@ -399,7 +400,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `schema-diff` | none | `{ inSync, up[], down[] }` |
 | `migrations` | none | `{ configured, migrations[] }` |
 | `db-objects` | none | `{ types[], objects[], errors[], truncated, templates }` |
-| `db-object` | `type, id` | the object with `definition, parameters[], returns, properties[], edit, dropSql` |
+| `db-object` | `type, id` | the object with `definition, definitionNote, parameters[], returns, properties[], edit, callSql, dropSql, canCascade` |
 | `db-object-save` | `type, sql, id?, base?` | `{ mode }` (creates an object without `id`) |
 | `db-object-drop` | `type, id, cascade?` | `{ sql }` |
 
