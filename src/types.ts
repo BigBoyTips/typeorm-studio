@@ -266,6 +266,18 @@ export interface DbObjectDetails extends DbObject {
   canCascade: boolean;
 }
 
+/** A table's indexes and constraints as the database has them (which may differ from the entities). */
+export interface TableStructure {
+  primaryKey: string[];
+  indexes: { name: string; columns: string[]; unique: boolean; kind?: "fulltext" | "spatial"; where?: string }[];
+  uniques: { name: string; columns: string[] }[];
+  checks: { name: string; expression: string }[];
+  /** PostgreSQL EXCLUDE constraints. */
+  exclusions: { name: string; expression: string }[];
+  /** Why the lists are empty, when the database couldn't be asked. */
+  note?: string;
+}
+
 export type StudioRequest =
   | { procedure: "introspect" }
   | { procedure: "count"; tables?: string[] }
@@ -284,6 +296,7 @@ export type StudioRequest =
   | { procedure: "insights"; since?: number; limit?: number; includeStudio?: boolean; reset?: boolean }
   | { procedure: "schema-diff" }
   | { procedure: "migrations" }
+  | { procedure: "table-structure"; table: string }
   | { procedure: "db-objects" }
   | { procedure: "db-object"; type: DbObjectType; id: string }
   | {

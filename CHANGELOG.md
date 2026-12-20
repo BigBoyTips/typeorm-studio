@@ -8,6 +8,11 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- **Indexes and constraints** in the table details (the table view's Table info
+  panel and the Visualizer): the primary key, indexes (unique, full-text,
+  spatial, partial), unique, check and exclusion constraints, read from the
+  database catalog, or a MongoDB collection's indexes. New read-only procedure
+  `table-structure`.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.

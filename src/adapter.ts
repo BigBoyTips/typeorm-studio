@@ -2,6 +2,7 @@ import { Brackets as OwnBrackets, DataSource, EntityMetadata, ObjectLiteral, Que
 import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
 import type { RelationMetadata } from "typeorm/metadata/RelationMetadata";
 import type {
+  TableStructure,
   ColumnFilter,
   SqlFilter,
   DataTypeGroup,
@@ -835,6 +836,36 @@ export class TypeormStudioAdapter {
   /* ---------- SQL editor support ---------- */
 
   /** Tables and columns for editor autocomplete (cf. Prisma's sqlSchema / AdapterSqlSchemaResult). */
+  /** Indexes, unique constraints and checks of an entity's table, read from the database catalog. */
+  async structure(entity: string): Promise<TableStructure> {
+    const m = this.meta(entity);
+    const empty = (note: string): TableStructure => ({ primaryKey: [], indexes: [], uniques: [], checks: [], exclusions: [], note });
+    if (m.tableType === "view") return empty("A view has no indexes or constraints of its own.");
+    const runner = this.dataSource.createQueryRunner();
+    try {
+      const t = await runner.getTable(m.tablePath);
+      if (!t) return empty(`The table ${m.tablePath} wasn't found in the database.`);
+      const byName = <T extends { name?: string }>(list: T[]) => [...list].sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")));
+      return {
+        primaryKey: t.columns.filter((c) => c.isPrimary).map((c) => c.name),
+        indexes: byName(t.indices).map((i) => ({
+          name: i.name ?? "",
+          columns: i.columnNames,
+          unique: !!i.isUnique,
+          ...(i.isFulltext ? { kind: "fulltext" as const } : i.isSpatial ? { kind: "spatial" as const } : {}),
+          ...(i.where ? { where: i.where } : {}),
+        })),
+        uniques: byName(t.uniques).map((u) => ({ name: u.name ?? "", columns: u.columnNames })),
+        checks: byName(t.checks).map((c) => ({ name: c.name ?? "", expression: c.expression ?? "" })),
+        exclusions: byName(t.exclusions).map((x) => ({ name: x.name ?? "", expression: x.expression ?? "" })),
+      };
+    } catch (e) {
+      throw new StudioError(`Couldn't read the structure of ${m.tablePath}: ${(e as Error).message}`);
+    } finally {
+      await runner.release();
+    }
+  }
+
   sqlSchema() {
     return (this.schemaCache ??= this.buildSqlSchema());
   }
