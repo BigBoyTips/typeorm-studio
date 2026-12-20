@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        db: [postgres, mysql]
+        db: [postgres, mysql, mariadb, mssql]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -48,3 +48,28 @@ jobs:
       - run: npm run build
       - run: docker compose up -d --wait ${{ matrix.db }}
       - run: npm run test:${{ matrix.db }}
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: npm run build
+      - run: npm run seed
+      # Playwright isn't a dependency of the package, so it is installed outside the project.
+      - name: Install Playwright
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" playwright@1.66.1
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Run the browser test
+        run: |
+          npm run studio:example > "$RUNNER_TEMP/studio.log" 2>&1 &
+          curl --silent --output /dev/null --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:5555/
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node test/e2e/ui.e2e.js || { cat "$RUNNER_TEMP/studio.log"; exit 1; }
