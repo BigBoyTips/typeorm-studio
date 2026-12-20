@@ -59,6 +59,7 @@
   /* ================================================================ */
   /* state                                                            */
   /* ================================================================ */
+  const VIEWS = ["table", "visualizer", "console", "sql", "queries", "objects"];
   const S = {
     meta: null,
     caps: {},
@@ -66,6 +67,7 @@
     view: "table",
     schema: null,
     table: null, // entity id
+    object: null, // database object open in the Objects view, as "type:id"
     rows: [],
     total: 0,
     page: 0,
@@ -97,7 +99,7 @@
   /* API (every call is logged for the Console view)                  */
   /* ================================================================ */
   // Like Prisma Studio, the Console shows data operations; the background drift check is left out.
-  const LOGGED = new Set(["introspect", "query", "export", "insert", "update", "delete", "raw"]);
+  const LOGGED = new Set(["introspect", "query", "export", "insert", "update", "delete", "raw", "db-objects", "db-object", "db-object-save", "db-object-drop"]);
   async function call(procedure, payload = {}) {
     let body;
     try {
@@ -125,7 +127,9 @@
   /* ================================================================ */
   function readHash() {
     const p = new URLSearchParams(location.hash.slice(1));
-    S.view = ["table", "visualizer", "console", "sql", "queries"].includes(p.get("view")) ? p.get("view") : "table";
+    S.view = VIEWS.includes(p.get("view")) ? p.get("view") : "table";
+    if ((S.view === "sql" && !S.caps.sqlEditor) || (S.view === "objects" && !S.caps.dbObjects)) S.view = "table";
+    S.object = S.view === "objects" ? p.get("object") : null;
     S.schema = p.get("schema");
     const t = p.get("table");
     S.table = t ? (findTable(t, S.schema) || {}).id || null : null;
@@ -145,6 +149,7 @@
     if (S.schema) p.set("schema", S.schema);
     if (S.table && S.view === "table") p.set("table", T().tableName);
     p.set("view", S.view);
+    if (S.view === "objects" && S.object) p.set("object", S.object);
     if (S.view === "table") {
       if (S.page && !S.infinite) p.set("page", String(S.page + 1));
       if (S.size !== 25) p.set("size", String(S.size));
@@ -508,13 +513,22 @@
   function setView(view) {
     if (view === S.view && view !== "table") return;
     if (S.view === "table" && view !== "table" && hasPending() && !confirm("You have unsaved edits. Leave them pending?")) return;
+    if (!leaveObjects()) return;
     S.view = view;
     closeDrawer();
     writeHash(true);
     showView();
   }
+  /** Before another view opens: false if the person keeps their unsaved statement. */
+  function leaveObjects() {
+    if (S.view !== "objects") return true;
+    if (!confirmLeaveObject()) return false;
+    O.form = null;
+    closeObjectEditor();
+    return true;
+  }
   function showView() {
-    for (const v of ["table", "visualizer", "console", "sql", "queries"]) $("#view-" + v).classList.toggle("hidden", v !== S.view);
+    for (const v of VIEWS) $("#view-" + v).classList.toggle("hidden", v !== S.view);
     closeFloating();
     clearErrors();
     stopInsightsPolling();
@@ -525,6 +539,7 @@
     if (S.view === "console") renderConsole();
     if (S.view === "sql") enterSql();
     if (S.view === "queries") enterInsights();
+    if (S.view === "objects") enterObjects();
   }
   function renderEmptyTable() {
     $("#grid").replaceChildren();
@@ -537,6 +552,7 @@
   /* ================================================================ */
   function openTable(id, opts = {}) {
     if (S.view === "table" && !confirmDiscard()) return;
+    if (!leaveObjects()) return;
     S.view = "table";
     S.table = id;
     S.schema = schemaOf(T());
@@ -551,7 +567,7 @@
     pillsFromFilter();
     syncSearchUi();
     writeHash(true);
-    for (const v of ["table", "visualizer", "console", "sql", "queries"]) $("#view-" + v).classList.toggle("hidden", v !== "table");
+    for (const v of VIEWS) $("#view-" + v).classList.toggle("hidden", v !== "table");
     stopInsightsPolling();
     closeFloating();
     syncRowPanel();
@@ -1898,6 +1914,7 @@
     const items = [
       ["table", "grid", "Tables", true],
       ["visualizer", "diagram", "Visualizer", true],
+      ["objects", "cube", "Objects", S.caps.dbObjects],
       ["console", "terminal", "Console", true],
       ["sql", "code", isMongo() ? "Query" : "SQL", S.caps.sqlEditor],
       ["queries", "activity", "Queries", S.caps.insights],
@@ -2722,7 +2739,7 @@
       const saveDraft = () => store.set(draftKey(), editor.getValue());
       editor.view.dom.addEventListener("keyup", debounce(saveDraft, 400));
       editor.view.dom.addEventListener("focusout", saveDraft);
-      call("sql-schema").then((s) => editor.setSchema(s.dialect, s.namespace)).catch(() => undefined);
+      editorSchema().then((s) => editor.setSchema(s.dialect, s.namespace)).catch(() => undefined);
     } else {
       const ta = el("textarea", { spellcheck: "false", style: { width: "100%", height: "100%", border: "0", padding: "12px", background: "var(--bg)", fontFamily: "var(--sans)" } });
       ta.value = initial;
@@ -2731,7 +2748,26 @@
       editor = { getValue: () => ta.value, setValue: (v) => (ta.value = v), getSelection: () => ta.value.slice(ta.selectionStart, ta.selectionEnd), focus: () => ta.focus() };
     }
   }
+  /** What autocomplete knows: the entities' tables and columns, and the names of database objects. */
+  async function editorSchema() {
+    const schema = await call("sql-schema");
+    if (!S.caps.dbObjects) return schema;
+    if (!O.list) O.list = await call("db-objects").catch(() => null);
+    const namespace = { ...schema.namespace };
+    const part = (s) => s.replace(/[\\.]/g, "\\$&"); // a dot separates schema and name
+    for (const o of O.list?.objects || []) {
+      if (!["view", "materialized-view", "procedure", "function", "sequence", "synonym"].includes(o.type)) continue;
+      const key = (o.schema && o.schema !== defaultSchemaName() ? part(o.schema) + "." : "") + part(o.name);
+      namespace[key] ||= [];
+    }
+    return { ...schema, namespace };
+  }
   async function openSqlWith(sql) {
+    if (!leaveObjects()) return;
+    // the editor's text is replaced: keep it in the history
+    const draft = String(store.get(draftKey(), "")).trim();
+    const kept = store.get(historyKey(), []);
+    if (draft && draft !== sql.trim() && draft !== "SELECT 1;" && !kept.includes(draft)) store.set(historyKey(), [draft, ...kept].slice(0, 50));
     S.view = "sql";
     writeHash(true);
     showView();
@@ -2801,6 +2837,450 @@
     if (!lastResult || !lastResult.length) return;
     const cols = [...new Set(lastResult.flatMap((x) => Object.keys(x)))];
     download("query-result.csv", toCsv(cols, lastResult, true), "text/csv");
+  }
+
+  /* ================================================================ */
+  /* OBJECTS (views, procedures, functions, triggers, assemblies…)     */
+  /* ================================================================ */
+  const OBJECT_TYPES = {
+    view: ["View", "Views"],
+    "materialized-view": ["Materialized view", "Materialized views"],
+    procedure: ["Procedure", "Procedures"],
+    function: ["Function", "Functions"],
+    trigger: ["Trigger", "Triggers"],
+    sequence: ["Sequence", "Sequences"],
+    event: ["Event", "Events"],
+    type: ["Type", "Types"],
+    synonym: ["Synonym", "Synonyms"],
+    assembly: ["Assembly", "Assemblies"],
+    extension: ["Extension", "Extensions"],
+  };
+  const OBJECT_GROUP_ROWS = 200;
+  const O = {
+    list: null, // last db-objects result
+    failed: null, // why the list couldn't be loaded
+    type: null, // type filter
+    schema: null, // schema filter
+    detail: null, // the object shown on the right
+    form: null, // { mode: "create" | "edit", type, initial } while the form is open
+    editor: null,
+    dialect: null,
+    expanded: new Set(), // groups shown beyond OBJECT_GROUP_ROWS
+    reqId: 0,
+  };
+  const objectKey = (o) => `${o.type}:${o.id}`;
+  const objectTitle = (o) => `${o.schema ? o.schema + "." : ""}${o.name}${o.signature || ""}`;
+  const objectFormDirty = () => !!O.form && !!O.editor && O.editor.getValue() !== O.form.initial;
+  /** Asks before an unsaved statement is thrown away. */
+  const confirmLeaveObject = () => !objectFormDirty() || confirm("You have an unsaved statement. Discard it?");
+  /** The entity behind a view, or behind the table of a trigger. */
+  function entityOf(o) {
+    const name = o.type === "view" || o.type === "materialized-view" ? o.name : o.parent;
+    return name ? S.meta.tables.find((t) => t.tableName === name && schemaOf(t) === (o.schema || defaultSchemaName())) : null;
+  }
+
+  async function enterObjects() {
+    renderObjects();
+    await loadObjects();
+    if (S.view === "objects" && !O.form) await openObject(S.object);
+  }
+  async function loadObjects() {
+    const id = ++O.reqId;
+    $("#ob-refresh").disabled = true;
+    try {
+      const list = await call("db-objects");
+      if (id !== O.reqId) return;
+      O.list = list;
+      O.failed = null;
+      if (O.type && !list.types.includes(O.type)) O.type = null;
+      if (O.schema && !list.objects.some((o) => o.schema === O.schema)) O.schema = null;
+    } catch (e) {
+      if (id !== O.reqId) return;
+      O.failed = e.message;
+    } finally {
+      if (id === O.reqId) $("#ob-refresh").disabled = false;
+    }
+    renderObjects();
+  }
+
+  /** The objects matching the schema and search filters; the type filter is applied on top. */
+  function matchingObjects() {
+    const words = $("#ob-search").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return O.list.objects.filter((o) => {
+      if (O.schema && o.schema !== O.schema) return false;
+      const text = `${objectTitle(o)} ${o.parent || ""}`.toLowerCase();
+      return words.every((w) => text.includes(w));
+    });
+  }
+  function renderObjects() {
+    const canEdit = !!S.caps.dbObjectsEdit;
+    const schemas = O.list ? [...new Set(O.list.objects.map((o) => o.schema).filter(Boolean))] : [];
+    $("#ob-new").classList.toggle("hidden", !canEdit);
+    $("#ob-new").disabled = !O.list;
+    $("#ob-schema").classList.toggle("hidden", schemas.length < 2);
+    $("#ob-schema-label").textContent = O.schema || "All schemas";
+    const box = $("#ob-list");
+    if (!O.list) {
+      $("#ob-types").replaceChildren();
+      box.replaceChildren(O.failed
+        ? el("div", { class: "ob-msg", role: "alert" }, el("p", { class: "err", text: `The objects couldn't be loaded: ${O.failed}` }), el("button", { class: "btn", onclick: enterObjects }, "Try again"))
+        : el("div", { class: "ob-msg", text: "Loading…" }));
+      return;
+    }
+    const found = matchingObjects();
+    const count = (type) => found.reduce((n, o) => n + (o.type === type ? 1 : 0), 0);
+    const chip = (type, label, n) => el("button", {
+      class: "ob-chip" + (O.type === type ? " on" : ""), type: "button", "aria-pressed": String(O.type === type), "data-type": type || "all",
+      onclick: () => { O.type = type; renderObjects(); },
+    }, label, el("span", { class: "ep-count", text: String(n) }));
+    $("#ob-types").replaceChildren(chip(null, "All", found.length), ...O.list.types.map((t) => chip(t, OBJECT_TYPES[t][1], count(t))));
+
+    const parts = O.list.errors.map((e) => el("div", { class: "ob-msg err", role: "alert", text: `${OBJECT_TYPES[e.type][1]} couldn't be read: ${e.message}` }));
+    if (O.list.truncated) parts.push(el("div", { class: "ob-msg", text: "This database has more objects than Studio lists, so some are missing." }));
+    const selected = O.detail && O.form?.mode !== "create" ? objectKey(O.detail) : null;
+    for (const type of O.list.types) {
+      if (O.type && type !== O.type) continue;
+      const group = found.filter((o) => o.type === type);
+      if (!group.length) continue;
+      const shown = O.expanded.has(type) ? group : group.slice(0, OBJECT_GROUP_ROWS);
+      parts.push(el("section", { "aria-label": OBJECT_TYPES[type][1] },
+        el("h3", { class: "ob-group", text: OBJECT_TYPES[type][1] }),
+        shown.map((o) => el("button", {
+          class: "ob-item" + (objectKey(o) === selected ? " on" : ""), type: "button", "data-key": objectKey(o), "aria-current": objectKey(o) === selected ? "true" : null,
+          title: objectTitle(o), onclick: () => selectObject(o),
+        },
+          el("span", { class: "ob-name" }, o.name, o.signature ? el("span", { class: "muted", text: o.signature }) : null),
+          el("span", { class: "ob-sub", text: [o.schema && schemas.length > 1 ? o.schema : null, o.parent ? `on ${o.parent}` : null, o.detail].filter(Boolean).join(" · ") }))),
+        shown.length < group.length ? el("button", { class: "btn subtle ob-more", type: "button", onclick: () => { O.expanded.add(type); renderObjects(); } }, `Show ${group.length - shown.length} more`) : null));
+    }
+    if (!found.filter((o) => !O.type || o.type === O.type).length) {
+      const filtered = O.type || O.schema || $("#ob-search").value.trim();
+      parts.push(el("div", { class: "ob-msg" },
+        O.list.objects.length && filtered ? "No objects match." : "This database has no views, procedures or other objects yet.",
+        O.list.objects.length && filtered ? el("button", { class: "btn", type: "button", onclick: () => { O.type = O.schema = null; $("#ob-search").value = ""; renderObjects(); } }, "Clear filters") : null));
+    }
+    box.replaceChildren(...parts);
+  }
+  function openObjectSchemaMenu() {
+    const counts = new Map();
+    for (const o of O.list.objects) if (o.schema) counts.set(o.schema, (counts.get(o.schema) || 0) + 1);
+    openPicker($("#ob-schema"), {
+      title: "Schemas",
+      current: O.schema || "",
+      items: [{ value: "", label: "All schemas", icon: "db", badge: O.list.objects.length, badgeTitle: plural(O.list.objects.length, "object") },
+        ...[...counts.keys()].sort().map((s) => ({ value: s, label: s, icon: "db", badge: counts.get(s), badgeTitle: plural(counts.get(s), "object") }))],
+      onPick: (s) => { O.schema = s || null; renderObjects(); },
+    });
+  }
+
+  /* ---------- details ---------- */
+  function selectObject(o) {
+    if (!confirmLeaveObject()) return;
+    O.form = null;
+    S.object = objectKey(o);
+    writeHash(true);
+    return openObject(S.object);
+  }
+  /** Show the object with this `type:id` key, or the empty state. */
+  async function openObject(key) {
+    closeObjectEditor();
+    O.form = null;
+    O.detail = null;
+    if (!key) return renderObjectDetail();
+    const at = key.indexOf(":");
+    const [type, id] = [key.slice(0, at), key.slice(at + 1)];
+    $("#ob-detail").replaceChildren(el("div", { class: "empty-note", text: "Loading…" }));
+    $(".ob-body").classList.add("has-detail");
+    try {
+      const d = await call("db-object", { type, id });
+      if (S.object !== key || O.form) return; // another one was opened meanwhile
+      O.detail = d;
+      renderObjects();
+      renderObjectDetail();
+    } catch (e) {
+      if (S.object !== key || O.form) return;
+      S.object = null;
+      writeHash();
+      renderObjects();
+      renderObjectDetail(e.message);
+    }
+  }
+  function closeObject() {
+    if (!confirmLeaveObject()) return;
+    S.object = null;
+    writeHash(true);
+    openObject(null);
+    renderObjects();
+  }
+  function closeObjectEditor() {
+    if (O.editor?.view) O.editor.view.destroy();
+    O.editor = null;
+  }
+  /** A CodeMirror editor, or a plain textarea if that failed to load. */
+  async function objectEditor(host, doc, { readOnly = false, onRun, onChange } = {}) {
+    const [schema] = await Promise.all([O.dialect ? null : editorSchema().catch(() => null), loadCodeMirror()]);
+    if (schema) O.dialect = schema;
+    if (!host.isConnected) return null;
+    if (window.StudioCM) return window.StudioCM.createSqlEditor(host, { doc, dialect: O.dialect?.dialect, schema: O.dialect?.namespace, readOnly, onRun, onChange });
+    const ta = el("textarea", { spellcheck: "false", readonly: readOnly, "aria-label": "SQL" });
+    ta.value = doc;
+    ta.addEventListener("input", () => onChange?.());
+    host.append(ta);
+    return { getValue: () => ta.value, setValue: (v) => { ta.value = v; onChange?.(); }, replace: (from, to, text) => { ta.setRangeText(text, from, to); onChange?.(); }, focus: () => ta.focus() };
+  }
+  const backButton = () => el("button", { class: "icon-btn bare ob-back", type: "button", "aria-label": "Back to the list", title: "Back to the list", onclick: closeObject }, ico("prev"));
+
+  function renderObjectDetail(problem) {
+    const box = $("#ob-detail");
+    const d = O.detail;
+    $(".ob-body").classList.toggle("has-detail", !!d || !!problem);
+    if (!d) {
+      box.replaceChildren(el("div", { class: "empty-note" + (problem ? " err" : ""), text: problem || "Select an object to see its definition." }));
+      return;
+    }
+    const canEdit = !!S.caps.dbObjectsEdit;
+    const entity = entityOf(d);
+    const source = d.definition;
+    const copy = () => navigator.clipboard.writeText(source).then(() => toast("Copied definition"), () => toast("Clipboard unavailable", true));
+    const host = el("div", { class: "ob-code", id: "ob-code" });
+    const section = (title, ...body) => el("section", { class: "ep-sec" }, el("h3", {}, title), body);
+    box.replaceChildren(
+      el("header", { class: "ob-head" },
+        backButton(),
+        el("div", { class: "ob-title" },
+          el("h2", { text: objectTitle(d), title: objectTitle(d) }),
+          el("div", { class: "note" }, [OBJECT_TYPES[d.type][0], d.detail, d.parent ? `on ${d.parent}` : null].filter(Boolean).join(" · "),
+            entity ? el("button", { class: "ob-link", type: "button", onclick: () => openTable(entity.id) }, `Open ${entity.tableName} data`) : null)),
+        el("div", { class: "ob-actions" },
+          source ? el("button", { class: "btn", type: "button", id: "ob-copy", onclick: copy }, ico("copy"), "Copy") : null,
+          source && S.caps.sqlEditor ? el("button", { class: "btn", type: "button", id: "ob-sql", title: "Open the definition in the SQL view", onclick: () => openSqlWith(source) }, ico("code"), "Open in SQL") : null,
+          d.callSql && S.caps.sqlEditor ? el("button", { class: "btn", type: "button", id: "ob-call", title: "Write a statement that runs it in the SQL view. Nothing runs until you press Run SQL.", onclick: () => openSqlWith(d.callSql) }, ico("play"), "Insert call") : null,
+          canEdit && d.edit ? el("button", { class: "btn", type: "button", id: "ob-edit", onclick: editObject }, ico("edit"), "Edit") : null,
+          canEdit ? el("button", { class: "btn ob-drop", type: "button", id: "ob-drop", "aria-haspopup": "dialog", onclick: openDropObject }, "Drop…") : null)),
+      el("div", { class: "ob-scroll" },
+        d.parameters.length || d.returns ? section("Parameters",
+          el("ul", { class: "ep-cols" },
+            d.parameters.map((p) => el("li", { class: "ob-param" },
+              el("span", { class: "ep-kind", text: p.mode === "inout" ? "in/out" : p.mode }),
+              el("span", { class: "ep-col-name", text: p.name || "(unnamed)" }),
+              el("span", { class: "ep-type", text: p.type + (p.default === null ? "" : ` = ${p.default}`) }))),
+            d.returns ? el("li", { class: "ob-param" }, el("span", { class: "ep-kind", text: "returns" }), el("span"), el("span", { class: "ep-type", text: d.returns })) : null)) : null,
+        source || d.definitionNote ? section("Definition", d.definitionNote ? el("p", { class: "note", text: d.definitionNote }) : null, source ? host : null) : null,
+        d.properties.length ? section("Properties", el("dl", { class: "ob-props" }, d.properties.flatMap((p) => {
+        const date = /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(p.value) ? new Date(p.value) : null;
+        return [el("dt", { text: p.label }), el("dd", { text: date ? localStamp(date) : p.value, title: date ? `${p.value} (UTC)` : null })];
+      }))) : null));
+    if (source) objectEditor(host, source, { readOnly: true }).then((ed) => { if (ed && O.detail === d && !O.form) O.editor = ed; });
+  }
+
+  /* ---------- create & edit ---------- */
+  const IDENT = '(?:"(?:[^"]|"")+"|\\[(?:[^\\]]|\\]\\])+\\]|`(?:[^`]|``)+`|[\\w$]+)';
+  const unquote = (s) => (/^"/.test(s) ? s.slice(1, -1).replace(/""/g, '"') : /^`/.test(s) ? s.slice(1, -1).replace(/``/g, "`") : /^\[/.test(s) ? s.slice(1, -1).replace(/\]\]/g, "]") : s);
+  function quoteIdent(s, always = false) {
+    const driver = S.meta.driver;
+    if (!always && (/postgres/.test(driver) ? /^[a-z_][a-z0-9_]*$/ : /^[A-Za-z_]\w*$/).test(s)) return s;
+    if (/mysql|mariadb/.test(driver)) return "`" + s.replace(/`/g, "``") + "`";
+    if (driver === "mssql") return `[${s.replace(/\]/g, "]]")}]`;
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  /** Where a CREATE statement names its object (and a trigger its table), so the form's fields can read and change it. */
+  function statementNames(type, sql) {
+    const kind = { "materialized-view": "MATERIALIZED\\s+VIEW", procedure: "PROC(?:EDURE)?", type: "(?:TYPE|DOMAIN)", function: "(?:FUNCTION|AGGREGATE)" }[type] || type;
+    const head = new RegExp(`^(?:\\s|--[^\\n]*\\n|/\\*[\\s\\S]*?\\*/)*CREATE\\b[^;(]*?\\b${kind}\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?:(${IDENT})\\s*\\.\\s*)?(${IDENT})`, "di").exec(sql);
+    if (!head) return {};
+    const part = (m, i, offset = 0) => m[i] === undefined ? null : { text: unquote(m[i]), from: m.indices[i][0] + offset, to: m.indices[i][1] + offset };
+    const names = { schema: part(head, 1), name: part(head, 2) };
+    if (type === "trigger") {
+      const after = head[0].length;
+      const on = new RegExp(`\\bON\\s+((?:${IDENT}\\s*\\.\\s*)?(${IDENT}))`, "di").exec(sql.slice(after));
+      if (on) names.table = { ...part(on, 1, after), text: unquote(on[2]) };
+    }
+    return names;
+  }
+
+  function newObject(type) {
+    if (!confirmLeaveObject()) return;
+    openObjectForm({ mode: "create", type, initial: O.list.templates[type] });
+  }
+  function editObject() {
+    const d = O.detail;
+    openObjectForm({ mode: "edit", type: d.type, initial: d.edit.sql, object: d });
+  }
+  function openNewObjectMenu() {
+    const types = O.list.types.filter((t) => O.list.templates[t]);
+    $("#menu").replaceChildren(el("div", { class: "m-items", role: "menu" },
+      el("div", { class: "m-group", text: "Create" }),
+      types.map((t) => el("button", { class: "m-item", role: "menuitem", "data-type": t, onclick: () => { closeFloating(); newObject(t); } }, ico("plus"), el("span", { text: OBJECT_TYPES[t][0] })))));
+    floatingOnClose = null;
+    $("#ob-new").setAttribute("aria-expanded", "true");
+    place($("#menu"), $("#ob-new"), { width: 240 });
+    $("#menu .m-item")?.focus();
+  }
+
+  async function openObjectForm(form) {
+    closeObjectEditor();
+    closeFloating();
+    O.form = form;
+    const create = form.mode === "create";
+    const label = OBJECT_TYPES[form.type][0];
+    const box = $("#ob-detail");
+    const host = el("div", { class: "ob-code edit", id: "ob-code" });
+    const error = el("div", { class: "ob-error hidden", id: "ob-error", role: "alert" });
+    const fields = create ? el("div", { class: "ob-fields" }) : null;
+    const saveBtn = el("button", { class: "btn primary", type: "button", id: "ob-save", title: "Ctrl/Cmd + Enter", onclick: () => saveObject(error, saveBtn) }, create ? `Create ${label.toLowerCase()}` : "Save changes");
+    const note = create ? "The fields and the statement stay in step: change either one." : form.object.edit.note;
+    $(".ob-body").classList.add("has-detail");
+    renderObjects();
+    box.replaceChildren(
+      el("header", { class: "ob-head" },
+        el("div", { class: "ob-title" }, el("h2", { text: create ? `New ${label.toLowerCase()}` : `Edit ${objectTitle(form.object)}` }), note ? el("div", { class: "note", text: note }) : null),
+        el("div", { class: "ob-actions" }, el("button", { class: "btn", type: "button", id: "ob-cancel", onclick: cancelObjectForm }, "Cancel"), saveBtn)),
+      el("div", { class: "ob-form" }, fields, error, host));
+    saveBtn.disabled = true;
+    const syncFields = fields ? buildObjectFields(fields, form.type) : () => undefined;
+    const ed = await objectEditor(host, form.initial, { onRun: () => saveObject(error, saveBtn), onChange: () => syncFields() });
+    if (!ed) return;
+    if (O.form !== form) { ed.view?.destroy(); return; }
+    O.editor = ed;
+    saveBtn.disabled = false;
+    syncFields();
+    if (create) { const name = $("#ob-f-name"); name.focus(); name.select(); } else ed.focus();
+  }
+  /** Schema, name and (for triggers) table inputs that edit the statement. Returns a function that reads them back from it. */
+  function buildObjectFields(box, type) {
+    const template = statementNames(type, O.list.templates[type]);
+    const inputs = {};
+    const set = (key, text) => {
+      const at = O.editor && statementNames(type, O.editor.getValue())[key];
+      if (at) O.editor.replace(at.from, at.to, text);
+    };
+    const field = (key, label, input) => {
+      inputs[key] = input;
+      box.append(el("label", { class: "ob-field" }, el("span", { text: label }), input));
+    };
+    if (template.schema) {
+      const known = [...new Set([...S.meta.tables.map(schemaOf), ...O.list.objects.map((o) => o.schema)].filter(Boolean))].sort();
+      field("schema", "Schema", el("input", { class: "field", id: "ob-f-schema", list: "ob-schemas", autocomplete: "off", spellcheck: "false", oninput: (e) => e.target.value && set("schema", quoteIdent(e.target.value)) }));
+      box.append(el("datalist", { id: "ob-schemas" }, known.map((s) => el("option", { value: s }))));
+    }
+    field("name", "Name", el("input", { class: "field", id: "ob-f-name", autocomplete: "off", spellcheck: "false", maxlength: "128", oninput: (e) => e.target.value && set("name", quoteIdent(e.target.value)) }));
+    if (type === "trigger") {
+      const tables = S.meta.tables.filter((t) => t.kind !== "view").sort((a, b) => a.tableName.localeCompare(b.tableName));
+      const select = el("select", { class: "field", id: "ob-f-table", onchange: () => {
+        const t = S.tables.get(select.value);
+        if (t) set("table", (/postgres|mssql/.test(S.meta.driver) ? quoteIdent(schemaOf(t), true) + "." : "") + quoteIdent(t.tableName, true));
+      } }, el("option", { value: "", text: "Choose a table…" }), tables.map((t) => el("option", { value: t.id, text: t.tableName })));
+      field("table", "Table", select);
+    }
+    return () => {
+      const names = statementNames(type, O.editor ? O.editor.getValue() : O.list.templates[type]);
+      for (const [key, input] of Object.entries(inputs)) {
+        if (input === document.activeElement) continue; // don't rewrite what is being typed
+        const text = names[key]?.text || "";
+        input.value = key === "table" ? (S.meta.tables.find((t) => t.tableName === text) || {}).id || "" : text;
+        input.disabled = !names[key];
+      }
+    };
+  }
+  function cancelObjectForm() {
+    if (!confirmLeaveObject()) return;
+    openObject(S.object);
+    renderObjects();
+  }
+  async function saveObject(error, btn) {
+    const form = O.form;
+    if (!form || !O.editor || btn.disabled) return;
+    const sql = O.editor.getValue();
+    const label = OBJECT_TYPES[form.type][0];
+    btn.disabled = true;
+    error.classList.add("hidden");
+    try {
+      await call("db-object-save", form.mode === "create" ? { type: form.type, sql } : { type: form.type, id: form.object.id, sql, base: form.initial });
+    } catch (e) {
+      if (O.form !== form) return toast(e.message, true);
+      btn.disabled = false;
+      error.replaceChildren(ico("err"), el("pre", { text: e.message }));
+      error.classList.remove("hidden");
+      return;
+    }
+    toast(form.mode === "create" ? `${label} created` : "Changes saved");
+    if (O.form !== form) return;
+    // the id can be new (dropped and created again), so find the object by name
+    const before = new Set((O.list?.objects || []).map(objectKey));
+    const names = statementNames(form.type, sql);
+    const name = names.name?.text || form.object?.name;
+    await loadObjects();
+    if (O.form !== form) return;
+    const same = (a, b) => (a || "").toLowerCase() === (b || "").toLowerCase();
+    const candidates = (O.list?.objects || []).filter((o) => o.type === form.type && same(o.name, name) && (!names.schema || same(o.schema, names.schema.text)));
+    const saved = candidates.find((o) => form.object && objectKey(o) === objectKey(form.object)) || candidates.find((o) => !before.has(objectKey(o))) || candidates[0];
+    S.object = saved ? objectKey(saved) : null;
+    O.form = null;
+    writeHash();
+    await openObject(S.object);
+    renderObjects();
+  }
+
+  /* ---------- drop ---------- */
+  function openDropObject() {
+    const d = O.detail;
+    const pop = $("#popover");
+    closeFloating();
+    const sql = el("pre", { class: "ddl" });
+    const cascade = el("input", { type: "checkbox", id: "ob-cascade" });
+    const error = el("div", { class: "field-err", role: "alert" });
+    const show = () => { sql.textContent = d.dropSql + (cascade.checked ? " CASCADE" : "") + ";"; };
+    cascade.onchange = show;
+    show();
+    const entity = d.type === "view" || d.type === "materialized-view" ? entityOf(d) : null;
+    const btn = el("button", { type: "button", class: "btn danger", id: "ob-drop-ok" }, `Drop ${OBJECT_TYPES[d.type][0].toLowerCase()}`);
+    btn.onclick = async () => {
+      btn.disabled = true;
+      error.textContent = "";
+      try {
+        await call("db-object-drop", { type: d.type, id: d.id, cascade: cascade.checked || undefined });
+      } catch (e) {
+        btn.disabled = false;
+        error.textContent = e.message;
+        return;
+      }
+      closeFloating();
+      toast(`Dropped ${d.name}`);
+      if (O.detail === d && !O.form) {
+        S.object = null;
+        writeHash();
+        openObject(null);
+      }
+      loadObjects();
+    };
+    pop.replaceChildren(
+      el("div", { class: "pv-body" },
+        el("div", { class: "imp-head", text: `Drop ${d.name}?` }),
+        el("div", { class: "note", text: "This can't be undone. Studio runs:" }),
+        sql,
+        entity ? el("div", { class: "field-err", text: `The entity ${entity.id} reads this view and will stop working.` }) : null,
+        d.canCascade ? el("label", { class: "check" }, cascade, " Also drop everything that depends on it") : null,
+        error),
+      el("div", { class: "pv-foot" }, el("button", { type: "button", class: "btn", onclick: () => { closeFloating(); $("#ob-drop")?.focus(); } }, "Cancel"), btn));
+    floatingOnClose = null;
+    place(pop, $("#ob-drop"), { width: 380 });
+    pop.querySelector(".pv-foot .btn").focus();
+  }
+  function wireObjects() {
+    $("#ob-search").addEventListener("input", debounce(() => O.list && renderObjects(), 120));
+    $("#ob-schema").onclick = openObjectSchemaMenu;
+    pickerKeys($("#ob-schema"), openObjectSchemaMenu);
+    $("#ob-new").onclick = openNewObjectMenu;
+    $("#ob-refresh").onclick = () => { if (O.form) loadObjects(); else enterObjects(); };
+    $("#ob-list").addEventListener("keydown", (e) => {
+      const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      const items = [...$("#ob-list").querySelectorAll(".ob-item")];
+      const at = items.indexOf(document.activeElement);
+      const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : step && at >= 0 ? at + step : -1;
+      if (!items[next] || at < 0) return;
+      e.preventDefault();
+      items[next].focus();
+    });
   }
 
   /* ================================================================ */
@@ -2932,6 +3412,7 @@
     $("#q-live").onchange = () => enterInsights();
     $("#q-filter").addEventListener("input", debounce(() => loadInsights(), 150));
     wireVisualizer();
+    wireObjects();
 
     document.addEventListener("keydown", onGridKey);
     document.addEventListener("copy", onCopy);
@@ -2939,6 +3420,7 @@
     window.addEventListener("resize", debounce(() => { closeFloating(); if (S.view === "visualizer") drawLines(); if (S.view === "table" && T()) layoutColumns(); }, 100));
     window.addEventListener("hashchange", () => {
       const before = S.table;
+      if (!leaveObjects()) return writeHash(true);
       readHash();
       if (S.table !== before) $("#grid-wrap").scrollTo(0, 0);
       if (!S.table || !T()) S.table = firstTable();
@@ -2949,7 +3431,7 @@
       showView();
       writeHash();
     });
-    window.addEventListener("beforeunload", (e) => { if (hasPending()) { e.preventDefault(); e.returnValue = ""; } });
+    window.addEventListener("beforeunload", (e) => { if (hasPending() || objectFormDirty()) { e.preventDefault(); e.returnValue = ""; } });
   }
   function firstTable() {
     const inSchema = S.meta.tables.filter((t) => !S.schema || schemaOf(t) === S.schema).sort((a, b) => a.tableName.localeCompare(b.tableName));
@@ -2978,7 +3460,6 @@
       $("#sql-run").replaceChildren(ico("play"), " Run");
     }
     readHash();
-    if (S.view === "sql" && !S.caps.sqlEditor) S.view = "table";
     renderSchemas();
     if (!S.table) S.table = firstTable();
     pillsFromFilter();

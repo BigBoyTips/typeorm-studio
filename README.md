@@ -52,7 +52,7 @@ filters them as ObjectIds.
 ### Tables (the Prisma Studio grid)
 - **Sidebar**: a schema picker (each schema with its number of tables) and a
   searchable table list. You can collapse and resize it. The **⋯** button at the top switches between the Studio views
-  (Tables, Visualizer, Console, SQL, Queries). The sun or moon button at the
+  (Tables, Visualizer, Objects, Console, SQL, Queries). The sun or moon button at the
   bottom switches between the light and dark theme.
 - **Toolbar**: sidebar toggle, row search that expands in place, filter menu,
   **Insert row** and refresh. Context buttons appear when needed:
@@ -175,6 +175,34 @@ filters them as ObjectIds.
   match your entities (computed, never executed), plus which migrations have
   run.
 
+### Objects
+![Objects](docs/screenshot-objects.png)
+What lives in the database besides tables, read from its catalog:
+
+| Database | Objects |
+|---|---|
+| PostgreSQL (11+) | Views, materialized views, procedures, functions, triggers, sequences, types, extensions |
+| MySQL, MariaDB | Views, procedures, functions, triggers, events; sequences on MariaDB |
+| SQL Server | Views, procedures, functions, triggers, sequences, types, synonyms, assemblies |
+| SQLite | Views, triggers |
+
+- **Find** an object by name, type or schema, and see its definition, parameters
+  and properties. An assembly shows its files and the procedures that use it.
+- **New** starts from a template. The name, schema and table fields and the
+  statement stay in step.
+- **Edit** changes an object in place where the database can (`CREATE OR
+  REPLACE`, `CREATE OR ALTER`). Otherwise Studio drops it and creates it
+  again, and says so first. If the new version fails, the old one stays. On
+  MySQL, which can't roll this back, Studio tries a routine under a temporary
+  name first, and restores a trigger or event if the new version fails. An
+  object that changed since you opened it isn't overwritten.
+- **Insert call** writes the `CALL`, `EXEC` or `SELECT` that runs a procedure
+  or function into the SQL view, for you to fill in and run.
+- **Drop** shows the statement before it runs. On PostgreSQL it can also drop
+  what depends on the object.
+
+Read-only mode shows objects but can't change them.
+
 ### Console
 ![Console](docs/screenshot-console.png)
 A log of every operation Studio performs: query, insert, update, delete, raw
@@ -183,10 +211,12 @@ SQL. Each entry shows the exact SQL, its parameters and how long it took.
 ### SQL
 ![SQL](docs/screenshot-sql.png)
 - A CodeMirror editor with highlighting for your database's dialect and
-  autocomplete of your tables and columns.
+  autocomplete of your tables and columns, and the names of views, procedures
+  and functions.
 - **Live error checking**: each statement is EXPLAINed, which never executes it.
 - **Run SQL** (Ctrl/⌘+Enter) runs everything, or just the selection.
-- A history and CSV export.
+- A history and CSV export. Opening a statement from another view keeps your
+  draft in the history.
 
 ### Queries
 ![Queries](docs/screenshot-insights.png)
@@ -236,8 +266,8 @@ const app = express();
 app.use("/admin/studio/", createStudioHandler(AppDataSource));
 ```
 
-Options: `readOnly`, `insights` (default `true`), `allowedHosts`, `token`,
-`authenticated`.
+Options: `readOnly`, `insights` (default `true`), `dbObjects` (default
+`true`, the Objects view), `allowedHosts`, `token`, `authenticated`.
 
 Put your app's own authentication in front of the handler, or pass a `token`
 (for example from `createStudioToken()`). With a token, open the page once as
@@ -312,8 +342,10 @@ ways:
 - **Error checking never runs your SQL**: statements are only EXPLAINed (in a
   transaction that is rolled back on Postgres and MySQL), and anything that
   could hide a second statement is skipped.
-- **`--read-only`** turns off writes, SQL filters, the SQL view and resetting
-  Query Insights.
+- **`--read-only`** turns off writes, SQL filters, the SQL view, resetting
+  Query Insights, and creating, editing and dropping database objects. The code
+  of procedures, functions and views stays visible. If the people using Studio
+  shouldn't see it, pass `dbObjects: false`.
 
 - **Errors stay on the server**: in the CLI and `startStudio`, an unexpected failure answers
   `Internal error` and is logged to the console, instead of sending its
@@ -366,6 +398,10 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `insights` | `since?, limit?, includeStudio?, reset?` | `{ totalQueries, queries[] }` |
 | `schema-diff` | none | `{ inSync, up[], down[] }` |
 | `migrations` | none | `{ configured, migrations[] }` |
+| `db-objects` | none | `{ types[], objects[], errors[], truncated, templates }` |
+| `db-object` | `type, id` | the object with `definition, parameters[], returns, properties[], edit, dropSql` |
+| `db-object-save` | `type, sql, id?, base?` | `{ mode }` (creates an object without `id`) |
+| `db-object-drop` | `type, id, cascade?` | `{ sql }` |
 
 Filters are a tree of `ColumnFilter`, `SqlFilter` and `FilterGroup` nodes.
 
