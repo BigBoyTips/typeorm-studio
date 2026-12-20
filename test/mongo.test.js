@@ -61,6 +61,11 @@ const f = (column, operator, value, after = "and") => ({ kind: "ColumnFilter", i
 const g = (filters, after = "and") => ({ kind: "FilterGroup", id: "g", after, filters });
 const q = (extra) => call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 50, ...extra });
 
+test("row-estimates uses the collections' metadata counts", { skip }, async () => {
+  const r = await call({ procedure: "row-estimates" });
+  assert.deepEqual(r, { rows: { Book: 30 }, exact: false });
+});
+
 test("introspect: ObjectId key, dotted embedded paths, Mongo capabilities", { skip }, async () => {
   const r = await call({ procedure: "introspect" });
   assert.equal(r.driver, "mongodb");

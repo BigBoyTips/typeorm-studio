@@ -62,6 +62,17 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/table=user/.test(page.url()), page.url());
   });
 
+  await step("sidebar: row counts beside the tables (exact on SQLite)", async () => {
+    await page.waitForSelector('#tables a:has-text("post") .t-rows');
+    const badge = (name) => page.locator("#tables a", { has: page.locator(`.t-name:text-is("${name}")`) }).locator(".t-rows");
+    // the previous step opened user: its badge is the grid's total
+    const total = (await counter()).match(/of ([\d,]+)/)[1].replace(/,/g, "");
+    assert((await badge("user").textContent()) === total, `${await badge("user").textContent()} vs ${total}`);
+    assert(/^\d+$/.test(await badge("post").textContent()), await badge("post").textContent());
+    assert(!/~/.test(await page.textContent("#tables")), "SQLite counts are exact");
+    assert(/^\d[\d,]* rows?$/.test(await badge("user").getAttribute("title")), await badge("user").getAttribute("title"));
+  });
+
   await step("search expands, highlights matches and clears", async () => {
     await go("#table=post&view=table");
     await page.click("#search-btn");

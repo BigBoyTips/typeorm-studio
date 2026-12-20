@@ -51,7 +51,7 @@ edits and filters them as ObjectIds.
 
 ### Tables (the Prisma Studio grid)
 - **Sidebar**: a schema picker (each schema with its number of tables) and a
-  searchable table list. You can collapse and resize it. The **⋯** button at the top switches between the Studio views
+  searchable table list with each table's row count. You can collapse and resize it. The **⋯** button at the top switches between the Studio views
   (Tables, Visualizer, Objects, Console, SQL, Queries). The sun or moon button at the
   bottom switches between the light and dark theme.
 - **Toolbar**: sidebar toggle, row search that expands in place, filter menu,
@@ -82,6 +82,10 @@ edits and filters them as ObjectIds.
   - true/false and enum: a pick list;
   - dates: a picker that edits in local time, with **Now**.
   - Every editor has **Esc** to cancel and **Set NULL** for nullable columns.
+- **Row counts** beside the table names come from the database's catalog, so
+  they cost no table scan. Estimates show as `~1.2k`. SQLite counts exactly, and
+  so does the open table once its unfiltered page loads. They refresh after
+  you save or delete rows.
 - **Edits are staged** (yellow) and saved together in one transaction.
 - **Insert row** adds a draft row at the top. Each cell shows what will be
   stored if you leave it alone: `(default value)`, `NULL` or `(empty string)`.
@@ -397,6 +401,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `delete` | `table, rows[] (pk)` | `{ affected }` |
 | `raw` | `sql` | `{ rows, rowCount, durationMs }` |
 | `count` | `tables?` | `{ [entity]: number }` |
+| `row-estimates` | none | `{ rows: { [entity]: number }, exact }`: from the catalog without scanning (PostgreSQL `reltuples`, InnoDB `TABLE_ROWS`, SQL Server partition rows, MongoDB `estimatedDocumentCount`); exact `COUNT(*)` on SQLite |
 | `sql-schema` | none | `{ dialect, namespace }` |
 | `sql-lint` | `sql` | `{ diagnostics[] }` |
 | `insights` | `since?, limit?, includeStudio?, reset?` | `{ totalQueries, queries[] }` |
