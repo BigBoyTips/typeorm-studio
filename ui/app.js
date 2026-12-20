@@ -111,6 +111,7 @@
     if (LOGGED.has(procedure)) logOp(procedure, body);
     if (!body.ok) {
       const err = new Error(body.error.message);
+      err.name = body.error.name || "Error";
       err.query = body.error.query;
       throw err;
     }
@@ -2095,18 +2096,42 @@
           for (const c of t.columns) if (!(c.name in out) && isRequired(c) && c.group === "string" && !c.fk) out[c.name] = "";
           return out;
         });
+        const n = rows.length;
         await call("insert", { table: t.id, rows });
+        // saved: if the edits below fail, saving again must not insert these a second time
+        S.newRows = [];
+        S.savedDrafts = (S.savedDrafts || 0) + n;
+        render();
       }
       if (S.edits.size) {
-        const updates = [...S.edits.entries()].map(([ri, changes]) => ({ row: pkOf(S.rows[ri]), changes }));
-        await call("update", { table: t.id, updates });
+        // with the values the edited cells had when loaded, so the server can refuse a save over someone else's change
+        const updates = [...S.edits.entries()].map(([ri, changes]) => ({
+          row: pkOf(S.rows[ri]),
+          changes,
+          original: Object.fromEntries(Object.keys(changes).map((k) => [k, S.rows[ri][k] ?? null])),
+        }));
+        try {
+          await call("update", { table: t.id, updates });
+        } catch (e) {
+          if (e.name !== "EditConflict") throw e;
+          if (!confirm(`${e.message}\n\nOverwrite those changes with your values? Cancel keeps your edits unsaved: refresh to see the current values.`)) {
+            const kept = S.savedDrafts;
+            S.savedDrafts = 0;
+            toast(`${e.message}${kept ? ` The ${plural(kept, "new row")} ${kept === 1 ? "was" : "were"} saved.` : ""}`, true);
+            return;
+          }
+          await call("update", { table: t.id, updates: updates.map(({ row, changes }) => ({ row, changes })) });
+        }
       }
-      const n = pendingRows();
+      const n = pendingRows() + (S.savedDrafts || 0);
+      S.savedDrafts = 0;
       resetPending();
       toast(`Saved ${plural(n, "row")}`);
       await load();
     } catch (e) {
-      toast(e.message, true);
+      const kept = S.savedDrafts;
+      S.savedDrafts = 0;
+      toast(`${e.message}${kept ? ` The ${plural(kept, "new row")} ${kept === 1 ? "was" : "were"} saved.` : ""}`, true);
     } finally {
       btn.disabled = false;
     }
