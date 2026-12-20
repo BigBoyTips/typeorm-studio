@@ -2681,8 +2681,11 @@
         toggle.setAttribute("aria-expanded", String(open));
         sqlBox.classList.toggle("clamp", !open);
       } }, el("span", { class: "chev", text: "›" }), "SQL Query", q.error ? el("span", { class: "err", text: " · failed" }) : null);
+      // a statement with no parameters runs as it is: it can open in the editor
+      const canOpen = S.caps.sqlEditor && !(q.parameters && q.parameters.length);
       return el("div", { class: "op-q" },
         el("div", { class: "op-qhead" }, toggle,
+          canOpen ? el("button", { class: "icon-btn bare op-open", title: isMongo() ? "Open in the Query view" : "Open in the SQL view", "aria-label": "Open in the editor", onclick: () => openSqlWith(q.sql) }, ico("code")) : null,
           el("button", { class: "icon-btn bare", title: "Copy SQL", "aria-label": "Copy SQL", onclick: () => navigator.clipboard.writeText(q.sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"))),
         sqlBox,
         el("div", { class: "lbl", text: "Parameters" }),
@@ -2693,13 +2696,50 @@
       el("div", { class: "op-head" }, ico(op.ok ? "ok" : "err"), `${op.procedure}, ${time(op.at)}`, el("span", { class: "status", text: op.ok ? "Success" : "Error" })),
       op.error ? el("div", { class: "op-err", text: op.error }) : null,
       op.queries.map(query));
+    const shown = consoleShown();
+    const filtered = shown.length !== S.log.length || consoleFilter.errors || !!consoleFilter.q.trim();
+    $("#console-count").textContent = filtered ? `${shown.length} of ${plural(S.log.length, "operation")}` : "";
+    $("#console-download").disabled = !shown.length;
     if (!S.log.length) {
       box.replaceChildren(el("div", { class: "empty-note", text: "Operations Studio runs, and the SQL behind them, appear here." }));
       return;
     }
-    if (append && box.querySelector(".op")) box.append(card(S.log[S.log.length - 1]));
-    else box.replaceChildren(...S.log.map(card));
+    if (!shown.length) {
+      box.replaceChildren(el("div", { class: "empty-note", text: consoleFilter.errors && !consoleFilter.q.trim() ? "No operation has failed." : "No operation matches." }));
+      return;
+    }
+    const last = S.log[S.log.length - 1];
+    if (append && box.querySelector(".op")) { if (shown[shown.length - 1] === last) box.append(card(last)); }
+    else box.replaceChildren(...shown.map(card));
     if (atBottom || !append) box.scrollTop = box.scrollHeight;
+  }
+  /* Console search: text in the procedure, error, SQL or parameters; "errors only" keeps failures. */
+  const consoleFilter = { q: "", errors: false };
+  const opFailed = (op) => !op.ok || op.queries.some((q) => q.error);
+  function consoleShown() {
+    const q = consoleFilter.q.trim().toLowerCase();
+    return S.log.filter((op) => (!consoleFilter.errors || opFailed(op)) && (!q
+      || op.procedure.toLowerCase().includes(q)
+      || (op.error || "").toLowerCase().includes(q)
+      || op.queries.some((x) => x.sql.toLowerCase().includes(q) || (x.error || "").toLowerCase().includes(q) || JSON.stringify(x.parameters ?? []).toLowerCase().includes(q))));
+  }
+  function wireConsole() {
+    $("#console-search").addEventListener("input", debounce((e) => { consoleFilter.q = e.target.value; renderConsole(); }, 150));
+    $("#console-search").addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && e.target.value) { e.preventDefault(); e.stopPropagation(); e.target.value = ""; consoleFilter.q = ""; renderConsole(); }
+    });
+    $("#console-errors").onclick = () => {
+      consoleFilter.errors = !consoleFilter.errors;
+      $("#console-errors").setAttribute("aria-pressed", String(consoleFilter.errors));
+      renderConsole();
+    };
+    $("#console-download").onclick = () => {
+      const ops = consoleShown().map((op) => ({ procedure: op.procedure, at: op.at.toISOString(), ok: op.ok, error: op.error, queries: op.queries }));
+      if (!ops.length) return;
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+      download(`studio-console-${stamp}.json`, JSON.stringify(ops, null, 2), "application/json");
+      toast(`Downloaded ${plural(ops.length, "operation")}`);
+    };
   }
 
   /* ================================================================ */
@@ -3481,6 +3521,7 @@
     $("#sql-history").onclick = openHistoryMenu;
 
     $("#console-clear").onclick = () => { S.log = []; renderConsole(); };
+    wireConsole();
     $("#q-reset").onclick = () => loadInsights(true);
     $("#q-studio").onchange = () => loadInsights();
     $("#q-live").onchange = () => enterInsights();
