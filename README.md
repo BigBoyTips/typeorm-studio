@@ -85,6 +85,11 @@ edits and filters them as ObjectIds.
 - **Edits are staged** (yellow) and saved together in one transaction.
 - **Insert row** adds a draft row at the top. Each cell shows what will be
   stored if you leave it alone: `(default value)`, `NULL` or `(empty string)`.
+- **Generate sample rows** (the arrow beside **Insert row**) adds up to 500 draft
+  rows of plausible values: by column name (emails, names, URLs, titles, phone
+  numbers…) and type (numbers, dates, booleans, enum values, JSON). Foreign keys
+  point at rows that exist, and keys, generated and managed columns are left to
+  the database. Review them, then save.
 - **Spreadsheet keys**: arrow keys, Home/End and PageUp/PageDown move
   between cells. Tab moves out of the grid (inside an open editor it saves and
   moves to the next cell). Typing or Enter starts an edit, Space flips true/false,
