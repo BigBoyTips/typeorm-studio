@@ -722,3 +722,15 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
   .ob-args { grid-template-columns: minmax(0, 1fr) 104px; }
   .ob-arg-name { grid-column: 1 / -1; }
 }
+/* Find in the diagram */
+.viz-find { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px; margin-right: 8px; border: 1px solid var(--border-2); border-radius: 8px; background: var(--bg); color: var(--muted); }
+.viz-find:focus-within { border-color: var(--focus); box-shadow: var(--focus-ring); }
+.viz-find input { width: 180px; border: 0; outline: none; background: transparent; color: var(--fg); }
+.viz-find input::-webkit-search-cancel-button { display: none; }
+#viz-find-count { white-space: nowrap; }
+.erd { transition: opacity .15s; }
+.erd.dim { opacity: .28; }
+.erd.found:not(.sel) { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.erd .row.found .n { color: var(--accent-text); font-weight: 700; }
+#viz-lines path.dim, #viz-lines g.dim { opacity: .15; }
+@media (max-width: 720px) { .viz-find input { width: 110px; } }
