@@ -3369,7 +3369,7 @@
   }
   async function loadInsights(reset = false) {
     try {
-      renderInsights(await call("insights", { includeStudio: $("#q-studio").checked, reset, limit: 300 }));
+      renderInsights(await call("insights", { includeStudio: $("#q-studio").checked, reset, limit: 300, sort: insightsSort() }));
     } catch (e) {
       stopInsightsPolling();
       $("#q-grid").replaceChildren();
@@ -3377,14 +3377,47 @@
       $("#q-empty").textContent = e.message;
     }
   }
+  /** The columns of the Queries table that sort (largest first, on the server, so the top 300 are the right ones). */
+  const INSIGHT_COLUMNS = [
+    ["calls", "count", "Number of calls"],
+    ["total ms", "total", "Time spent in all calls"],
+    ["avg ms", "avg", "Average time per call"],
+    ["p50 ms", null, "Median time of the last 256 calls"],
+    ["p95 ms", "p95", "95th percentile time of the last 256 calls: 1 call in 20 is slower"],
+    ["max ms", "max", "Slowest call"],
+    ["rows", "rows", "Rows returned by all calls"],
+  ];
+  const insightsSort = () => store.get("insights-sort", "total");
+  let shownInsights = [];
+  function sortInsightsBy(key) {
+    store.set("insights-sort", key);
+    loadInsights();
+  }
+  function exportInsights() {
+    if (!shownInsights.length) return;
+    const cols = ["query", "source", "tables", "calls", "total_ms", "avg_ms", "p50_ms", "p95_ms", "min_ms", "max_ms", "rows", "errors", "last_error", "last_seen"];
+    const rows = shownInsights.map((q) => ({
+      query: q.query, source: q.source, tables: q.tables.join(" "), calls: q.count, total_ms: q.duration, avg_ms: Math.round((q.duration / q.count) * 100) / 100,
+      p50_ms: q.p50DurationMs, p95_ms: q.p95DurationMs, min_ms: q.minDurationMs, max_ms: q.maxDurationMs, rows: q.rowsReturned, errors: q.errors, last_error: q.lastError, last_seen: new Date(q.lastSeen).toISOString(),
+    }));
+    download("queries.csv", toCsv(cols, rows, true), "text/csv");
+  }
   function renderInsights(snap) {
     const filter = $("#q-filter").value.trim().toLowerCase();
-    const qs = snap.queries.filter((q) => !filter || q.query.toLowerCase().includes(filter) || q.tables.some((t) => t.toLowerCase().includes(filter)));
+    const errorsOnly = $("#q-errors").checked;
+    const qs = snap.queries.filter((q) => (!filter || q.query.toLowerCase().includes(filter) || q.tables.some((t) => t.toLowerCase().includes(filter))) && (!errorsOnly || q.errors > 0));
+    shownInsights = qs;
+    $("#q-export").disabled = !qs.length;
+    const sort = insightsSort();
+    const th = (label, key, title, cls = "") => key
+      ? el("th", { class: (cls + " sortable" + (sort === key ? " sorted" : "")).trim(), "aria-sort": sort === key ? "descending" : "none", title: `${title}. Click to sort by it, largest first` },
+        el("button", { type: "button", class: "th-sort", "data-sort": key, onclick: () => sortInsightsBy(key) }, label, sort === key ? ico("chevron", "th-ico") : null))
+      : el("th", { class: cls, title, text: label });
     const maxTotal = Math.max(1, ...qs.map((q) => q.duration));
     $("#q-summary").textContent = `${snap.totalQueries.toLocaleString()} queries since ${new Date(snap.since).toLocaleTimeString()}`;
     const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`; };
     $("#q-grid").replaceChildren(
-      el("thead", {}, el("tr", {}, el("th", { text: "query" }), el("th", { text: "tables" }), ...["calls", "total ms", "avg ms", "max ms", "rows"].map((h) => el("th", { class: "num", text: h })), el("th", { text: "last seen" }))),
+      el("thead", {}, el("tr", {}, el("th", { text: "query" }), el("th", { text: "tables" }), ...INSIGHT_COLUMNS.map(([h, key, title]) => th(h, key, title, "num")), th("last seen", "lastSeen", "When it last ran"))),
       el("tbody", {}, qs.map((q) => {
         const avg = q.duration / q.count;
         return el("tr", { class: avg > 100 ? "slow" : "", title: S.caps.sqlEditor ? "Open in the SQL view" : "", onclick: () => { if (S.caps.sqlEditor) openSqlWith(q.query.replace(/\(\?…\)/g, "(?)")); } },
@@ -3395,12 +3428,14 @@
           el("td", { class: "num", text: q.count.toLocaleString() }),
           el("td", { class: "num", text: q.duration.toFixed(1) }),
           el("td", { class: "num avg", text: avg.toFixed(2) }),
+          el("td", { class: "num", text: q.p50DurationMs.toFixed(1) }),
+          el("td", { class: "num p95", text: q.p95DurationMs.toFixed(1) }),
           el("td", { class: "num", text: q.maxDurationMs.toFixed(1) }),
           el("td", { class: "num", text: q.rowsReturned.toLocaleString() }),
           el("td", { class: "muted", text: ago(q.lastSeen) }));
       })));
     $("#q-empty").classList.toggle("hidden", qs.length > 0);
-    $("#q-empty").textContent = snap.queries.length ? "No queries match the filter." : "No queries recorded yet. Queries your app runs through this DataSource appear here when Studio is embedded with createStudioHandler; tick “Include Studio's own queries” to see Studio's.";
+    $("#q-empty").textContent = snap.queries.length ? (errorsOnly && !filter ? "No query has failed." : "No queries match the filter.") : "No queries recorded yet. Queries your app runs through this DataSource appear here when Studio is embedded with createStudioHandler; tick “Include Studio's own queries” to see Studio's.";
   }
 
   /* ================================================================ */
@@ -3483,6 +3518,8 @@
     $("#console-clear").onclick = () => { S.log = []; renderConsole(); };
     $("#q-reset").onclick = () => loadInsights(true);
     $("#q-studio").onchange = () => loadInsights();
+    $("#q-errors").onchange = () => loadInsights();
+    $("#q-export").onclick = exportInsights;
     $("#q-live").onchange = () => enterInsights();
     $("#q-filter").addEventListener("input", debounce(() => loadInsights(), 150));
     wireVisualizer();

@@ -3,5 +3,5 @@ export { createStudioDispatcher, createStudioHandler, createStudioToken, startSt
 export type { StudioHandlerOptions } from "./server";
 export * from "./types";
 export { QueryInsights, studioContext } from "./insights";
-export type { InsightQuery, InsightsSnapshot } from "./insights";
+export type { InsightQuery, InsightSort, InsightsSnapshot } from "./insights";
 export { schemaDiff, migrationStatus } from "./schema";
