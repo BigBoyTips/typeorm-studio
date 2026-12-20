@@ -2256,8 +2256,9 @@
           el("span", { class: "col" }, ico(T().columns.some((x) => x.name === p.column) ? "db" : "link"), p.column),
           el("button", { class: "op" + (p.operator ? "" : " unset"), onclick: () => openOperatorMenu(p) }, p.operator ? opLabel(p.operator) : "Select operator…"),
           p.operator && NO_VALUE.has(p.operator) ? null : el("input", {
-            class: "val", type: c && c.group === "datetime" ? "text" : "text", value: p.value ?? "",
-            placeholder: p.operator === "in" ? "a, b, c" : c && c.group === "datetime" ? "2026-01-31T00:00:00Z" : c && c.group === "boolean" ? "true / false" : "Empty",
+            class: "val" + (c && c.group === "datetime" ? " date" : ""), type: "text", value: p.value ?? "",
+            placeholder: p.operator === "in" ? "a, b, c" : c && c.group === "datetime" ? (c.type === "date" ? "2026-01-31 or today-7d" : "2026-01-31T00:00:00Z or now-7d") : c && c.group === "boolean" ? "true / false" : "Empty",
+            title: c && c.group === "datetime" ? "A date, or a relative one: now, today, yesterday, tomorrow, optionally ± an offset (today-7d, now-2h, today+1mo). Relative dates stay current in saved views and links." : null,
             "aria-label": `Value for ${p.column}`,
             oninput: (e) => { p.value = e.target.value; p.dirty = true; e.target.closest(".pill").classList.add("dirty"); },
             onkeydown: (e) => { if (e.key === "Enter") applyPills(); },
