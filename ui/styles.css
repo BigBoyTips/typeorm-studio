@@ -426,6 +426,14 @@ kbd { font-family: var(--sans); font-size: 11px; font-weight: 600; border: 1px s
 .opt-list { display: flex; flex-direction: column; }
 .opt-list button { text-align: left; border: 0; background: transparent; padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; }
 .opt-list button:hover, .opt-list button.cur { background: var(--bg-3); }
+.fk-box { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 6px; }
+.fk-note { margin: 0 0 4px; }
+.fk-pick { max-height: 220px; overflow: auto; }
+.fk-pick .fk-opt { display: flex; gap: 10px; align-items: baseline; }
+.fk-pick .fk-key { font-family: var(--mono); font-size: 12px; color: var(--fg-2); flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fk-pick .fk-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fk-pick .fk-opt.now .fk-key::after { content: " ✓"; }
+.fk-pick .fk-opt.now { font-weight: 600; }
 .menu { min-width: 260px; max-width: 360px; padding: 0; overflow: hidden; }
 .menu .m-search { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px dashed var(--border-2); color: var(--muted); }
 .menu .m-search input { flex: 1; border: 0; outline: none; background: transparent; }

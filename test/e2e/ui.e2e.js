@@ -193,6 +193,26 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click("#discard-btn");
   });
 
+  await step("foreign-key editor: pick the referenced row by name", async () => {
+    await go("#table=post");
+    const a = await colIndex("authorId");
+    const before = (await cell(0, a).textContent()).trim();
+    await cell(0, a).dblclick();
+    await page.waitForSelector("#popover .fk-opt");
+    assert(/^user · name/.test(await page.textContent("#popover .fk-note")), await page.textContent("#popover .fk-note"));
+    assert((await page.locator("#popover .fk-opt.now").count()) <= 1, "the current row is marked");
+    const [term, want] = before === "3" ? ["turing", "2"] : ["hopper", "3"];
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type(term);
+    await page.waitForFunction((w) => { const o = [...document.querySelectorAll("#popover .fk-opt .fk-key")]; return o.length === 1 && o[0].textContent === w; }, want);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    assert((await cell(0, a).textContent()).trim() === want, await cell(0, a).textContent());
+    assert((await page.textContent("#save-btn")) === "Save 1 row", await page.textContent("#save-btn"));
+    await page.click("#discard-btn");
+    assert((await cell(0, a).textContent()).trim() === before, "discarded");
+  });
+
   await step("row selection: copy as JSON, Delete N rows", async () => {
     await page.locator("#grid tbody td.rowsel").nth(0).click();
     await page.locator("#grid tbody td.rowsel").nth(2).click({ modifiers: ["Shift"] });
