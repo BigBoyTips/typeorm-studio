@@ -193,6 +193,21 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click("#discard-btn");
   });
 
+  await step("copy as SQL INSERT: statements in the database's dialect", async () => {
+    await go("#table=post");
+    await page.click("#grid th.rowsel");
+    const n = Number((await page.textContent("#delete-btn")).match(/Delete (\d+) rows/)?.[1]);
+    assert(n > 1, await page.textContent("#delete-btn"));
+    await page.click("#copy-btn");
+    await page.locator("#menu .m-item", { hasText: "SQL INSERT" }).click();
+    await page.waitForSelector(".toast:has-text('as SQL INSERT')");
+    const sql = await page.evaluate(() => navigator.clipboard.readText());
+    const lines = sql.split("\n");
+    assert(lines.length === n && lines.every((l) => /^INSERT INTO "post" \("id", "title", .*\) VALUES \('[0-9a-f-]{36}', '.*\);$/.test(l)), sql);
+    await page.click("#grid th.rowsel");
+    assert(!(await page.isVisible("#delete-btn")), "selection cleared");
+  });
+
   await step("row selection: copy as JSON, Delete N rows", async () => {
     await page.locator("#grid tbody td.rowsel").nth(0).click();
     await page.locator("#grid tbody td.rowsel").nth(2).click({ modifiers: ["Shift"] });

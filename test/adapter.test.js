@@ -157,6 +157,34 @@ test("insert through FK column, update, set relation null, delete", async () => 
   await assert.rejects(call({ procedure: "update", table: "Book", updates: [{ row: { id: row.id }, changes: { pages: 1 } }] }), /no longer exists/);
 });
 
+test("rows-sql: INSERT statements that recreate the rows, in the dialect's literals", async () => {
+  const tricky = "It's a \\ back\\slash, 'quoted' — ünïcødé ✓";
+  const ins = await call({ procedure: "insert", table: "Book", rows: [{ title: tricky, pages: "7", published: "true", authorId: "1" }, { title: "Plain", authorId: null }] });
+  await call({ procedure: "update", table: "Author", updates: [{ row: { id: 2 }, changes: { meta: '{"q":"it\'s","n":[1,2]}' } }] });
+  const keys = ins.rows.map((r) => ({ id: r.id }));
+  const read = async () => (await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 10, filter: g([f("id", "in", keys.map((k) => String(k.id)).join(","))]), sort: [{ column: "id", direction: "asc" }] })).rows;
+  const before = await read();
+  const out = await call({ procedure: "rows-sql", table: "Book", rows: keys });
+  assert.equal(out.rows, 2);
+  assert.match(out.sql, /^(SET IDENTITY_INSERT .* ON;\n)?INSERT INTO /);
+  await call({ procedure: "delete", table: "Book", rows: keys });
+  assert.equal((await read()).length, 0);
+  // SQL Server's IDENTITY_INSERT lasts one session, so its script runs as one batch.
+  if (DB === "mssql") await ds.query(out.sql);
+  else for (const stmt of out.sql.split("\n")) await ds.query(stmt);
+  const after = await read();
+  assert.deepEqual(after.map((r) => ({ ...r, created: r.created.getTime() })), before.map((r) => ({ ...r, created: r.created.getTime() })));
+  assert.equal(after[0].title, tricky);
+  // JSON with quotes survives too, and the call works in read-only mode
+  const ro = createStudioDispatcher(ds, { readOnly: true });
+  const a = await ro({ procedure: "rows-sql", table: "Author", rows: [{ id: 2 }] });
+  assert.equal(a.ok, true);
+  assert.match(a.result.sql, /it''s/);
+  await assert.rejects(call({ procedure: "rows-sql", table: "Book", rows: [{ id: 999999 }] }), /no longer exists/);
+  await assert.rejects(call({ procedure: "rows-sql", table: "Book", rows: [{ title: "x" }] }), /missing primary key/);
+  await call({ procedure: "delete", table: "Book", rows: keys });
+});
+
 test("read-only mode blocks writes and raw SQL", async () => {
   const ro = createStudioDispatcher(ds, { readOnly: true });
   assert.equal((await ro({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 1 })).ok, true);
