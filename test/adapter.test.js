@@ -33,7 +33,7 @@ const Author = new EntitySchema({
   name: "Author",
   columns: {
     id: { type: Number, primary: true, generated: true },
-    name: { type: String },
+    name: { type: String, comment: "Pen name, as printed on the cover" },
     kind: { type: "simple-enum", enum: ["human", "bot"], default: "human" },
     meta: { type: "simple-json", nullable: true },
   },
@@ -91,6 +91,11 @@ test("introspect exposes entities, FK join columns and relations", async () => {
   const r = await call({ procedure: "introspect" });
   const book = r.tables.find((t) => t.id === "Book");
   assert.deepEqual(book.primaryKeys, ["id"]);
+  const authorT = r.tables.find((t) => t.id === "Author");
+  assert.equal(authorT.comment, null, "EntitySchema has no table comment; @Entity({ comment }) does");
+  assert.equal(authorT.columns.find((c) => c.name === "name").comment, "Pen name, as printed on the cover");
+  assert.equal(authorT.columns.find((c) => c.name === "kind").comment, null);
+  assert.equal(book.comment, null);
   const fk = book.columns.find((c) => c.name === "authorId");
   assert.deepEqual(fk.fk, { entity: "Author", column: "id", relation: "author" });
   const author = r.tables.find((t) => t.id === "Author");
