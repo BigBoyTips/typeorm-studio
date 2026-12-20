@@ -141,6 +141,8 @@
       return { column, direction: direction === "desc" ? "desc" : "asc" };
     });
     try { S.filter = p.get("filter") ? JSON.parse(p.get("filter")) : emptyGroup(); } catch { S.filter = emptyGroup(); }
+    // a row link (Copy link in the row preview) opens its row in the preview once it loads
+    S.openRow = S.view === "table" && p.get("row") === "1";
     // a shared link brings its joined columns along
     if (S.table && p.has("join")) storeJoins(S.table, p.get("join").split(",").filter(Boolean));
   }
@@ -638,6 +640,15 @@
     if (S.focus && S.focus.r >= rowCount()) S.focus = null;
     if (appendFrom >= 0) { renderToolbar(); appendGridRows(appendFrom); renderPager(); }
     else render();
+    if (S.openRow) {
+      S.openRow = false;
+      if (S.rows.length) {
+        S.focus = { r: S.newRows.length, c: 0 };
+        S.anchor = null;
+        paintFocus();
+        if (!(panelShown() && panel.mode === "row")) togglePanelMode("row");
+      } else toast("The linked row no longer exists, or the filter no longer matches it", true);
+    }
   }
 
   function render() {
@@ -1150,6 +1161,7 @@
       el("button", { class: "icon-btn sm", title: "Previous row", "aria-label": "Previous row", disabled: r === 0, onclick: () => stepRowPanel(-1) }, ico("up")),
       el("button", { class: "icon-btn sm", title: "Next row", "aria-label": "Next row", disabled: r === drs.length - 1, onclick: () => stepRowPanel(1) }, ico("down")),
       el("button", { class: "icon-btn sm", title: "Copy row as JSON", "aria-label": "Copy row as JSON", onclick: () => copyPreviewed(dr) }, ico("copy")),
+      dr.kind === "row" && t.primaryKeys.length ? el("button", { class: "icon-btn sm", title: "Copy link to this row", "aria-label": "Copy link to this row", onclick: () => copyRowLink(dr) }, ico("link")) : null,
       close);
     if (held) $("#rp-head").querySelector(`[aria-label="${held}"]`)?.focus();
 
@@ -2138,6 +2150,23 @@
     resetPending();
     writeHash();
     load({ keepCount: true });
+  }
+  /** A link that opens the table filtered to this row (by primary key), with the row in the preview. */
+  function rowLink(dr) {
+    const t = T();
+    const p = new URLSearchParams();
+    if (S.schema) p.set("schema", S.schema);
+    p.set("table", t.tableName);
+    p.set("view", "table");
+    p.set("filter", JSON.stringify(eqFilter(t.primaryKeys.map((k) => [k, cellText(dr.data[k])]))));
+    p.set("row", "1");
+    const url = new URL(location.href);
+    url.searchParams.delete("token"); // never share the access token, even if it is still in the address
+    url.hash = p.toString();
+    return url.toString();
+  }
+  function copyRowLink(dr) {
+    navigator.clipboard.writeText(rowLink(dr)).then(() => toast("Copied a link to this row"), () => toast("Clipboard is not available here", true));
   }
   const eqFilter = (pairs) => ({ kind: "FilterGroup", id: "root", after: "and", filters: pairs.map(([column, value]) => ({ kind: "ColumnFilter", id: uid(), column, operator: "=", value, after: "and" })) });
   const followFk = (c, value) => openTable(c.fk.entity, { filter: eqFilter([[c.fk.column, value]]) });
