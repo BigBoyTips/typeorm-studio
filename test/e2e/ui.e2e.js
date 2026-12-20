@@ -354,6 +354,33 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.locator("#view-sql").isVisible(), "sql view restored");
   });
 
+  await step("export menu: the view as a TypeORM find() call", async () => {
+    const filter = { kind: "FilterGroup", id: "root", after: "and", filters: [
+      { kind: "ColumnFilter", id: "a", column: "published", operator: "=", value: "true", after: "and" },
+      { kind: "ColumnFilter", id: "b", column: "views", operator: ">", value: "100", after: "and" },
+      { kind: "ColumnFilter", id: "c", column: "views", operator: "<", value: "500", after: "or" },
+      { kind: "ColumnFilter", id: "d", column: "authorId", operator: "in", value: "1,2", after: "and" },
+    ] };
+    await go(`#table=post&view=table&sort=views:desc&filter=${encodeURIComponent(JSON.stringify(filter))}&search=post`);
+    await page.reload();
+    await settle(900);
+    await page.click("#export-btn");
+    await page.click("#find-code-item");
+    const code = await page.textContent("#find-code");
+    for (const want of [
+      'import { And, In, LessThan, MoreThan } from "typeorm";',
+      "// Search \"post\" not included",
+      "getRepository(Post).find({",
+      "{ published: true, views: And(MoreThan(100), LessThan(500)) },",
+      "{ author: { id: In([1, 2]) } },",
+      'order: { views: "DESC" },',
+      "take: 25,",
+    ]) assert(code.includes(want), `missing ${want} in\n${code}`);
+    await page.click("#find-code-copy");
+    await settle(200);
+    assert((await page.evaluate(() => navigator.clipboard.readText())) === code, "copied as shown");
+  });
+
   await step("export downloads every matching row as CSV and JSON", async () => {
     await go("#table=post&view=table&search=hamilton&size=10");
     // earlier steps delete rows, so read the count rather than assuming the seed's
