@@ -90,6 +90,13 @@ edits and filters them as ObjectIds.
   moves to the next cell). Typing or Enter starts an edit, Space flips true/false,
   Delete sets NULL, and Shift+arrows select a range. **Ctrl/⌘+C** and
   **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets.
+- **Cell menu**: right-click a cell (or press Shift+F10 or the menu key) to
+  keep only the rows with that value, or leave them out; for an empty cell, to
+  keep only the rows where it is null or not null. The menu also copies the
+  value, the selected cells or the row as JSON, edits the cell, sets it to
+  NULL and opens the row a foreign key points to. Dates, JSON and binary values
+  aren't offered for = filters, because an exact match on them is unreliable.
+  Shift+right-click still opens the browser's own menu.
 - **Rows**: click the left gutter (a checkbox appears on hover) to select a
   row; Shift+click selects a range.
 - **Fit columns**: the **Fit** button sizes every column to its header and the

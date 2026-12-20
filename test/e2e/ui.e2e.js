@@ -119,6 +119,44 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await settle(400);
   });
 
+  await step("cell menu: right-click filters by the value, sets NULL, opens the referenced row", async () => {
+    const pub = await colIndex("published");
+    const value = (await cell(0, pub).textContent()).trim();
+    await cell(0, pub).click({ button: "right" });
+    await page.waitForSelector('#menu [data-act="filter-eq"]');
+    await page.click('#menu [data-act="filter-eq"]');
+    await settle(500);
+    assert((await page.inputValue(".pill input")) === value, "a pill with the cell's value");
+    const only = Number((await counter()).match(/of (\d+)/)[1]);
+    await page.locator(".pill .remove").click();
+    await settle(400);
+    await cell(0, pub).click({ button: "right" });
+    await page.click('#menu [data-act="filter-ne"]');
+    await settle(500);
+    const rest = Number((await counter()).match(/of (\d+)/)[1]);
+    assert(only + rest === 56, `= and ≠ split the rows: ${only} + ${rest}`);
+    await page.locator(".pill .remove").click();
+    await settle(400);
+    // the keyboard opens it too, and Set to NULL stages an edit
+    const body = await colIndex("body");
+    let r = 0;
+    while ((await cell(r, body).textContent()).trim() === "NULL") r++;
+    await cell(r, body).click();
+    await page.keyboard.press("Shift+F10");
+    await page.waitForSelector('#menu [data-act="set-null"]');
+    await page.click('#menu [data-act="set-null"]');
+    assert((await cell(r, body).textContent()).trim() === "NULL", "staged as NULL");
+    assert(await page.isVisible("#discard-btn"), "an edit is pending");
+    await page.click("#discard-btn");
+    const author = await colIndex("authorId");
+    await cell(0, author).click({ button: "right" });
+    await page.click('#menu .m-item:has-text("Open referenced")');
+    await page.waitForFunction(() => /table=user/i.test(location.hash));
+    await settle(500);
+    assert(/of 1 row/.test(await counter()), await counter());
+    await go("#table=post");
+  });
+
   await step("sort and pin from the header controls", async () => {
     const th = page.locator("#grid thead th", { has: page.locator('.name:text-is("views")') });
     await th.hover();

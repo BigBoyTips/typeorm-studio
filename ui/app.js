@@ -1052,7 +1052,83 @@
       const { r, c, dr, gc } = at(td);
       if (dr && gc && cellEditable(dr, gc)) beginEdit(r, c);
     });
+    // right-click: actions for the cell (the browser's own menu stays one Shift+right-click away)
+    grid.addEventListener("contextmenu", (e) => {
+      const td = cellOf(e);
+      if (!td || !gridLayout || e.shiftKey) return;
+      const { r, c, dr, gc } = at(td);
+      if (!dr || !gc || !gc.col) return;
+      e.preventDefault();
+      const range = selectionRange();
+      if (!(range && r >= range.r1 && r <= range.r2 && c >= range.c1 && c <= range.c2)) { S.focus = { r, c }; S.anchor = null; paintFocus(); }
+      $("#grid-wrap").focus({ preventScroll: true });
+      openCellMenu(r, c, td, { x: e.clientX, y: e.clientY });
+    });
     $("#grid-wrap").addEventListener("scroll", onGridScroll, { passive: true });
+  }
+
+  /* ---------- cell menu (right-click, Shift+F10 or the menu key) ---------- */
+  /** Values a cell can be filtered on with = and ≠: not dates (precision), JSON, binary or arrays. */
+  const filterableValue = (c, v) => v !== null && v !== undefined && typeof v !== "object" && !c.isArray && !["datetime", "json", "binary"].includes(c.group);
+  const filterText = (v) => (v === "" ? "(empty string)" : v.length > 40 ? v.slice(0, 40) + "…" : v);
+  function addCellFilter(column, operator, value) {
+    if (!confirmDiscard()) return;
+    S.pills.push({ kind: "ColumnFilter", id: uid(), column, operator, value: NO_VALUE.has(operator) ? null : value, after: "and" });
+    applyPills();
+  }
+  function openCellMenu(r, ci, td, at) {
+    const dr = rowAt(r);
+    const gc = gridLayout?.cols[ci];
+    if (!dr || !gc || !gc.col) return;
+    const c = gc.col;
+    const v = cellValue(dr, c.name);
+    const saved = dr.kind === "row";
+    const item = (icon, label, onclick, extra = {}) => el("button", { class: "m-item", role: "menuitem", onclick: () => { closeFloating(); onclick(); }, ...extra }, ico(icon), el("span", { text: label }));
+    const items = [];
+    if (saved) {
+      if (v === null || v === undefined) {
+        items.push(item("filter", `Only rows where ${c.name} is null`, () => addCellFilter(c.name, "is null")));
+        items.push(item("filter", `Only rows where ${c.name} is not null`, () => addCellFilter(c.name, "is not null")));
+      } else if (filterableValue(c, v)) {
+        const text = String(v);
+        items.push(item("filter", `Only rows where ${c.name} = ${filterText(text)}`, () => addCellFilter(c.name, "=", text), { "data-act": "filter-eq" }));
+        items.push(item("filter", `Exclude ${c.name} = ${filterText(text)}`, () => addCellFilter(c.name, "!=", text), { "data-act": "filter-ne", title: "Rows where it is NULL are left out too" }));
+      } else {
+        items.push(item("filter", `Only rows where ${c.name} is not null`, () => addCellFilter(c.name, "is not null")));
+      }
+    }
+    if (items.length) items.push(el("div", { class: "m-sep" }));
+    const copy = (text, what) => navigator.clipboard.writeText(text).then(() => toast(`Copied ${what}`), () => toast("Clipboard is not available here", true));
+    items.push(item("copy", "Copy value", () => copy(asText(v, c), "value"), { "data-act": "copy-value", disabled: v === undefined }));
+    if (selectionRange()) items.push(item("copy", "Copy selected cells", () => { const t = rangeAsTsv(); if (t !== null) copy(t, "cells"); }));
+    items.push(item("copy", "Copy row as JSON", () => copyPreviewed(dr)));
+    if (cellEditable(dr, gc)) {
+      items.push(el("div", { class: "m-sep" }));
+      items.push(item("edit", "Edit cell", () => beginEdit(r, ci), { "data-act": "edit" }));
+      if (c.nullable && v !== null) items.push(item("x", "Set to NULL", () => { setCell(dr, c.name, null); render(); }, { "data-act": "set-null" }));
+    }
+    if (c.fk && v !== null && v !== undefined && saved) {
+      items.push(el("div", { class: "m-sep" }));
+      items.push(item("arrow", `Open referenced ${c.fk.entity}`, () => followFk(c, v)));
+    }
+    const m = $("#menu");
+    m.replaceChildren(el("div", { class: "m-items", role: "menu", "aria-label": `Actions for ${c.name}` }, items));
+    floatingOnClose = null;
+    place(m, td, { width: 300 });
+    if (at) {
+      // at the pointer, kept inside the window
+      m.style.left = Math.max(8, Math.min(at.x, window.innerWidth - m.offsetWidth - 8)) + "px";
+      m.style.top = Math.max(8, at.y + m.offsetHeight > window.innerHeight - 8 ? at.y - m.offsetHeight : at.y) + "px";
+    }
+    m.querySelector(".m-item:not(:disabled)")?.focus();
+    // arrow keys move through the items, as in the other menus
+    m.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      const all = [...m.querySelectorAll(".m-item:not(:disabled)")];
+      const i = all.indexOf(document.activeElement);
+      all[(i + (e.key === "ArrowDown" ? 1 : all.length - 1)) % all.length]?.focus();
+    });
   }
 
   /* ---------- row preview (right-hand panel) ---------- */
@@ -1595,6 +1671,12 @@
     if (!S.focus) return;
     const dr = rowAt(S.focus.r);
     const gc = gridColumns()[S.focus.c];
+    if (k === "ContextMenu" || (k === "F10" && e.shiftKey)) {
+      e.preventDefault();
+      const td = document.querySelector(`#grid td[data-r="${S.focus.r}"][data-c="${S.focus.c}"]`);
+      if (td) openCellMenu(S.focus.r, S.focus.c, td);
+      return;
+    }
     if (k === "Enter" || k === "F2") { e.preventDefault(); beginEdit(S.focus.r, S.focus.c); return; }
     if (k === " " && !mod && gc && gc.col && gc.col.group === "boolean" && cellEditable(dr, gc)) {
       e.preventDefault();
