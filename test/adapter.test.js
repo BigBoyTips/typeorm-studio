@@ -870,6 +870,64 @@ test("database objects", async (t) => {
       assert.equal((await objects()).filter(ours).length, before.length, "nothing left behind");
     });
 
+    await t.test("SQL Server: an edit keeps QUOTED_IDENTIFIER and ANSI_NULLS", { skip: DB !== "mssql" }, async () => {
+      const settings = async () => (await ds.query("SELECT uses_quoted_identifier AS q, uses_ansi_nulls AS n FROM sys.sql_modules WHERE object_id = OBJECT_ID('old_style')"))[0];
+      // "text" is a string and NULL = NULL is true only with both settings off
+      const body = `CREATE PROCEDURE old_style AS SELECT "it's old" AS word, CASE WHEN NULL = NULL THEN 1 ELSE 0 END AS same`;
+      for (const [flag, on] of [["OFF", false], ["ON", true]]) {
+        const sql = on ? "CREATE PROCEDURE old_style AS SELECT 1 AS word" : body;
+        await ds.query(`SET QUOTED_IDENTIFIER ${flag}; SET ANSI_NULLS ${flag}; DECLARE @s nvarchar(max) = @0; EXEC sys.sp_executesql @s`, [sql]);
+        try {
+          assert.deepEqual(await settings(), { q: on, n: on });
+          const d = await fresh("procedure", "old_style");
+          assert.equal(prop(d, "QUOTED_IDENTIFIER"), on ? undefined : "off");
+          await save("procedure", `${d.edit.sql} -- ${"long ".repeat(2000)}`, { id: d.id });
+          assert.deepEqual(await settings(), { q: on, n: on });
+          if (!on) assert.deepEqual(await ds.query("EXEC old_style"), [{ word: "it's old", same: 1 }]);
+        } finally {
+          await ds.query("DROP PROCEDURE old_style");
+        }
+      }
+      const [{ q, n }] = await ds.query("SELECT SESSIONPROPERTY('QUOTED_IDENTIFIER') AS q, SESSIONPROPERTY('ANSI_NULLS') AS n");
+      assert.deepEqual([q, n], [1, 1], "the app's connections keep their settings");
+    });
+
+    await t.test("MySQL and MariaDB: an edit keeps sql_mode and an event's time zone", { skip: DB !== "mysql" && DB !== "mariadb" }, async () => {
+      const mode = "ANSI_QUOTES,PIPES_AS_CONCAT";
+      const runner = ds.createQueryRunner();
+      await runner.connect();
+      const [old] = await runner.query("SELECT @@SESSION.sql_mode AS m, @@SESSION.time_zone AS z");
+      const names = [["function", "old_style"], ["trigger", "old_trigger"], ["event", "old_event"]];
+      try {
+        await runner.query("SET SESSION sql_mode = ?, SESSION time_zone = '+07:00'", [mode]);
+        await runner.query(`CREATE FUNCTION old_style(a VARCHAR(9), b VARCHAR(9)) RETURNS VARCHAR(20) DETERMINISTIC RETURN "a" || "b"`);
+        await runner.query(`CREATE TRIGGER old_trigger BEFORE INSERT ON book FOR EACH ROW SET NEW."title" = NEW.title || ''`);
+        await runner.query(`CREATE EVENT old_event ON SCHEDULE EVERY 1 DAY DISABLE DO DELETE FROM "book" WHERE id = 0`);
+      } finally {
+        await runner.query("SET SESSION sql_mode = ?, SESSION time_zone = ?", [old.m, old.z]);
+        await runner.release();
+      }
+      try {
+        for (const [type, name] of names) {
+          const before = await fresh(type, name);
+          assert.equal(prop(before, "SQL mode").replace(/\s/g, "").split(",").sort().join(), mode.split(",").sort().join(), type);
+          await save(type, before.edit.sql, { id: before.id, base: before.edit.sql });
+          const after = await fresh(type, name);
+          assert.equal(prop(after, "SQL mode"), prop(before, "SQL mode"), type);
+          assert.equal(after.definition, before.definition);
+          if (type === "event") assert.equal(prop(after, "Time zone"), "+07:00");
+          await assert.rejects(save(type, `${after.edit.sql} !! broken`, { id: after.id }), undefined, type);
+          assert.equal(prop(await fresh(type, name), "SQL mode"), prop(before, "SQL mode"), `${type} restored`);
+        }
+        assert.equal((await ds.query("SELECT old_style('x', 'y') AS v"))[0].v, "xy");
+        // every pooled connection, as edits may have used any of them
+        const sessions = await Promise.all(Array.from({ length: 10 }, () => ds.query("SELECT @@SESSION.sql_mode AS m, @@SESSION.time_zone AS z, SLEEP(0.05) AS s")));
+        for (const [s] of sessions) assert.deepEqual([s.m, s.z], [old.m, old.z], "the app's connections keep their settings");
+      } finally {
+        for (const [type, name] of names) await ds.query(`DROP ${type.toUpperCase()} IF EXISTS ${name}`);
+      }
+    });
+
     await t.test("suggested ALTER statements work", { skip: DB === "sqlite" || DB === "mysql" }, async () => {
       let altered = 0;
       for (const o of (await objects()).filter(ours)) {
