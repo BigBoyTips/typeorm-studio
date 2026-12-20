@@ -171,6 +171,9 @@ edits and filters them as ObjectIds.
 - **Table details**: click a card to see its columns, relations and the tables
   that reference it in a side panel. The card and its lines are highlighted,
   and clicking a related table moves the diagram to it. Esc closes the panel.
+- **Export**: save the diagram as **SVG** (vector, for docs and design
+  reviews) or **PNG** (2×), drawn as it's laid out on screen and in the
+  current theme.
 - **Schema drift**: the SQL that `synchronize` would run to make the database
   match your entities (computed, never executed), plus which migrations have
   run.
