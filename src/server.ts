@@ -7,7 +7,7 @@ import type { DataSource } from "typeorm";
 import { MAX_PAGE_SIZE, StudioError, TypeormStudioAdapter } from "./adapter";
 import { CapturedQuery, QueryInsights, studioContext } from "./insights";
 import { MongoStudioAdapter } from "./mongo";
-import { describeDbObject, dropDbObject, listDbObjects, saveDbObject, supportsDbObjects } from "./objects";
+import { describeDbObject, dropDbObject, listDbObjects, runDbObject, saveDbObject, supportsDbObjects } from "./objects";
 import { migrationStatus, schemaDiff } from "./schema";
 import type { ColumnFilter, ExportResult, FilterGroup, QueryDetails, SortOrderItem, StudioRequest, StudioResponse } from "./types";
 
@@ -195,6 +195,9 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       case "db-object-save":
         assertDbObjects();
         return saveDbObject(dataSource, req);
+      case "db-object-run":
+        assertDbObjects();
+        return runDbObject(dataSource, req.type, req.id, req.args);
       case "db-object-drop":
         assertDbObjects();
         return dropDbObject(dataSource, req.type, req.id, req.cascade === true);

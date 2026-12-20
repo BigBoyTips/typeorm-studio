@@ -1,6 +1,7 @@
 import type { DataSource, QueryRunner } from "typeorm";
 import { StudioError } from "./adapter";
-import type { DbObject, DbObjectDetails, DbObjectEdit, DbObjectList, DbObjectParameter, DbObjectType } from "./types";
+import { logStudioOperation } from "./insights";
+import type { DbObject, DbObjectArgument, DbObjectDetails, DbObjectEdit, DbObjectList, DbObjectParameter, DbObjectRunResult, DbObjectType } from "./types";
 
 /**
  * Database objects that entity metadata doesn't know about (views, procedures, functions,
@@ -17,6 +18,8 @@ export const MAX_OBJECTS_PER_TYPE = 5000;
 type Row = Record<string, unknown>;
 type Details = Partial<Pick<DbObjectDetails, "definition" | "definitionNote" | "parameters" | "returns" | "properties" | "edit">>;
 
+type RunResult = Omit<DbObjectRunResult, "durationMs">;
+
 interface CatalogReader {
   types(): Promise<DbObjectType[]>;
   /** Every object of a type, or only the one with this id. */
@@ -24,6 +27,8 @@ interface CatalogReader {
   describe(o: DbObject): Promise<Details>;
   templates: Partial<Record<DbObjectType, string>>;
   dropSql(o: DbObject): string;
+  /** Run a procedure or function. Values are bound, never written into the statement. */
+  run?(o: DbObjectDetails, args: DbObjectArgument[]): Promise<RunResult>;
   /** A statement that runs a procedure or function, with NULL for every argument. */
   callSql?(o: DbObject, parameters: DbObjectParameter[], returns: string | null): string | null;
   canCascade?: boolean;
@@ -36,6 +41,8 @@ interface CatalogReader {
 const replaceWith = (sql: string, note: string | null = null): DbObjectEdit => ({ sql, mode: "replace", note });
 const recreateWith = (sql: string, note: string | null = null): DbObjectEdit => ({ sql, mode: "recreate", note });
 const alterWith = (sql: string): DbObjectEdit => ({ sql, mode: "alter", note: "There is no source to edit, so change it with an ALTER statement." });
+
+const isRow = (r: unknown): r is Row => !!r && typeof r === "object" && !Array.isArray(r);
 
 /** One argument per line with its parameter in a comment, or `()`. */
 function callArguments(args: { value: string; about: string }[]): string {
@@ -237,6 +244,7 @@ function postgresReader(ds: DataSource): CatalogReader {
         type: `${p.mode === "v" ? "VARIADIC " : ""}${p.type}`,
         mode: modes[String(p.mode)] ?? "in",
         default: text(p.value),
+        optional: p.value !== null,
       })),
       properties: props([
         ["Language", r.language],
@@ -305,6 +313,25 @@ function postgresReader(ds: DataSource): CatalogReader {
       extension: "CREATE EXTENSION extension_name;",
     },
     canCascade: true,
+    async run(o, args) {
+      const procedure = o.type === "procedure";
+      const values: (string | null)[] = [];
+      const list: string[] = [];
+      o.parameters.forEach((p, i) => {
+        const type = p.type.replace(/^VARIADIC /, "");
+        if (p.mode === "out") {
+          if (procedure) list.push(`NULL::${type}`);
+          return;
+        }
+        const arg = args[i];
+        // The default is written out (it is the catalog's own expression): leaving the argument out
+        // could call another overload, and naming the ones after it doesn't work with VARIADIC.
+        const value = "useDefault" in arg ? `(${p.default})` : `$${values.push(arg.value)}`;
+        list.push(`${type === p.type ? "" : "VARIADIC "}${value}::${type}`);
+      });
+      const rows: unknown = await ds.query(`${procedure ? "CALL" : "SELECT * FROM"} ${qualified(o)}(${list.join(", ")})`, values);
+      return { sets: Array.isArray(rows) && rows.length ? [rows.filter(isRow)] : [], out: [], affected: null };
+    },
     callSql(o, parameters, returns) {
       // aggregates and window functions need a table, and triggers run by themselves
       if (o.detail === "aggregate" || o.detail === "window" || returns === "trigger" || returns === "event_trigger") return null;
@@ -477,6 +504,7 @@ function mysqlReader(ds: DataSource): CatalogReader {
             type: text(p.type) ?? "",
             mode: (text(p.mode)?.toLowerCase() ?? "in") as DbObjectParameter["mode"],
             default: null,
+            optional: false,
           })),
           properties: props([
             ["Definer", r.definer],
@@ -543,6 +571,35 @@ function mysqlReader(ds: DataSource): CatalogReader {
       sequence: "CREATE SEQUENCE new_sequence START WITH 1 INCREMENT BY 1;",
     },
     dropSql: (o) => `DROP ${o.type.toUpperCase()} ${quote(o.schema!)}.${quote(o.name)}`,
+    async run(o, args) {
+      const name = `${quote(o.schema!)}.${quote(o.name)}`;
+      const value = (i: number) => (args[i] as { value: string | null }).value;
+      if (o.type === "function") {
+        const rows = await query(`SELECT ${name}(${args.map(() => "?").join(", ")}) AS result`, args.map((_a, i) => value(i)));
+        return { sets: [rows], out: [], affected: null };
+      }
+      // output parameters need variables, which belong to one connection
+      const outs = o.parameters.map((p, i) => ({ p, i, variable: `@studio_out_${i}` })).filter(({ p }) => p.mode !== "in");
+      const runner = ds.createQueryRunner();
+      try {
+        await runner.connect();
+        for (const { p, i, variable } of outs) await runner.query(`SET ${variable} = ?`, [p.mode === "inout" ? value(i) : null]);
+        const list = o.parameters.map((p, i) => (p.mode === "in" ? "?" : `@studio_out_${i}`));
+        const result: unknown = await runner.query(`CALL ${name}(${list.join(", ")})`, o.parameters.flatMap((p, i) => (p.mode === "in" ? [value(i)] : [])));
+        // [rows, rows, …, header], or only the header when nothing is selected
+        const parts: unknown[] = Array.isArray(result) ? result : [result];
+        const header = parts.find((x) => isRow(x) && "affectedRows" in x) as { affectedRows?: number } | undefined;
+        const [values] = outs.length ? ((await runner.query(`SELECT ${outs.map(({ variable, i }) => `${variable} AS v${i}`).join(", ")}`)) as Row[]) : [{}];
+        return {
+          sets: parts.filter((x): x is unknown[] => Array.isArray(x)).map((set) => set.filter(isRow)),
+          out: outs.map(({ p, i }) => ({ name: p.name, value: values[`v${i}`] })),
+          affected: header?.affectedRows ?? null,
+        };
+      } finally {
+        if (outs.length) await runner.query(`SET ${outs.map(({ variable }) => `${variable} = NULL`).join(", ")}`).catch(() => undefined);
+        await runner.release();
+      }
+    },
     callSql(o, parameters) {
       const name = `${quote(o.schema!)}.${quote(o.name)}`;
       const args = parameters.map((p) => ({
@@ -667,6 +724,24 @@ function mssqlReader(ds: DataSource): CatalogReader {
     }
   }
 
+  /** Run a batch and get every result set: TypeORM's own query() returns only the first. */
+  async function batch(sql: string, inputs: { name: string; value: string | null }[]) {
+    type Result = { recordsets: Row[][]; rowsAffected: number[] };
+    type Request = { input(name: string, value: string | null): Request; query(sql: string): Promise<Result> };
+    const driver = ds.driver as unknown as { mssql: { Request: new (pool: unknown) => Request }; master: unknown };
+    const request = new driver.mssql.Request(driver.master);
+    for (const i of inputs) request.input(i.name, i.value);
+    const started = performance.now();
+    try {
+      const result = await request.query(sql);
+      logStudioOperation(sql, performance.now() - started, null);
+      return result;
+    } catch (e) {
+      logStudioOperation(sql, performance.now() - started, (e as Error).message);
+      throw e;
+    }
+  }
+
   async function dates(o: DbObject) {
     const [r] = await query("SELECT create_date AS created, modify_date AS changed FROM sys.objects WHERE object_id = CAST(@0 AS int)", [o.id]);
     return props([["Created", r?.created], ["Changed", r?.changed]]);
@@ -690,6 +765,7 @@ function mssqlReader(ds: DataSource): CatalogReader {
         // T-SQL OUTPUT parameters also accept an input value
         mode: p.is_output ? "inout" : "in",
         default: null,
+        optional: "unknown",
       })),
       properties: [...(src.properties ?? []), ...(await dates(o))],
     };
@@ -829,6 +905,32 @@ function mssqlReader(ds: DataSource): CatalogReader {
       type: "CREATE TYPE dbo.new_type FROM nvarchar(50) NOT NULL;",
       synonym: "CREATE SYNONYM dbo.new_synonym FOR dbo.table_name;",
       assembly: "-- FROM takes a path on the database server, or the DLL's bytes as 0x…\nCREATE ASSEMBLY new_assembly\nFROM 'C:\\path\\to\\assembly.dll'\nWITH PERMISSION_SET = SAFE;",
+    },
+    async run(o, args) {
+      const given = (i: number) => !("useDefault" in args[i]);
+      const inputs = args.flatMap((a, i) => ("useDefault" in a ? [] : [{ name: `studio_${i}`, value: a.value }]));
+      if (o.type === "function") {
+        const list = o.parameters.map((_p, i) => (given(i) ? `@studio_${i}` : "DEFAULT")).join(", ");
+        const r = await batch(o.returns === "TABLE" ? `SELECT * FROM ${qualified(o)}(${list})` : `SELECT ${qualified(o)}(${list}) AS result`, inputs);
+        return { sets: r.recordsets, out: [], affected: null };
+      }
+      const outs = o.parameters.map((p, i) => ({ p, i })).filter(({ p, i }) => p.mode !== "in" && given(i));
+      const sql = [
+        "DECLARE @studio_code int;",
+        ...outs.map(({ p, i }) => `DECLARE @studio_out_${i} ${p.type} = @studio_${i};`),
+        `EXEC @studio_code = ${qualified(o)} ${o.parameters
+          .flatMap((p, i) => (!given(i) ? [] : [`${p.name} = ${p.mode === "in" ? `@studio_${i}` : `@studio_out_${i} OUTPUT`}`]))
+          .join(", ")};`,
+        `SELECT @studio_code AS code${outs.map(({ i }) => `, @studio_out_${i} AS v${i}`).join("")};`,
+      ].join("\n");
+      const r = await batch(sql, inputs);
+      const last = r.recordsets[r.recordsets.length - 1][0];
+      const affected = r.rowsAffected.slice(0, -1); // the last count is our own SELECT
+      return {
+        sets: r.recordsets.slice(0, -1),
+        out: [...outs.map(({ p, i }) => ({ name: p.name, value: last[`v${i}`] })), ...(last.code ? [{ name: "Return code", value: last.code }] : [])],
+        affected: affected.length ? affected[affected.length - 1] : null,
+      };
     },
     callSql(o, parameters, returns) {
       if (o.detail === "CLR aggregate") return null;
@@ -1021,6 +1123,31 @@ export async function saveDbObject(
   else if (mode === "replace" && r.replace) await r.replace(current, req.sql);
   else await run();
   return { mode };
+}
+
+/** Run a procedure or function. What it changes is kept: there is no transaction around it. */
+export async function runDbObject(ds: DataSource, type: DbObjectType, id: string, args: DbObjectArgument[]): Promise<DbObjectRunResult> {
+  const r = reader(ds);
+  const o = await describe(r, type, id);
+  if (!o.callSql || !r.run) throw new StudioError(`Studio can't run this ${label(type)}`);
+  if (!Array.isArray(args) || args.length !== o.parameters.length) {
+    throw new StudioError(`Expected ${o.parameters.length} arguments. If the ${label(type)} changed, reload it.`);
+  }
+  o.parameters.forEach((p, i) => {
+    const arg = args[i] as { value?: unknown; useDefault?: unknown } | null;
+    if (arg?.useDefault === true) {
+      if (!p.optional) throw new StudioError(`${p.name || `Argument ${i + 1}`} has no default`);
+    } else if (!arg || "useDefault" in arg || !(arg.value === null || typeof arg.value === "string")) {
+      throw new StudioError(`${p.name || `Argument ${i + 1}`} needs a text value, null or its default`);
+    }
+  });
+  const started = performance.now();
+  try {
+    const result = await r.run(o, args);
+    return { ...result, durationMs: Math.round(performance.now() - started) };
+  } catch (e) {
+    throw new StudioError((e as Error).message);
+  }
 }
 
 /** Drop an object. Without `cascade`, the database refuses while others depend on it. */
