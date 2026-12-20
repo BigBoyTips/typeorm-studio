@@ -19,6 +19,11 @@ async function main() {
       });
     }
   }
+  // for the Objects view; dropped by the next synchronize(true)
+  await AppDataSource.query("CREATE VIEW popular_post AS SELECT title, views FROM post WHERE views > 100");
+  if (AppDataSource.options.type === "better-sqlite3") {
+    await AppDataSource.query("CREATE TRIGGER post_views_positive BEFORE UPDATE ON post WHEN NEW.views < 0 BEGIN SELECT RAISE(ABORT, 'views can''t be negative'); END");
+  }
   console.log("seeded");
   await AppDataSource.destroy();
 }

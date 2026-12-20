@@ -27,3 +27,24 @@ jobs:
       - run: npm test
       - name: Check the package contents
         run: npm pack --dry-run
+
+  # The catalog queries and the SQL dialects differ per database, so SQLite alone isn't enough.
+  databases:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [postgres, mysql]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: npm run build
+      - run: docker compose up -d --wait ${{ matrix.db }}
+      - run: npm run test:${{ matrix.db }}

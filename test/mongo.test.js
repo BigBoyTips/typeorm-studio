@@ -75,6 +75,7 @@ test("introspect: ObjectId key, dotted embedded paths, Mongo capabilities", { sk
   assert.equal(r.capabilities.queryLanguage, "mongodb");
   assert.equal(r.capabilities.insights, false);
   assert.equal(r.capabilities.schemaDiff, false);
+  assert.equal(r.capabilities.dbObjects, false);
   assert.equal(r.capabilities.sqlEditor, true);
 });
 

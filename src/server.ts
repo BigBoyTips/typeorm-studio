@@ -7,6 +7,7 @@ import type { DataSource } from "typeorm";
 import { MAX_PAGE_SIZE, StudioError, TypeormStudioAdapter } from "./adapter";
 import { CapturedQuery, QueryInsights, studioContext } from "./insights";
 import { MongoStudioAdapter } from "./mongo";
+import { describeDbObject, dropDbObject, listDbObjects, saveDbObject, supportsDbObjects } from "./objects";
 import { migrationStatus, schemaDiff } from "./schema";
 import type { ColumnFilter, ExportResult, FilterGroup, QueryDetails, SortOrderItem, StudioRequest, StudioResponse } from "./types";
 
@@ -38,6 +39,12 @@ export interface StudioHandlerOptions {
   readOnly?: boolean;
   /** Record queries for the Query Insights view (default true). */
   insights?: boolean;
+  /**
+   * Show views, procedures, functions, triggers and other database objects with their
+   * definitions, also in read-only mode (default true). Turn it off when the people who
+   * use Studio shouldn't see that code.
+   */
+  dbObjects?: boolean;
   /**
    * Host names Studio answers to, as DNS-rebinding protection. By default only `localhost`,
    * `*.localhost` and IP addresses are accepted. List the names you serve Studio under
@@ -101,7 +108,7 @@ const LOCKED_PAGE = `<!doctype html><meta charset="utf-8"><title>TypeORM Studio<
 <h1 style="font-size:1.25rem">This Studio needs its access token</h1>
 <p>Open the link that <code>typeorm-studio</code> printed in your terminal. It ends with <code>?token=…</code>.</p>`;
 
-const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "insights", "schema-diff", "migrations"]);
+const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "insights", "schema-diff", "migrations", "db-objects", "db-object"]);
 
 /** Most rows one `export` request returns; the result says when it stopped early. */
 export const EXPORT_MAX_ROWS = 100_000;
@@ -117,6 +124,11 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
   const recorder = QueryInsights.shared(dataSource);
   if (options.insights !== false) recorder.enabled = true;
   const insights = options.insights === false ? null : recorder;
+
+  const dbObjects = options.dbObjects !== false && supportsDbObjects(dataSource);
+  const assertDbObjects = () => {
+    if (!dbObjects) throw new StudioError(options.dbObjects === false ? "Database objects are disabled" : `Database objects are not available for ${dataSource.options.type}`);
+  };
 
   async function handle(req: StudioRequest): Promise<unknown> {
     if (options.readOnly && !READ_ONLY_PROCEDURES.has(req.procedure)) {
@@ -136,6 +148,10 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
             // MongoDB operations bypass QueryRunner.query, so there is no app traffic to record.
             insights: !!insights && !mongo,
             schemaDiff: !mongo,
+            /** Views, procedures, functions, triggers… from the database catalog. */
+            dbObjects,
+            /** Create, edit and drop them. */
+            dbObjectsEdit: dbObjects && !options.readOnly,
             fullTableSearch: true,
             /** Columns of related rows (LEFT JOIN through to-one relations) in the table view. */
             joinedColumns: !mongo,
@@ -170,6 +186,18 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         return schemaDiff(dataSource);
       case "migrations":
         return migrationStatus(dataSource);
+      case "db-objects":
+        assertDbObjects();
+        return listDbObjects(dataSource);
+      case "db-object":
+        assertDbObjects();
+        return describeDbObject(dataSource, req.type, req.id);
+      case "db-object-save":
+        assertDbObjects();
+        return saveDbObject(dataSource, req);
+      case "db-object-drop":
+        assertDbObjects();
+        return dropDbObject(dataSource, req.type, req.id, req.cascade === true);
       default:
         throw new StudioError(`Unknown procedure "${(req as { procedure: string }).procedure}"`);
     }
