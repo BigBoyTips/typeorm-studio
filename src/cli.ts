@@ -20,13 +20,15 @@ Options:
                            addresses always work; other names are refused to block DNS
                            rebinding. ".example.com" also allows its subdomains.
       --read-only          Disable edits and the SQL console
+      --run-timeout <s>    Stop a procedure or function run from the Objects view
+                           after this many seconds (default: no limit)
       --no-token           Don't require the access token in the printed link
                            (anyone who can reach the port can then use Studio)
   -h, --help              Show help
 `;
 
 function parseArgs(argv: string[]) {
-  const out: { dataSource?: string; port: number; host: string; readOnly: boolean; allowedHosts: string[]; token: boolean } = {
+  const out: { dataSource?: string; port: number; host: string; readOnly: boolean; allowedHosts: string[]; token: boolean; runTimeoutMs?: number } = {
     port: 5555,
     host: "127.0.0.1",
     readOnly: false,
@@ -43,6 +45,14 @@ function parseArgs(argv: string[]) {
     else if (a === "--host") out.host = argv[++i];
     else if (a === "--read-only") out.readOnly = true;
     else if (a === "--no-token") out.token = false;
+    else if (a === "--run-timeout") {
+      const seconds = Number(argv[++i]);
+      if (!(seconds > 0)) {
+        console.error(`--run-timeout takes a number of seconds above 0\n\n${HELP}`);
+        process.exit(1);
+      }
+      out.runTimeoutMs = Math.round(seconds * 1000);
+    }
     else if (a === "--allowed-host" || a === "--allowed-hosts") out.allowedHosts.push(...String(argv[++i] ?? "").split(",").map((h) => h.trim()).filter(Boolean));
     else {
       console.error(`Unknown argument ${a}\n\n${HELP}`);
@@ -91,7 +101,7 @@ async function main() {
   const ds = await loadDataSource(args.dataSource);
   if (!ds.isInitialized) await ds.initialize();
   const token = args.token ? createStudioToken() : undefined;
-  const server = await startStudio(ds, { port: args.port, host: args.host, readOnly: args.readOnly, allowedHosts: args.allowedHosts, token });
+  const server = await startStudio(ds, { port: args.port, host: args.host, readOnly: args.readOnly, allowedHosts: args.allowedHosts, token, runTimeoutMs: args.runTimeoutMs });
   if (!["127.0.0.1", "localhost", "::1"].includes(args.host)) {
     console.warn(
       `Warning: Studio is listening on ${args.host}. Anyone who can reach this address${token ? " and has the link" : ""} can read and change your database${args.readOnly ? "" : " and run SQL"}. Put authentication in front of it or use --read-only.`,
