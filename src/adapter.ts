@@ -10,10 +10,13 @@ import type {
   IntrospectResult,
   QueryDetails,
   QueryResult,
+  RawResult,
+  RawStatementResult,
   StudioColumn,
   StudioRelation,
   StudioTable,
 } from "./types";
+import { logStudioOperation } from "./insights";
 import { projectRequire } from "./project-require";
 
 export class StudioError extends Error {
@@ -813,23 +816,116 @@ export class TypeormStudioAdapter {
 
   /* ---------- raw SQL console ---------- */
 
-  async raw(sql: string) {
+  /**
+   * Run SQL from the SQL view. A script runs statement by statement on one connection, so session
+   * state (SET, variables, temporary tables) carries over, and every statement's result comes back.
+   * SQL Server runs it as one batch, whose variables span its statements, and returns every result
+   * set. A transaction the script leaves open is rolled back, so the connection goes back to the
+   * pool clean. A single statement that fails throws; in a script, the results so far come back
+   * with the failed statement's `error`, and nothing after it runs.
+   */
+  async raw(sql: string): Promise<RawResult> {
     const started = Date.now();
+    const t = this.dataSource.options.type;
+    if (t === "mssql") return this.mssqlRaw(sql);
+    const pg = /postgres|cockroach/.test(t);
+    // A routine's body holds statements of its own: such text goes as written, as before.
+    // PostgreSQL quotes bodies, except the SQL-standard BEGIN ATOMIC ones.
+    const whole = pg ? /\bbegin\s+atomic\b/i.test(sql) : definesRoutine(sql);
+    const parts = whole ? [] : splitStatements(sql, /mysql|mariadb/.test(t)).filter((s) => hasCode(s.text));
+    const statements = parts.length > 1 ? parts : [{ text: sql, from: 0, to: sql.length, leading: 0 }];
+    const runner = this.dataSource.createQueryRunner();
+    const results: RawStatementResult[] = [];
+    let note: string | null = null;
     try {
-      const result = await this.dataSource.query(sql);
-      // MySQL answers CALL with [rows of the first result set, …, header], and TypeORM answers
-      // UPDATE and DELETE on PostgreSQL with [returned rows, affected count]
-      const nested = Array.isArray(result) && Array.isArray(result[0]);
-      const list: unknown[] | null = nested ? result[0] : Array.isArray(result) ? result : null;
-      const affected = nested && typeof result[1] === "number" ? (result[1] as number) : null;
-      return {
-        rows: (list ?? []).filter((r) => r && typeof r === "object" && !Array.isArray(r)),
-        rowCount: affected ?? (list ? list.length : Number((result as { affectedRows?: number })?.affectedRows ?? 0)),
-        durationMs: Date.now() - started,
-      };
+      await runner.connect();
+      for (const s of statements) {
+        const t0 = Date.now();
+        const base = { statement: s.text.trim(), from: s.from + s.leading, to: s.to };
+        try {
+          // a structured result also counts the rows an INSERT changed
+          const r = (await runner.query(s.text, [], true)) as { records?: unknown; affected?: number };
+          results.push({ ...base, ...rawRows(r.records, r.affected), durationMs: Date.now() - t0, error: null });
+        } catch (e) {
+          if (statements.length === 1) throw new StudioError((e as Error).message, sql);
+          results.push({ ...base, rows: [], rowCount: 0, durationMs: Date.now() - t0, error: (e as Error).message });
+          break;
+        }
+      }
+    } finally {
+      note = await this.endOpenTransaction(runner, sql).catch(() => null);
+      await runner.release().catch(() => undefined);
+    }
+    const last = results[results.length - 1];
+    const failed = results.find((r) => r.error);
+    return {
+      rows: last.rows,
+      rowCount: last.rowCount,
+      durationMs: Date.now() - started,
+      results,
+      error: failed ? failed.error : null,
+      note,
+    };
+  }
+
+  /** SQL Server: the text as one batch, with every result set. TypeORM's query() returns only the first. */
+  private async mssqlRaw(sql: string): Promise<RawResult> {
+    type Result = { recordsets?: Record<string, unknown>[][]; rowsAffected?: number[] };
+    const driver = this.dataSource.driver as unknown as { mssql: { Request: new (pool: unknown) => { query(sql: string): Promise<Result> } }; master: unknown };
+    const started = Date.now();
+    let r: Result;
+    try {
+      r = await new driver.mssql.Request(driver.master).query(sql);
+      logStudioOperation(sql, Date.now() - started, null);
     } catch (e) {
+      logStudioOperation(sql, Date.now() - started, (e as Error).message);
       throw new StudioError((e as Error).message, sql);
     }
+    const durationMs = Date.now() - started;
+    const affected = (r.rowsAffected ?? []).reduce((n, x) => n + x, 0);
+    const sets = r.recordsets ?? [];
+    const results: RawStatementResult[] = sets.length
+      ? sets.map((rows) => ({ statement: null, from: null, to: null, rows, rowCount: rows.length, durationMs, error: null }))
+      : [{ statement: null, from: null, to: null, rows: [], rowCount: affected, durationMs, error: null }];
+    const last = results[results.length - 1];
+    return { rows: last.rows, rowCount: last.rowCount, durationMs, results, error: null, note: null };
+  }
+
+  /**
+   * Roll back what a script left open (BEGIN without COMMIT, a failed statement inside one, or
+   * autocommit turned off), so the pooled connection doesn't carry it into the app's queries.
+   * Says so when there was something to roll back.
+   */
+  private async endOpenTransaction(runner: QueryRunner, sql: string): Promise<string | null> {
+    const t = this.dataSource.options.type;
+    const said = "The script left a transaction open, so Studio rolled it back.";
+    if (/postgres|cockroach/.test(t)) {
+      // inside a transaction block now() is when it began; on its own a statement is its own transaction
+      const open = await runner.query("SELECT now() <> statement_timestamp() AS open").then(
+        (rows: { open: boolean }[]) => rows[0]?.open === true,
+        () => true, // "current transaction is aborted"
+      );
+      if (!open) return null;
+      await runner.query("ROLLBACK");
+      return said;
+    }
+    if (/sqlite|sqljs/.test(t)) {
+      // one connection, kept by the driver
+      const conn = (this.dataSource.driver as unknown as { databaseConnection?: { inTransaction?: boolean } }).databaseConnection;
+      if (!conn?.inTransaction || runner.isTransactionActive) return null;
+      await runner.query("ROLLBACK");
+      return said;
+    }
+    if (/mysql|mariadb/.test(t)) {
+      if (!/\b(begin|start\s+transaction|autocommit|xa)\b/i.test(sql)) return null;
+      // the server status of an OK packet says whether a transaction is open (SERVER_STATUS_IN_TRANS)
+      const ok = (await runner.query("DO 0").catch(() => null)) as { serverStatus?: number } | null;
+      const open = typeof ok?.serverStatus === "number" ? (ok.serverStatus & 1) === 1 : true;
+      await runner.query("ROLLBACK");
+      await runner.query("SET autocommit = 1");
+      return open ? said : null;
+    }
+    return null;
   }
 
   /* ---------- SQL editor support ---------- */
@@ -949,6 +1045,17 @@ export class TypeormStudioAdapter {
   }
 }
 
+/** What a statement returned, from the many shapes drivers answer in. */
+function rawRows(records: unknown, affected: number | undefined): { rows: Record<string, unknown>[]; rowCount: number } {
+  // MySQL answers CALL with [rows of the first result set, …, header]
+  const list: unknown[] = Array.isArray(records) ? (Array.isArray(records[0]) ? (records[0] as unknown[]) : records) : [];
+  const rows = list.filter((r): r is Record<string, unknown> => !!r && typeof r === "object" && !Array.isArray(r));
+  return { rows, rowCount: rows.length || (typeof affected === "number" ? affected : 0) };
+}
+
+/** Whether a piece of a script holds more than comments. */
+const hasCode = (text: string) => !!text.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, "").trim();
+
 /** Whether the text creates or alters a procedure, function, trigger or event. */
 function definesRoutine(sql: string): boolean {
   const code = sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'/g, " ");
@@ -994,7 +1101,7 @@ function lintDiagnostic(sql: string, stmt: { text: string; from: number; to: num
 }
 
 /** Split on top-level semicolons, ignoring quotes and comments. Offsets refer to the input. */
-export function splitStatements(sql: string): { text: string; from: number; to: number; leading: number }[] {
+export function splitStatements(sql: string, backslashEscapes = true): { text: string; from: number; to: number; leading: number }[] {
   const out: { text: string; from: number; to: number; leading: number }[] = [];
   let start = 0;
   let i = 0;
@@ -1020,7 +1127,7 @@ export function splitStatements(sql: string): { text: string; from: number; to: 
         if (sql[j] === ch) {
           if (sql[j + 1] === ch) j += 2;
           else break;
-        } else if (sql[j] === "\\" && ch !== '"') j += 2;
+        } else if (sql[j] === "\\" && ch !== '"' && backslashEscapes) j += 2;
         else j++;
       }
       i = j + 1;

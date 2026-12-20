@@ -314,3 +314,29 @@ export interface StudioQueryLogEntry {
 export type StudioResponse<T = unknown> =
   | { ok: true; result: T; queries?: StudioQueryLogEntry[] }
   | { ok: false; error: { name: string; message: string; query?: string }; queries?: StudioQueryLogEntry[] };
+
+/** One statement's outcome in a `raw` script. SQL Server gives result sets, not statements: no text or offsets. */
+export interface RawStatementResult {
+  statement: string | null;
+  /** Where the statement starts and ends in the text that was sent. */
+  from: number | null;
+  to: number | null;
+  rows: Record<string, unknown>[];
+  /** Rows returned, or rows affected for a statement that returns none. */
+  rowCount: number;
+  durationMs: number;
+  error: string | null;
+}
+
+export interface RawResult {
+  /** The last statement's rows and count, as for a single statement. */
+  rows: Record<string, unknown>[];
+  rowCount: number;
+  durationMs: number;
+  /** Every statement that ran, in order, up to and including one that failed. */
+  results: RawStatementResult[];
+  /** The failed statement's error, in a script of several statements. */
+  error: string | null;
+  /** Something Studio did after the script, such as rolling back a transaction it left open. */
+  note: string | null;
+}
