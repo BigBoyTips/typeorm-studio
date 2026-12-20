@@ -57,8 +57,9 @@ edits and filters them as ObjectIds.
 - **Toolbar**: sidebar toggle, row search that expands in place, filter menu,
   **Insert row** and refresh. Context buttons appear when needed:
   - **Save N rows** and **Discard edits** while you have pending edits;
-  - **copy as** (CSV, JSON, Markdown, TSV), **Duplicate N rows** and
-    **Delete N rows** while rows are selected.
+  - **copy as** (CSV, JSON, Markdown, TSV, or SQL `INSERT` statements written
+    in your database's dialect, ready for a seed or migration script),
+    **Duplicate N rows** and **Delete N rows** while rows are selected.
   - On the right: **Views** (saved views), **Columns**, **Export** and
     **Import**. On a narrow toolbar these shrink to icons.
   - The filter button shows how many filters are applied.
@@ -395,6 +396,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `insert` | `table, rows[]` | `{ rows }` |
 | `update` | `table, updates[{ row (pk), changes }]` | `{ rows }` |
 | `delete` | `table, rows[] (pk)` | `{ affected }` |
+| `rows-sql` | `table, rows[] (pk)` | `{ sql, rows }`: `INSERT` statements in the database's dialect (SQL databases only, at most 1,000 rows) |
 | `raw` | `sql` | `{ rows, rowCount, durationMs }` |
 | `count` | `tables?` | `{ [entity]: number }` |
 | `sql-schema` | none | `{ dialect, namespace }` |

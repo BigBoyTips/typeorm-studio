@@ -269,6 +269,7 @@ export interface DbObjectDetails extends DbObject {
 export type StudioRequest =
   | { procedure: "introspect" }
   | { procedure: "count"; tables?: string[] }
+  | { procedure: "rows-sql"; table: string; rows: Record<string, unknown>[] }
   | ({ procedure: "query" } & QueryDetails)
   | ({ procedure: "export"; limit?: number } & Omit<QueryDetails, "pageIndex" | "pageSize">)
   | { procedure: "insert"; table: string; rows: Record<string, unknown>[] }
