@@ -111,6 +111,10 @@ test("text operators escape regex/LIKE characters and work on embedded and numer
 
 test("in / is null / ObjectId equality", { skip }, async () => {
   assert.equal((await q({ filter: g([f("pages", "in", "10, 20, 30")]) })).filteredRowCount, 3);
+  assert.equal((await q({ filter: g([f("pages", "not in", "10, 20, 30")]) })).filteredRowCount, 27);
+  assert.equal((await q({ filter: g([f("kind", "not in", "manual")]) })).filteredRowCount, 20);
+  assert.equal((await q({ filter: g([f("tags", "in", "t0, t2")]) })).filteredRowCount, 2, "in matches array elements");
+  assert.equal((await q({ filter: g([f("tags", "not in", "intro")]) })).filteredRowCount, 27, "null arrays count as not in");
   assert.equal((await q({ filter: g([f("meta", "is null")]) })).filteredRowCount, 29);
   assert.equal((await q({ filter: g([f("meta", "is not null")]) })).filteredRowCount, 1);
   const first = (await q({})).rows[0];

@@ -8,12 +8,21 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- **Is not one of** (`not in`) filter operator, next to *is one of*. Like
+  *does not contain*, it keeps rows where the column is NULL, which SQL's
+  `NOT IN` alone would drop. On MongoDB it is `$nin`.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
   Read-only mode turns it off.
 - The test suite runs on MariaDB and SQL Server in CI too, and so does the browser
   test.
+
+### Fixed
+
+- MongoDB: *is one of* on an array field matched only documents whose whole
+  array equalled one typed value. Each value is now matched against the
+  array's elements.
 
 ## [2.2.2] - 2026-12-20
 
