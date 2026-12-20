@@ -227,6 +227,24 @@ export interface DbObjectParameter {
   type: string;
   mode: "in" | "out" | "inout";
   default: string | null;
+  /**
+   * Whether a call may leave the argument out. "unknown" on SQL Server, whose catalog doesn't
+   * say which T-SQL parameters have a default.
+   */
+  optional: boolean | "unknown";
+}
+
+/** One argument of a call: a value as text, NULL, or the parameter's default. */
+export type DbObjectArgument = { value: string | null } | { useDefault: true };
+
+export interface DbObjectRunResult {
+  /** Every result set, in order. */
+  sets: Record<string, unknown>[][];
+  /** Output parameters, and a T-SQL procedure's return code. */
+  out: { name: string; value: unknown }[];
+  /** Rows changed by the last statement, if the database says so. */
+  affected: number | null;
+  durationMs: number;
 }
 
 export interface DbObjectDetails extends DbObject {
@@ -276,6 +294,13 @@ export type StudioRequest =
       sql: string;
       /** The `edit.sql` the change started from: refused if the object changed since. */
       base?: string;
+    }
+  | {
+      /** Run a procedure or function, with one argument per entry of its `parameters`. */
+      procedure: "db-object-run";
+      type: DbObjectType;
+      id: string;
+      args: DbObjectArgument[];
     }
   | { procedure: "db-object-drop"; type: DbObjectType; id: string; cascade?: boolean };
 
