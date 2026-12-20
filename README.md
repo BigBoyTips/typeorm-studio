@@ -58,7 +58,8 @@ edits and filters them as ObjectIds.
   **Insert row** and refresh. Context buttons appear when needed:
   - **Save N rows** and **Discard edits** while you have pending edits;
   - **copy as** (CSV, JSON, Markdown, TSV), **Duplicate N rows** and
-    **Delete N rows** while rows are selected.
+    **Delete N rows** while rows are selected, and **Compare** with exactly two:
+    the rows side by side, column by column, with the differences marked.
   - On the right: **Views** (saved views), **Columns**, **Export** and
     **Import**. On a narrow toolbar these shrink to icons.
   - The filter button shows how many filters are applied.

@@ -657,6 +657,7 @@
     $("#delete-btn").classList.toggle("hidden", !s || ro);
     $("#delete-btn").textContent = `Delete ${plural(s, "row")}`;
     $("#duplicate-btn").classList.toggle("hidden", !s || ro);
+    $("#compare-btn").classList.toggle("hidden", s !== 2);
     $("#duplicate-btn").textContent = `Duplicate ${plural(s, "row")}`;
     const view = activeView();
     $("#views-label").textContent = view ? view.name : "Views";
@@ -1684,6 +1685,34 @@
     m.replaceChildren(el("div", { class: "m-items" },
       [["csv", "CSV"], ["json", "JSON"], ["markdown", "Markdown"], ["tsv", "TSV (spreadsheet)"]].map(([f, label]) => el("button", { class: "m-item", role: "menuitem", onclick: () => copyAs(f) }, ico("copy"), label))));
     place(m, $("#copy-btn"), { width: 220 });
+  }
+
+  /* ---------- compare two rows ---------- */
+  /** The two selected rows column by column (staged edits included), with the differences marked. */
+  function openCompare(onlyDiff = store.get("compare-only-diff", false)) {
+    const t = T();
+    const [a, b] = [...S.selected].sort((x, y) => x - y);
+    if (b === undefined) return;
+    const pop = $("#popover");
+    const cols = dataColumns();
+    const val = (ri, c) => cellValue({ kind: "row", ri, data: S.rows[ri] }, c.name);
+    const same = (x, y) => (x === null || x === undefined ? y === null || y === undefined : y !== null && y !== undefined && asText(x) === asText(y));
+    const label = (ri) => t.primaryKeys.map((k) => `${k} = ${asText(S.rows[ri][k])}`).join(", ") || `Row ${ri + 1}`;
+    const diffs = cols.filter((c) => !same(val(a, c), val(b, c)));
+    const shown = onlyDiff ? diffs : cols;
+    const show = (v, c) => (v === null || v === undefined ? el("span", { class: "cmp-null", text: "NULL" }) : el("span", { class: "cmp-val", text: c.group === "datetime" && c.type !== "date" && !Number.isNaN(new Date(v).getTime()) ? localStamp(new Date(v)) : asText(v, c) }));
+    const toggle = el("input", { type: "checkbox", id: "compare-only", checked: onlyDiff, onchange: (e) => { store.set("compare-only-diff", e.target.checked); openCompare(e.target.checked); } });
+    pop.replaceChildren(el("div", { class: "pv-body compare", role: "dialog", "aria-label": "Compare two rows" },
+      el("div", { class: "imp-head" }, `${t.tableName}: `, el("span", { class: "muted", id: "compare-summary", text: diffs.length ? `${plural(diffs.length, "column")} differ` : "the rows are the same" })),
+      el("label", { class: "check" }, toggle, " Only the columns that differ"),
+      el("div", { class: "cmp-wrap" }, el("table", { class: "cmp", id: "compare-table" },
+        el("thead", {}, el("tr", {}, el("th", { text: "column" }), el("th", { title: label(a), text: label(a) }), el("th", { title: label(b), text: label(b) }))),
+        el("tbody", {}, shown.map((c) => el("tr", { class: diffs.includes(c) ? "diff" : "" },
+          el("th", { scope: "row", title: c.dbType || c.type, text: c.name }), el("td", {}, show(val(a, c), c)), el("td", {}, show(val(b, c), c)))))))),
+      el("div", { class: "pv-foot" }, el("button", { type: "button", onclick: () => closeFloating() }, el("kbd", {}, "Esc"), "Close")));
+    floatingOnClose = null;
+    place(pop, $("#compare-btn"), { width: Math.min(640, window.innerWidth - 16) });
+    toggle.focus();
   }
 
   /* ---------- duplicate rows ---------- */
@@ -3456,6 +3485,7 @@
     $("#discard-btn").onclick = () => { resetPending(); render(); };
     $("#delete-btn").onclick = deleteSelected;
     $("#duplicate-btn").onclick = duplicateSelected;
+    $("#compare-btn").onclick = () => openCompare();
     $("#fit-btn").onclick = () => fitColumns();
     $("#views-btn").onclick = () => T() && openViewsMenu();
     $("#columns-btn").onclick = () => T() && openColumnsMenu();
