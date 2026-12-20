@@ -615,6 +615,69 @@ test("joined columns refuse to-many relations, unknown names, SQL in names and l
   await assert.rejects(q({ joins: Array.from({ length: 30 }, (_, i) => `author.c${i}`) }), /At most 24/);
 });
 
+test("raw runs a script statement by statement, with every result, and ends what it leaves open", async () => {
+  const raw = (sql) => call({ procedure: "raw", sql });
+  const values = (r) => r.results.map((x) => x.rows.map((row) => Object.values(row).map(String)));
+
+  const two = await raw("SELECT 1 AS a; SELECT 2 AS b");
+  assert.deepEqual(values(two), [[["1"]], [["2"]]]);
+  assert.deepEqual(two.rows.map((r) => Number(Object.values(r)[0])), [2], "rows are the last statement's");
+  assert.equal(two.error, null);
+  if (DB !== "mssql") {
+    assert.deepEqual(two.results.map((r) => r.statement), ["SELECT 1 AS a", "SELECT 2 AS b"]);
+    assert.equal("SELECT 1 AS a; SELECT 2 AS b".slice(two.results[1].from, two.results[1].to).trim(), "SELECT 2 AS b");
+  }
+  assert.deepEqual(values(await raw("SELECT ';' AS x; -- a comment; still one\nSELECT 'it''s' AS y; -- done")), [[[";"]], [["it's"]]], "quotes and comments");
+  assert.equal((await raw("SELECT 1 AS a;")).results.length, 1, "a trailing semicolon");
+  if (DB !== "mssql") {
+    const counted = await raw("INSERT INTO book (title, pages, published) VALUES ('c1', 1, false), ('c2', 2, false); DELETE FROM book WHERE title IN ('c1', 'c2')");
+    assert.deepEqual(counted.results.map((r) => r.rowCount), [2, 2], "rows an INSERT and a DELETE changed");
+  }
+
+  // one connection: session state carries over
+  const state = {
+    postgres: "CREATE TEMP TABLE tmp_x (i int); INSERT INTO tmp_x VALUES (7); SELECT i FROM tmp_x",
+    sqlite: "CREATE TEMP TABLE tmp_x (i int); INSERT INTO tmp_x VALUES (7); SELECT i FROM tmp_x",
+    mssql: "DECLARE @v int = 7; SELECT @v AS i",
+  }[DB] || "SET @v = 7; SELECT @v AS i";
+  assert.deepEqual(values(await raw(state)).pop(), [["7"]]);
+  if (DB === "postgres" || DB === "sqlite") await raw("DROP TABLE tmp_x");
+
+  if (DB !== "mssql") {
+    // a failed statement stops the script, with what ran before it
+    const failed = await raw("SELECT 1 AS a; SELECT nope FROM book; SELECT 3 AS c");
+    assert.equal(failed.results.length, 2);
+    assert.match(failed.error, /nope/);
+    assert.equal(failed.results[1].error, failed.error);
+    // a single statement still throws
+    await assert.rejects(raw("SELECT nope FROM book"), /nope/);
+
+    // what a script leaves open is rolled back, so the pooled connection comes back clean
+    const pages = async () => Number((await ds.query("SELECT pages FROM book WHERE id = 1"))[0].pages);
+    const before = await pages();
+    const begin = DB === "mysql" || DB === "mariadb" ? "START TRANSACTION" : "BEGIN";
+    const open = await raw(`${begin}; UPDATE book SET pages = pages + 50 WHERE id = 1`);
+    assert.match(open.note, /rolled it back/);
+    assert.equal(await pages(), before);
+    const broken = await raw(`${begin}; UPDATE book SET pages = pages + 50 WHERE id = 1; SELECT nope FROM book`);
+    assert.match(broken.error, /nope/);
+    assert.equal(await pages(), before, "a failure inside a transaction is rolled back too");
+    const committed = await raw(`${begin}; UPDATE book SET pages = pages + 50 WHERE id = 1; COMMIT`);
+    assert.equal(committed.note, null);
+    assert.equal(await pages(), before + 50);
+    await raw("UPDATE book SET pages = pages - 50 WHERE id = 1");
+    if (DB === "postgres") {
+      // a lone BEGIN used to go back to the pool still open
+      assert.match((await raw("BEGIN")).note, /rolled it back/);
+      const fresh = await ds.query("SELECT now() = statement_timestamp() AS ok");
+      assert.equal(fresh[0].ok, true);
+    }
+  } else {
+    const r = await raw("SELECT 1 AS a; UPDATE book SET pages = pages WHERE id IN (1, 2); SELECT 3 AS c");
+    assert.deepEqual(values(r), [[["1"]], [["3"]]], "every result set of the batch");
+  }
+});
+
 test("raw UPDATE reports the affected rows, and RETURNING its rows", { skip: DB === "mssql" || DB === "sqlite" }, async () => {
   const r = await call({ procedure: "raw", sql: `UPDATE book SET pages = pages + 1 WHERE id IN (1, 2, 3)${DB === "postgres" ? " RETURNING id" : ""}` });
   assert.equal(r.rowCount, 3);
