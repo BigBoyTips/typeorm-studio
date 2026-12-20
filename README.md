@@ -220,6 +220,10 @@ SQL. Each entry shows the exact SQL, its parameters and how long it took.
 - **Run SQL** (Ctrl/⌘+Enter) runs everything, or just the selection.
 - A history and CSV export. Opening a statement from another view keeps your
   draft in the history.
+- Saved queries: <kbd>Ctrl/Cmd</kbd> + <kbd>S</kbd> (or **Save current query…**
+  in the History menu) names the editor's query and keeps it until you delete it.
+  The History menu lists saved queries above recent ones, searches both as you
+  type, and removes single entries. Clearing the history keeps saved queries.
 
 ### Queries
 ![Queries](docs/screenshot-insights.png)
