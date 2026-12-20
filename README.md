@@ -228,6 +228,12 @@ calls, total, average and maximum time, rows returned and errors. Your app's
 own traffic appears when Studio is embedded in your app (see below). Click a
 statement to open it in the SQL view.
 
+### Keyboard shortcuts
+
+Press <kbd>?</kbd> anywhere outside a text field (or choose **Keyboard
+shortcuts** in the ••• menu) to list the shortcuts of the grid, the cell
+editor, the SQL editor, the Visualizer and the Objects list.
+
 ## Usage
 
 ### CLI
