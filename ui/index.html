@@ -184,9 +184,11 @@
             <button class="icon-btn sidebar-toggle" aria-label="Toggle navigation" title="Toggle navigation"><span class="ico ico-sidebar"></span></button>
             <input id="q-filter" class="field" type="search" placeholder="Filter queries…" autocomplete="off" aria-label="Filter queries" />
             <label class="check"><input type="checkbox" id="q-studio" /> Include Studio's own queries</label>
+            <label class="check"><input type="checkbox" id="q-errors" /> Errors only</label>
             <label class="toggle"><input type="checkbox" id="q-live" checked /><span class="track"></span> Live</label>
             <span class="spacer"></span>
             <span class="muted small" id="q-summary"></span>
+            <button class="btn" id="q-export" title="Download the queries shown as CSV">Export CSV</button>
             <button class="btn" id="q-reset">Reset</button>
           </header>
           <div class="scroll"><table id="q-grid" class="plain-grid"></table><div id="q-empty" class="empty-note hidden"></div></div>
