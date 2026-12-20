@@ -6,6 +6,8 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [2.2.2] - 2026-12-20
+
 ### Fixed
 
 - Editing an object keeps the settings it was created with, which its code may
