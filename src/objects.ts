@@ -27,6 +27,8 @@ interface CatalogReader {
   /** A statement that runs a procedure or function, with NULL for every argument. */
   callSql?(o: DbObject, parameters: DbObjectParameter[], returns: string | null): string | null;
   canCascade?: boolean;
+  /** Run the statement that replaces an object, where more than running it is needed. */
+  replace?(o: DbObject, sql: string): Promise<void>;
   /** Replace an object that has no CREATE OR REPLACE: drop it and run the new statement. */
   recreate(o: DbObject, drop: string, create: string, original: string): Promise<void>;
 }
@@ -387,11 +389,23 @@ function mysqlReader(ds: DataSource): CatalogReader {
    * MySQL commits every DDL statement by itself. A routine is first created under a temporary
    * name, so a statement that doesn't work fails before anything is dropped. Triggers and events
    * aren't (a second one could fire), so if creating one fails, the original is put back.
+   *
+   * The server stores the session's sql_mode with the object, and an event's time zone, and runs
+   * its code under them. So the new version is created under the settings of the old one.
    */
   async function recreate(o: DbObject, drop: string, create: string, original: string) {
+    const [table, schema, name] = isRoutine(o)
+      ? ["ROUTINES", "ROUTINE_SCHEMA", "ROUTINE_NAME"]
+      : o.type === "trigger" ? ["TRIGGERS", "TRIGGER_SCHEMA", "TRIGGER_NAME"] : ["EVENTS", "EVENT_SCHEMA", "EVENT_NAME"];
+    const zone = o.type === "event" ? ", TIME_ZONE AS time_zone" : "";
+    const stored = await information(table, `SQL_MODE AS sql_mode${zone}`, `${schema} = ? AND ${name} = ?${isRoutine(o) ? ` AND ROUTINE_TYPE = '${o.type.toUpperCase()}'` : ""}`, o);
     const runner = ds.createQueryRunner();
+    let session: Row | null = null;
+    const use = (s: Row) => runner.query("SET SESSION sql_mode = ?, SESSION time_zone = ?", [s.sql_mode, s.time_zone]);
     try {
       await runner.connect();
+      [session] = (await runner.query("SELECT @@SESSION.sql_mode AS sql_mode, @@SESSION.time_zone AS time_zone")) as Row[];
+      await use({ ...session, ...stored });
       if (isRoutine(o)) await rehearse(runner, o, create);
       await runner.query(drop);
       try {
@@ -407,13 +421,16 @@ function mysqlReader(ds: DataSource): CatalogReader {
         throw new StudioError(`${(e as Error).message} (the old version was restored)`, create);
       }
     } finally {
+      // the connection goes back to the app's pool; this only fails if the connection is lost
+      if (session) await use(session).catch(() => undefined);
       await runner.release();
     }
   }
 
   async function rehearse(runner: QueryRunner, o: DbObject, create: string) {
     const temporary = quote(`studio_check_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`);
-    const identifier = "(?:`(?:[^`]|``)+`|[\\w$]+)";
+    // double quotes: SHOW CREATE uses them for an object stored with ANSI_QUOTES
+    const identifier = `(?:\`(?:[^\`]|\`\`)+\`|"(?:[^"]|"")+"|[\\w$]+)`;
     const name = new RegExp(`(\\b${o.type}\\s+(?:if\\s+not\\s+exists\\s+)?)${identifier}(?:\\s*\\.\\s*${identifier})?`, "i");
     const copy = create.replace(name, (_match, before: string) => before + temporary);
     if (copy === create) throw new StudioError(`Can't find the ${o.type}'s name in the statement`);
@@ -430,6 +447,8 @@ function mysqlReader(ds: DataSource): CatalogReader {
     return r ?? {};
   }
 
+  const sqlMode = (r: Row) => text(r.sql_mode)?.split(",").join(", ");
+
   async function details(o: DbObject): Promise<Details> {
     switch (o.type) {
       case "view": {
@@ -441,7 +460,7 @@ function mysqlReader(ds: DataSource): CatalogReader {
         const kind = o.type.toUpperCase();
         const r = await information(
           "ROUTINES",
-          "DTD_IDENTIFIER AS returns, DEFINER AS definer, SECURITY_TYPE AS security, IS_DETERMINISTIC AS is_deterministic, ROUTINE_COMMENT AS comment, CREATED AS created, LAST_ALTERED AS altered",
+          "DTD_IDENTIFIER AS returns, DEFINER AS definer, SECURITY_TYPE AS security, IS_DETERMINISTIC AS is_deterministic, ROUTINE_COMMENT AS comment, SQL_MODE AS sql_mode, CREATED AS created, LAST_ALTERED AS altered",
           `ROUTINE_SCHEMA = ? AND ROUTINE_NAME = ? AND ROUTINE_TYPE = '${kind}'`,
           o,
         );
@@ -463,6 +482,7 @@ function mysqlReader(ds: DataSource): CatalogReader {
             ["Definer", r.definer],
             ["Security", text(r.security)?.toLowerCase()],
             ["Deterministic", text(r.is_deterministic)?.toLowerCase()],
+            ["SQL mode", sqlMode(r)],
             ["Created", r.created],
             ["Changed", r.altered],
             ["Description", r.comment],
@@ -470,13 +490,13 @@ function mysqlReader(ds: DataSource): CatalogReader {
         };
       }
       case "trigger": {
-        const r = await information("TRIGGERS", "DEFINER AS definer, ACTION_TIMING AS timing, EVENT_MANIPULATION AS action", "TRIGGER_SCHEMA = ? AND TRIGGER_NAME = ?", o);
-        return { properties: props([["Runs", `${r.timing} ${r.action}`.toLowerCase()], ["Definer", r.definer]]) };
+        const r = await information("TRIGGERS", "DEFINER AS definer, ACTION_TIMING AS timing, EVENT_MANIPULATION AS action, SQL_MODE AS sql_mode", "TRIGGER_SCHEMA = ? AND TRIGGER_NAME = ?", o);
+        return { properties: props([["Runs", `${r.timing} ${r.action}`.toLowerCase()], ["Definer", r.definer], ["SQL mode", sqlMode(r)]]) };
       }
       case "event": {
         const r = await information(
           "EVENTS",
-          "DEFINER AS definer, STATUS AS status, EXECUTE_AT AS execute_at, INTERVAL_VALUE AS every, INTERVAL_FIELD AS unit, LAST_EXECUTED AS last_run, EVENT_COMMENT AS comment",
+          "DEFINER AS definer, STATUS AS status, EXECUTE_AT AS execute_at, INTERVAL_VALUE AS every, INTERVAL_FIELD AS unit, LAST_EXECUTED AS last_run, EVENT_COMMENT AS comment, SQL_MODE AS sql_mode, TIME_ZONE AS time_zone",
           "EVENT_SCHEMA = ? AND EVENT_NAME = ?",
           o,
         );
@@ -484,8 +504,10 @@ function mysqlReader(ds: DataSource): CatalogReader {
           properties: props([
             ["Schedule", r.every ? `every ${r.every} ${text(r.unit)?.toLowerCase()}` : r.execute_at ? `once at ${text(r.execute_at)}` : null],
             ["Status", text(r.status)?.toLowerCase()],
+            ["Time zone", r.time_zone],
             ["Last run", r.last_run],
             ["Definer", r.definer],
+            ["SQL mode", sqlMode(r)],
             ["Description", r.comment],
           ]),
         };
@@ -596,7 +618,7 @@ function mssqlReader(ds: DataSource): CatalogReader {
   /** T-SQL source, or which assembly method implements it. */
   async function source(o: DbObject): Promise<Details> {
     const [r] = await query(
-      `SELECT m.definition AS definition, OBJECTPROPERTY(x.id, 'IsEncrypted') AS encrypted,
+      `SELECT m.definition AS definition, m.uses_quoted_identifier AS quoted, m.uses_ansi_nulls AS ansi_nulls, OBJECTPROPERTY(x.id, 'IsEncrypted') AS encrypted,
          a.name AS assembly, am.assembly_class AS class, am.assembly_method AS method
        FROM (SELECT CAST(@0 AS int) AS id) x
        LEFT JOIN sys.sql_modules m ON m.object_id = x.id
@@ -615,13 +637,34 @@ function mssqlReader(ds: DataSource): CatalogReader {
       // sp_rename leaves the old name in the source: saving that would make a second object
       const renamed = !definition.toLowerCase().includes(o.name.replace(/]/g, "]]").toLowerCase());
       const editable = MSSQL_CREATE.test(definition) && !renamed;
-      return { definition, edit: editable ? replaceWith(definition.replace(MSSQL_CREATE, "$1CREATE OR ALTER ")) : null };
+      return {
+        definition,
+        edit: editable ? replaceWith(definition.replace(MSSQL_CREATE, "$1CREATE OR ALTER ")) : null,
+        // both are on unless someone chose otherwise
+        properties: props([["QUOTED_IDENTIFIER", r.quoted ? null : "off"], ["ANSI_NULLS", r.ansi_nulls ? null : "off"]]),
+      };
     }
     return {
       definitionNote: Number(r.encrypted) === 1
         ? "The definition is encrypted (WITH ENCRYPTION)."
         : "This database user isn't allowed to see the definition (VIEW DEFINITION permission).",
     };
+  }
+
+  /**
+   * SQL Server stores the session's QUOTED_IDENTIFIER and ANSI_NULLS with the object and runs its
+   * code under them, so an edit has to happen under the object's own settings. CREATE must be
+   * alone in its batch, hence the inner one, which starts with the settings of the outer one.
+   * They end with the outer batch, so the pooled connection isn't changed.
+   */
+  async function replace(o: DbObject, sql: string) {
+    try {
+      const [m] = await query("SELECT uses_quoted_identifier AS quoted, uses_ansi_nulls AS ansi_nulls FROM sys.sql_modules WHERE object_id = CAST(@0 AS int)", [o.id]);
+      const set = (on: unknown) => (on ? "ON" : "OFF");
+      await query(`SET ANSI_NULLS ${set(m.ansi_nulls)}; SET QUOTED_IDENTIFIER ${set(m.quoted)}; DECLARE @sql nvarchar(max) = @0; EXEC sys.sp_executesql @sql;`, [sql]);
+    } catch (e) {
+      throw new StudioError((e as Error).message, sql);
+    }
   }
 
   async function dates(o: DbObject) {
@@ -730,8 +773,10 @@ function mssqlReader(ds: DataSource): CatalogReader {
       case "procedure":
       case "function":
         return routine(o);
-      case "view":
-        return { ...(await source(o)), properties: await dates(o) };
+      case "view": {
+        const src = await source(o);
+        return { ...src, properties: [...(src.properties ?? []), ...(await dates(o))] };
+      }
       case "trigger": {
         const src = await source(o);
         const [r] = await query("SELECT is_disabled AS disabled, is_instead_of_trigger AS instead, create_date AS created, modify_date AS changed FROM sys.triggers WHERE object_id = CAST(@0 AS int)", [o.id]);
@@ -804,6 +849,7 @@ function mssqlReader(ds: DataSource): CatalogReader {
       if (o.type === "trigger" && !o.schema) return `DROP TRIGGER ${quote(o.name)} ON DATABASE`;
       return `DROP ${o.detail === "CLR aggregate" ? "AGGREGATE" : o.type.toUpperCase()} ${qualified(o)}`;
     },
+    replace,
     recreate: (_o, drop, create) => recreateInTransaction(ds, [drop, create]),
   };
 }
@@ -938,7 +984,7 @@ const ANY_KIND = "TABLE|INDEX|MATERIALIZED|VIEW|PROC|PROCEDURE|FUNCTION|AGGREGAT
 function assertStatement(type: DbObjectType, sql: string, verbs: string) {
   const code = sql
     .replace(/^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, "")
-    .replace(/`[^`]*`/g, "``"); // DEFINER = `view`@`%`
+    .replace(/`[^`]*`|"[^"]*"/g, "``"); // DEFINER = `view`@`%`
   // OR REPLACE, OR ALTER, DEFINER = …, ALGORITHM = … may stand between the verb and the kind
   const expected = new RegExp(`^(?:${verbs})\\s(?:(?!\\b(?:${ANY_KIND})\\b)[^;(])*?\\b${KEYWORDS[type] ?? type}\\b`, "i");
   if (!expected.test(code)) throw new StudioError(`Expected a ${verbs.replace("|", " or ")} ${label(type).toUpperCase()} statement`);
@@ -972,6 +1018,7 @@ export async function saveDbObject(
   }
   assertStatement(req.type, req.sql, mode === "recreate" ? "CREATE" : "CREATE|ALTER");
   if (mode === "recreate") await r.recreate(current, current.dropSql, req.sql, original);
+  else if (mode === "replace" && r.replace) await r.replace(current, req.sql);
   else await run();
   return { mode };
 }
