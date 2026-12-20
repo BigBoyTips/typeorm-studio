@@ -83,6 +83,9 @@ edits and filters them as ObjectIds.
   - dates: a picker that edits in local time, with **Now**.
   - Every editor has **Esc** to cancel and **Set NULL** for nullable columns.
 - **Edits are staged** (yellow) and saved together in one transaction.
+  After a save, **Undo** in the toast (or Ctrl/⌘+Z in the grid) puts the
+  edited cells back to their earlier values and deletes the rows that save
+  inserted. It covers the last save on the open table; deletes can't be undone.
 - **Insert row** adds a draft row at the top. Each cell shows what will be
   stored if you leave it alone: `(default value)`, `NULL` or `(empty string)`.
 - **Spreadsheet keys**: arrow keys, Home/End and PageUp/PageDown move

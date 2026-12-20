@@ -39,10 +39,17 @@
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
   /** Notices fade after a moment. Errors stay until dismissed or until the view changes. */
-  function toast(msg, isError = false) {
+  function toast(msg, isError = false, { action, ms = 2600 } = {}) {
     const box = $("#toast");
     let t;
-    if (isError) {
+    if (action) {
+      // one action at a time: an older Undo would now act on a newer save
+      box.querySelectorAll(".toast.with-action").forEach((x) => x.remove());
+      t = el("div", { class: "toast with-action", role: "status" },
+        el("span", { text: msg }),
+        el("button", { class: "toast-act", type: "button", onclick: () => { t.remove(); action.run(); } }, action.label));
+      setTimeout(() => t.remove(), ms);
+    } else if (isError) {
       box.querySelectorAll(".toast.error").forEach((x) => { if (x.dataset.msg === msg) x.remove(); });
       t = el("div", { class: "toast error", role: "alert", "data-msg": msg },
         el("span", { text: msg }),
@@ -1582,6 +1589,7 @@
     if (S.view !== "table" || !T()) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === "s") { if (hasPending()) { e.preventDefault(); save(); } return; }
+    if (mod && !e.shiftKey && e.key.toLowerCase() === "z" && document.activeElement === $("#grid-wrap") && lastSave?.table === S.table && !hasPending()) { e.preventDefault(); undoLastSave(); return; }
     if (document.activeElement !== $("#grid-wrap")) return;
     const k = e.key;
     if (k === " " && e.shiftKey && !mod) { e.preventDefault(); togglePanelMode("row"); return; }
@@ -2083,10 +2091,19 @@
     S.focus = null;
     render();
   }
+  /**
+   * What the last save changed, to put back: each edited row's earlier values (found by its key
+   * after the save) and the keys of inserted rows. Kept until the next save, or until the table changes.
+   */
+  let lastSave = null;
   async function save() {
     const t = T();
     const btn = $("#save-btn");
     btn.disabled = true;
+    const undo = { table: t.id, revert: [], inserted: [] };
+    // binary values don't round-trip through JSON, so those saves can't be undone
+    const binary = new Set(t.columns.filter((c) => c.group === "binary").map((c) => c.name));
+    let undoable = t.primaryKeys.length > 0;
     try {
       if (S.newRows.length) {
         // like Prisma Studio: untouched required text columns are inserted as empty strings
@@ -2095,15 +2112,27 @@
           for (const c of t.columns) if (!(c.name in out) && isRequired(c) && c.group === "string" && !c.fk) out[c.name] = "";
           return out;
         });
-        await call("insert", { table: t.id, rows });
+        const r = await call("insert", { table: t.id, rows });
+        undo.inserted = (r.rows || []).map(pkOf);
+        if (undo.inserted.length !== rows.length) undoable = false;
       }
       if (S.edits.size) {
         const updates = [...S.edits.entries()].map(([ri, changes]) => ({ row: pkOf(S.rows[ri]), changes }));
+        for (const [ri, changes] of S.edits) {
+          if (Object.keys(changes).some((k) => binary.has(k))) undoable = false;
+          const old = S.rows[ri];
+          undo.revert.push({
+            row: Object.fromEntries(t.primaryKeys.map((k) => [k, k in changes ? changes[k] : old[k]])),
+            changes: Object.fromEntries(Object.keys(changes).map((k) => [k, old[k] ?? null])),
+          });
+        }
         await call("update", { table: t.id, updates });
       }
       const n = pendingRows();
       resetPending();
-      toast(`Saved ${plural(n, "row")}`);
+      lastSave = undoable ? undo : null;
+      if (lastSave) toast(`Saved ${plural(n, "row")}`, false, { action: { label: "Undo", run: undoLastSave }, ms: 10000 });
+      else toast(`Saved ${plural(n, "row")}`);
       await load();
     } catch (e) {
       toast(e.message, true);
@@ -2112,6 +2141,23 @@
     }
   }
   const pkOf = (row) => Object.fromEntries(T().primaryKeys.map((k) => [k, row[k]]));
+  /** Put back what the last save changed: earlier values of edited cells, and no inserted rows. */
+  async function undoLastSave() {
+    const u = lastSave;
+    if (!u) return;
+    if (u.table !== S.table || hasPending()) { toast(u.table !== S.table ? "Open that table again to undo its last save" : "Save or discard your edits first", true); return; }
+    lastSave = null;
+    $("#toast").querySelectorAll(".toast.with-action").forEach((x) => x.remove());
+    try {
+      if (u.revert.length) await call("update", { table: u.table, updates: u.revert });
+      if (u.inserted.length) await call("delete", { table: u.table, rows: u.inserted });
+      const n = u.revert.length + u.inserted.length;
+      toast(`Undid the last save (${plural(n, "row")})`);
+      await load();
+    } catch (e) {
+      toast(`Could not undo: ${e.message}`, true);
+    }
+  }
   async function deleteSelected() {
     const n = S.selected.size;
     if (!n || !confirm(`Delete ${plural(n, "row")} from ${T().tableName}? This cannot be undone.`)) return;

@@ -193,6 +193,46 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click("#discard-btn");
   });
 
+  await step("undo the last save: edited cells and inserted rows go back", async () => {
+    await go("#table=post");
+    const v = await colIndex("views");
+    const before = [(await cell(0, v).textContent()).trim(), (await cell(1, v).textContent()).trim()];
+    const total = await counter();
+    for (const [r, val] of [[0, "9999"], [1, "8888"]]) {
+      await cell(r, v).dblclick();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type(val);
+      await page.keyboard.press("Enter");
+    }
+    await page.click("#insert-btn");
+    await page.click("#save-btn");
+    // the earlier steps' saves left their own Undo toast; this save's replaces it
+    await page.waitForSelector(".toast.with-action:has-text('Saved 3 rows')");
+    assert((await page.locator(".toast.with-action").count()) === 1, "one Undo at a time");
+    await settle(600);
+    assert((await counter()) !== total, "a row was inserted");
+    await page.click(".toast.with-action .toast-act");
+    await page.waitForSelector(".toast:has-text('Undid the last save (3 rows)')");
+    await settle(600);
+    assert((await counter()) === total, await counter());
+    assert((await cell(0, v).textContent()).trim() === before[0] && (await cell(1, v).textContent()).trim() === before[1], "values restored");
+    // Ctrl/⌘+Z on the grid does the same
+    await cell(0, v).dblclick();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("7777");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("ControlOrMeta+s");
+    await page.waitForSelector(".toast.with-action:has-text('Saved 1 row')");
+    await settle(600);
+    assert((await cell(0, v).textContent()).trim() === "7777", "saved");
+    await page.locator("#grid-wrap").focus();
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.waitForSelector(".toast:has-text('Undid the last save (1 row)')");
+    assert((await page.locator(".toast.with-action").count()) === 0, "the Undo toast goes once used");
+    await settle(600);
+    assert((await cell(0, v).textContent()).trim() === before[0], await cell(0, v).textContent());
+  });
+
   await step("row selection: copy as JSON, Delete N rows", async () => {
     await page.locator("#grid tbody td.rowsel").nth(0).click();
     await page.locator("#grid tbody td.rowsel").nth(2).click({ modifiers: ["Shift"] });
