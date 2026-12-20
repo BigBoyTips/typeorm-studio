@@ -315,6 +315,22 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/In sync|MariaDB 10.10\+/.test(side), side.slice(0, 80));
   });
 
+  await step("visualizer: export the diagram as SVG and PNG", async () => {
+    const grab = async (format) => {
+      await page.click("#viz-export");
+      const [dl] = await Promise.all([page.waitForEvent("download"), page.click(`#menu [data-format="${format}"]`)]);
+      return { name: dl.suggestedFilename(), data: fs.readFileSync(await dl.path()) };
+    };
+    const svg = await grab("svg");
+    assert(/\.svg$/.test(svg.name), svg.name);
+    const text = svg.data.toString("utf8");
+    assert(text.startsWith("<svg") && /xmlns="http:\/\/www.w3.org\/2000\/svg"/.test(text), text.slice(0, 80));
+    for (const t of ["post", "user", "profile", "tag", "email"]) assert(text.includes(`>${t}<`), `the SVG names ${t}`);
+    assert((text.match(/<path /g) || []).length >= 4, "relation lines");
+    const png = await grab("png");
+    assert(/\.png$/.test(png.name) && png.data.slice(1, 4).toString() === "PNG", png.name);
+  });
+
   await step("console lists operations with their SQL", async () => {
     await openView("console");
     await settle(400);
