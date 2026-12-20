@@ -1668,7 +1668,21 @@
     const cols = dataColumns();
     return [...S.selected].sort((a, b) => a - b).map((ri) => Object.fromEntries(cols.map((c) => [c.name, cellValue({ kind: "row", ri, data: S.rows[ri] }, c.name) ?? null])));
   }
+  /** INSERT statements for the selected rows, written by the server in the database's own dialect. */
+  async function copyAsSql() {
+    closeFloating();
+    const keys = [...S.selected].sort((a, b) => a - b).map((ri) => pkOf(S.rows[ri]));
+    let r;
+    try {
+      r = await call("rows-sql", { table: S.table, rows: keys });
+    } catch (e) {
+      toast(e.message, true);
+      return;
+    }
+    navigator.clipboard.writeText(r.sql).then(() => toast(`Copied ${plural(r.rows, "row")} as SQL INSERT`), () => toast("Clipboard is not available here", true));
+  }
   function copyAs(format) {
+    if (format === "sql") return copyAsSql();
     const objs = selectedRowObjects();
     const cols = dataColumns().map((c) => c.name);
     let text;
@@ -1682,7 +1696,7 @@
   function openCopyMenu() {
     const m = $("#menu");
     m.replaceChildren(el("div", { class: "m-items" },
-      [["csv", "CSV"], ["json", "JSON"], ["markdown", "Markdown"], ["tsv", "TSV (spreadsheet)"]].map(([f, label]) => el("button", { class: "m-item", role: "menuitem", onclick: () => copyAs(f) }, ico("copy"), label))));
+      [["csv", "CSV"], ["json", "JSON"], ["markdown", "Markdown"], ["tsv", "TSV (spreadsheet)"], ...(!isMongo() && T().primaryKeys.length ? [["sql", "SQL INSERT"]] : [])].map(([f, label]) => el("button", { class: "m-item", role: "menuitem", onclick: () => copyAs(f) }, ico("copy"), label))));
     place(m, $("#copy-btn"), { width: 220 });
   }
 
