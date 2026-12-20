@@ -8,6 +8,14 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- **Paste rows from a spreadsheet as new rows.** Pasting several lines into a
+  draft row now fills one draft per line, adding drafts as needed, instead of
+  writing the extra lines over the saved rows below. A first line that names the
+  grid's columns (as "Copy as TSV" and most spreadsheets give) is read as a
+  header, so values go to their columns by name. In drafts, empty cells keep the
+  column's default, and with a header the generated key and the managed columns
+  are left to the database, so copied rows insert as new ones. Over saved rows,
+  lines past the loaded rows are reported instead of dropped silently.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.

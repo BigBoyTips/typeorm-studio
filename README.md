@@ -89,7 +89,9 @@ edits and filters them as ObjectIds.
   between cells. Tab moves out of the grid (inside an open editor it saves and
   moves to the next cell). Typing or Enter starts an edit, Space flips true/false,
   Delete sets NULL, and Shift+arrows select a range. **Ctrl/⌘+C** and
-  **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets.
+  **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets. Paste
+  several lines into an inserted row to add one new row per line; a header line
+  maps values to columns by name.
 - **Rows**: click the left gutter (a checkbox appears on hover) to select a
   row; Shift+click selects a range.
 - **Fit columns**: the **Fit** button sizes every column to its header and the
