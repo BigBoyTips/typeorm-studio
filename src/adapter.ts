@@ -10,6 +10,7 @@ import type {
   IntrospectResult,
   QueryDetails,
   QueryResult,
+  SqlPlan,
   StudioColumn,
   StudioRelation,
   StudioTable,
@@ -895,6 +896,94 @@ export class TypeormStudioAdapter {
     return { diagnostics };
   }
 
+  /** Whether Explain works here, and whether it can also analyze (run the statement, then roll back). */
+  explainSupport(): "plan" | "analyze" | null {
+    const t = this.dataSource.options.type;
+    if (/postgres|cockroach|mysql|mariadb/.test(t)) return "analyze";
+    if (/sqlite|sqljs|mssql/.test(t)) return "plan";
+    return null;
+  }
+
+  /**
+   * The plan of each statement in the text. Nothing runs: PostgreSQL, MySQL and MariaDB EXPLAIN
+   * it in a transaction that is rolled back, SQLite asks for its query plan, and SQL Server
+   * compiles it under SHOWPLAN_TEXT. With `analyze`, PostgreSQL, MySQL and MariaDB run it to
+   * measure it, in a transaction that is rolled back.
+   */
+  async explainPlans(sql: string, analyze: boolean): Promise<{ plans: SqlPlan[] }> {
+    const support = this.explainSupport();
+    if (!support) throw new StudioError(`Explain is not available for ${this.dataSource.options.type}`);
+    if (analyze && support !== "analyze") throw new StudioError(`Explain can't analyze on ${this.dataSource.options.type}`);
+    if (typeof sql !== "string" || !sql.trim()) throw new StudioError("Write a statement to explain");
+    if (sql.length > 50_000) throw new StudioError("The text is too long to explain");
+    const t = this.dataSource.options.type;
+    const all = splitStatements(sql).filter((s) => s.text.trim());
+    if (all.length > MAX_EXPLAIN_STATEMENTS) throw new StudioError(`Explain takes at most ${MAX_EXPLAIN_STATEMENTS} statements. Select the ones to explain.`);
+    // a routine's body is not something to plan on its own (PostgreSQL bodies are quoted)
+    const routine = !/postgres|cockroach/.test(t) && definesRoutine(sql);
+    const planner = t === "mssql" ? await this.mssqlPlanner() : null;
+    const plans: SqlPlan[] = [];
+    try {
+      for (const s of all) {
+        const text = s.text.trim();
+        const plan: SqlPlan = { statement: text, from: s.from + s.leading, to: s.to, text: null, rows: null, note: null, error: null };
+        plans.push(plan);
+        if (routine || !/^(select|with|insert|update|delete|values|table)\b/i.test(text)) {
+          plan.error = "Only SELECT, INSERT, UPDATE and DELETE statements have a plan.";
+          continue;
+        }
+        // never send text that could still hold a second statement (quoting rules differ per database)
+        if (text.includes(";")) {
+          plan.error = "Studio doesn't explain a statement with a semicolon in it.";
+          continue;
+        }
+        try {
+          if (planner) plan.text = await planner.showPlan(text);
+          else Object.assign(plan, await this.explainOne(text, analyze));
+        } catch (e) {
+          plan.error = (e as Error).message.replace(/^SQLITE_ERROR: /, "");
+        }
+      }
+    } finally {
+      await planner?.close();
+    }
+    return { plans };
+  }
+
+  private async explainOne(text: string, analyze: boolean): Promise<Partial<Pick<SqlPlan, "text" | "rows" | "note">>> {
+    const t = this.dataSource.options.type;
+    const runner = this.dataSource.createQueryRunner();
+    const sqlite = /sqlite|sqljs/.test(t);
+    try {
+      await runner.connect();
+      if (!sqlite) await runner.startTransaction();
+      try {
+        if (sqlite) return { text: sqlitePlanTree((await runner.query(`EXPLAIN QUERY PLAN ${text}`)) as Record<string, unknown>[]), rows: null };
+        if (/postgres|cockroach/.test(t)) {
+          const rows = (await runner.query(`EXPLAIN ${analyze ? "(ANALYZE, BUFFERS) " : ""}${text}`)) as Record<string, unknown>[];
+          return { text: rows.map((r) => String(Object.values(r)[0])).join("\n"), rows: null };
+        }
+        if (t === "mariadb") {
+          // MariaDB has no tree format: its table, with the measured r_ columns when analyzed
+          return { text: null, rows: (await runner.query(`${analyze ? "ANALYZE" : "EXPLAIN"} ${text}`)) as Record<string, unknown>[] };
+        }
+        const rows = (await runner.query(`EXPLAIN ${analyze ? "ANALYZE" : "FORMAT=TREE"} ${text}`)) as Record<string, unknown>[];
+        const tree = rows.map((r) => String(Object.values(r)[0])).join("\n");
+        // MySQL can't draw (or analyze) single-table UPDATE and DELETE as a tree: its table instead
+        if (!/not executable by iterator executor/.test(tree)) return { text: tree, rows: null };
+        return {
+          text: null,
+          rows: (await runner.query(`EXPLAIN ${text}`)) as Record<string, unknown>[],
+          note: analyze ? "MySQL analyzes only SELECT and multi-table UPDATE and DELETE statements, so this is the estimated plan. Nothing ran." : null,
+        };
+      } finally {
+        if (runner.isTransactionActive) await runner.rollbackTransaction().catch(() => undefined);
+      }
+    } finally {
+      await runner.release().catch(() => undefined);
+    }
+  }
+
   private async explain(text: string, transactional: boolean) {
     const runner = this.dataSource.createQueryRunner();
     try {
@@ -920,7 +1009,7 @@ export class TypeormStudioAdapter {
    * transaction that is rolled back, as a second safeguard.
    */
   private async mssqlPlanner() {
-    type MssqlRequest = { batch(sql: string): Promise<unknown> };
+    type MssqlRequest = { batch(sql: string): Promise<{ recordsets?: Record<string, unknown>[][] }> };
     type MssqlLib = {
       ConnectionPool: new (config: object) => { connect(): Promise<unknown>; close(): Promise<unknown> };
       Transaction: new (pool: unknown) => { begin(): Promise<unknown>; rollback(): Promise<unknown> };
@@ -944,9 +1033,49 @@ export class TypeormStudioAdapter {
           await tx.rollback().catch(() => undefined);
         }
       },
+      /** The estimated plan as text (SHOWPLAN_TEXT): one line per operator, indented by depth. */
+      showPlan: async (text: string) => {
+        const tx = new driver.mssql.Transaction(pool);
+        await tx.begin();
+        try {
+          await new driver.mssql.Request(tx).batch("SET SHOWPLAN_TEXT ON");
+          try {
+            const r = await new driver.mssql.Request(tx).batch(text);
+            // the first set repeats the statement, the others hold its plan
+            const sets = (r.recordsets ?? []).slice(1);
+            return sets.flatMap((set) => set.map((row) => String(row.StmtText ?? "").replace(/\s+$/, ""))).join("\n");
+          } finally {
+            await new driver.mssql.Request(tx).batch("SET SHOWPLAN_TEXT OFF").catch(() => undefined);
+          }
+        } finally {
+          await tx.rollback().catch(() => undefined);
+        }
+      },
       close: () => pool.close().catch(() => undefined),
     };
   }
+}
+
+/** Most statements one Explain takes. */
+const MAX_EXPLAIN_STATEMENTS = 20;
+
+/** SQLite's EXPLAIN QUERY PLAN rows (id, parent, detail) as an indented tree. */
+function sqlitePlanTree(rows: Record<string, unknown>[]): string {
+  const children = new Map<number, Record<string, unknown>[]>();
+  for (const r of rows) {
+    const parent = Number(r.parent ?? 0);
+    children.set(parent, [...(children.get(parent) ?? []), r]);
+  }
+  const lines: string[] = [];
+  const walk = (parent: number, depth: number) => {
+    for (const r of children.get(parent) ?? []) {
+      lines.push(`${"   ".repeat(depth)}${depth ? "└─ " : ""}${String(r.detail ?? "")}`);
+      // id 0 is the root's parent; guard against a row that is its own parent
+      if (Number(r.id) !== parent) walk(Number(r.id), depth + 1);
+    }
+  };
+  walk(0, 0);
+  return lines.join("\n");
 }
 
 /** Whether the text creates or alters a procedure, function, trigger or event. */

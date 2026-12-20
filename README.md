@@ -218,6 +218,13 @@ SQL. Each entry shows the exact SQL, its parameters and how long it took.
   and functions.
 - **Live error checking**: each statement is EXPLAINed, which never executes it.
 - **Run SQL** (Ctrl/⌘+Enter) runs everything, or just the selection.
+- **Explain** shows how the database would run each statement (or each one in
+  the selection) without running it: the plan as text on PostgreSQL, MySQL and
+  SQL Server, as a tree on SQLite, and as a table on MariaDB.
+  - **Analyze** (PostgreSQL, MySQL, MariaDB) runs each statement to measure it,
+    with actual times and row counts, in a transaction that is rolled back.
+    Studio asks first. MySQL analyzes only `SELECT` and multi-table `UPDATE`
+    and `DELETE`; for other statements it shows the estimated plan.
 - A history and CSV export. Opening a statement from another view keeps your
   draft in the history.
 
@@ -399,6 +406,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `count` | `tables?` | `{ [entity]: number }` |
 | `sql-schema` | none | `{ dialect, namespace }` |
 | `sql-lint` | `sql` | `{ diagnostics[] }` |
+| `sql-explain` | `sql, analyze?` | `{ plans[{ statement, from, to, text, rows, note, error }] }` (at most 20 statements) |
 | `insights` | `since?, limit?, includeStudio?, reset?` | `{ totalQueries, queries[] }` |
 | `schema-diff` | none | `{ inSync, up[], down[] }` |
 | `migrations` | none | `{ configured, migrations[] }` |

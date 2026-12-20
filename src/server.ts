@@ -145,6 +145,9 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
           capabilities: {
             sqlEditor: !options.readOnly,
             sqlLint: !options.readOnly,
+            /** Explain in the SQL view: query plans, and whether Analyze (runs the statement, rolled back) is offered. */
+            sqlExplain: !options.readOnly && !mongo && adapter.explainSupport() !== null,
+            sqlExplainAnalyze: !options.readOnly && !mongo && adapter.explainSupport() === "analyze",
             // MongoDB operations bypass QueryRunner.query, so there is no app traffic to record.
             insights: !!insights && !mongo,
             schemaDiff: !mongo,
@@ -175,6 +178,8 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         return adapter.raw(req.sql);
       case "sql-schema":
         return adapter.sqlSchema();
+      case "sql-explain":
+        return adapter.explainPlans(req.sql, req.analyze === true);
       case "sql-lint":
         return adapter.lint(req.sql);
       case "insights":
