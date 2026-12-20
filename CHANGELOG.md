@@ -14,6 +14,8 @@ All notable changes to this project are listed here. The format follows
   Read-only mode turns it off.
 - The test suite runs on MariaDB and SQL Server in CI too, and so does the browser
   test.
+- The MongoDB suite runs in CI too, on a `mongo` service in docker-compose
+  (`docker compose up -d --wait mongo`).
 
 ## [2.2.2] - 2026-12-20
 
