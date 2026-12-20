@@ -2371,9 +2371,62 @@
       stage.append(card);
     }
     if (vz.sel && !tables.some((t) => t.id === vz.sel)) vz.sel = null;
+    markFound();
     renderErdPanel();
     applyTransform();
     requestAnimationFrame(() => { if (!vz.fitted) { fitView(true); vz.fitted = true; } drawLines(); });
+  }
+  /* ---------- find a table or column in the diagram ---------- */
+  const vzFind = { q: "", hits: [], at: -1 };
+  /** Dims the cards that don't match the find box and marks the matching columns. */
+  function markFound() {
+    const q = vzFind.q.trim().toLowerCase();
+    const tables = S.meta.tables.filter((t) => schemaOf(t) === S.schema);
+    const has = (s) => String(s).toLowerCase().includes(q);
+    vzFind.hits = q ? tables.filter((t) => has(t.tableName) || has(t.id) || t.columns.some((c) => has(c.name))).sort((a, b) => a.tableName.localeCompare(b.tableName)).map((t) => t.id) : [];
+    const hits = new Set(vzFind.hits);
+    document.querySelectorAll("#viz-stage .erd").forEach((card) => {
+      card.classList.toggle("dim", !!q && !hits.has(card.dataset.id));
+      card.classList.toggle("found", !!q && hits.has(card.dataset.id));
+      card.querySelectorAll(".row").forEach((r) => r.classList.toggle("found", !!q && has(r.dataset.col)));
+    });
+    document.querySelectorAll("#viz-lines path, #viz-lines g").forEach((p) => p.classList.toggle("dim", !!q && !(hits.has(p.dataset.a) && hits.has(p.dataset.b))));
+    const n = vzFind.hits.length;
+    $("#viz-find-count").textContent = !q ? "" : n ? (vzFind.at >= 0 ? `${vzFind.at + 1} of ${n}` : plural(n, "table")) : "No match";
+  }
+  /** Enter: the next match (Shift: the previous one), selected and moved into view. */
+  function stepFound(by) {
+    if (!vzFind.hits.length) return;
+    const cur = vzFind.hits.indexOf(vz.sel);
+    vzFind.at = cur < 0 ? (by > 0 ? 0 : vzFind.hits.length - 1) : (cur + by + vzFind.hits.length) % vzFind.hits.length;
+    selectErd(vzFind.hits[vzFind.at], true);
+    markFound();
+  }
+  function wireVizFind() {
+    const input = $("#viz-find");
+    input.addEventListener("input", () => {
+      vzFind.q = input.value;
+      vzFind.at = -1;
+      markFound();
+      // one match: show it straight away
+      if (vzFind.hits.length === 1) stepFound(1);
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); stepFound(e.shiftKey ? -1 : 1); }
+      else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (input.value) { input.value = ""; vzFind.q = ""; vzFind.at = -1; markFound(); }
+        else $("#viz").focus();
+      }
+    });
+    // Ctrl/Cmd + F finds in the diagram rather than in the page while the Visualizer is open
+    document.addEventListener("keydown", (e) => {
+      if (S.view !== "visualizer" || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "f" || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      input.focus();
+      input.select();
+    });
   }
   function hl(id, on) {
     document.querySelectorAll("#viz-lines path").forEach((p) => { if (p.dataset.a === id || p.dataset.b === id) p.classList.toggle("hl", on); });
@@ -2466,6 +2519,8 @@
         const rel = t.relations.find((r) => r.name === c.fk.relation);
         const label = rel && rel.kind === "one-to-one" ? "1:1" : rel && rel.kind === "many-to-many" ? "n:m" : "1:n";
         const g = document.createElementNS(NS, "g");
+        g.dataset.a = t.id;
+        g.dataset.b = c.fk.entity;
         g.setAttribute("class", "card-label");
         const rect = document.createElementNS(NS, "rect");
         rect.setAttribute("x", lx - 11); rect.setAttribute("y", ly - 7); rect.setAttribute("width", 22); rect.setAttribute("height", 14); rect.setAttribute("rx", 3);
@@ -2477,6 +2532,7 @@
       }
     }
     svg.append(...labels); // above every line
+    if (vzFind.q.trim()) markFound(); // the lines were redrawn: dim them again
   }
   function dragCard(card, id) {
     const header = card.querySelector("header");
@@ -2500,6 +2556,7 @@
   }
   function wireVisualizer() {
     const viz = $("#viz");
+    wireVizFind();
     viz.addEventListener("pointerdown", (e) => {
       if (e.target.closest(".erd, .viz-zoom")) return;
       viz.setPointerCapture(e.pointerId);
