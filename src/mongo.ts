@@ -12,7 +12,7 @@ import {
 } from "./adapter";
 import { logStudioOperation } from "./insights";
 import { BsonFactory, parseShell, parseShellValue, ShellCommand, ShellParseError, shellCollection, shellStringify } from "./mongo-shell";
-import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable } from "./types";
+import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable, ColumnStats } from "./types";
 
 /* Minimal structural types for the parts of the `mongodb` driver Studio uses. */
 type Doc = Record<string, unknown>;
@@ -449,6 +449,60 @@ export class MongoStudioAdapter {
       if (err.codeName === "MaxTimeMSExpired" || err.code === 50) throw new StudioError(SEARCH_TIMEOUT_MESSAGE, findText);
       throw new StudioError(err.message, findText);
     }
+  }
+
+  /** One aggregation: counts, distinct values, range and most common values of a field. */
+  async columnStats(d: { table: string; column: string; filter?: FilterGroup; search?: string }): Promise<ColumnStats> {
+    const m = this.meta(d.table);
+    const c = this.column(m, d.column);
+    const group = this.group(c);
+    const parts: Doc[] = [];
+    if (d.filter && d.filter.filters.length) {
+      const f = this.buildFilter(m, d.filter);
+      if (Object.keys(f).length) parts.push(f);
+    }
+    const search = d.search ? this.searchFilter(m, d.search) : null;
+    if (search) parts.push(search);
+    const match: Doc = parts.length === 0 ? {} : parts.length === 1 ? parts[0] : { $and: parts };
+    const path = c.databasePath;
+    const field = "$" + path;
+    const groupable = !["json", "binary"].includes(group);
+    const comparable = groupable && group !== "boolean";
+    const present = { [path]: { $ne: null } };
+    const summary: Doc = { _id: null, rows: { $sum: 1 }, nonnull: { $sum: { $cond: [{ $eq: [{ $ifNull: [field, null] }, null] }, 0, 1] } } };
+    if (comparable) Object.assign(summary, { min: { $min: field }, max: { $max: field } });
+    const facets: Doc = { summary: [{ $group: summary }] };
+    if (groupable) {
+      facets.distinct = [{ $match: present }, { $group: { _id: field } }, { $count: "n" }];
+      facets.top = [{ $match: present }, { $group: { _id: field, n: { $sum: 1 } } }, { $sort: { n: -1, _id: 1 } }, { $limit: 10 }];
+    }
+    const pipeline = [{ $match: match }, { $facet: facets }];
+    const text = `${shellCollection(m.tableName)}.aggregate(${shellStringify(pipeline)})`;
+    let out: Doc;
+    try {
+      [out] = (await this.track(text, () => this.collection(m).aggregate(pipeline, { maxTimeMS: SEARCH_TIMEOUT_MS, allowDiskUse: true }).toArray())) as Doc[];
+    } catch (e) {
+      const err = e as Error & { codeName?: string; code?: number };
+      if (err.codeName === "MaxTimeMSExpired" || err.code === 50) throw new StudioError(SEARCH_TIMEOUT_MESSAGE, text);
+      throw new StudioError(err.message, text);
+    }
+    const s = ((out.summary as Doc[])[0] ?? {}) as Doc;
+    const value = (v: unknown) => {
+      if (v === undefined || v === null) return null;
+      try {
+        return this.dataSource.driver.prepareHydratedValue(v, c);
+      } catch {
+        return v;
+      }
+    };
+    const rows = Number(s.rows ?? 0);
+    return {
+      rows,
+      nulls: rows - Number(s.nonnull ?? 0),
+      distinct: groupable ? Number(((out.distinct as Doc[])[0] as Doc | undefined)?.n ?? 0) : null,
+      ...(comparable ? { min: value(s.min), max: value(s.max) } : {}),
+      top: groupable ? (out.top as Doc[]).map((t) => ({ value: value(t._id), count: Number(t.n) })) : [],
+    };
   }
 
   async count(tables?: string[]): Promise<Record<string, number>> {

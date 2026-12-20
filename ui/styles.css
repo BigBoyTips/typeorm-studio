@@ -722,3 +722,17 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
   .ob-args { grid-template-columns: minmax(0, 1fr) 104px; }
   .ob-arg-name { grid-column: 1 / -1; }
 }
+/* Column statistics */
+.cs .cs-facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 10px 0 0; font-size: 13px; }
+.cs .cs-facts dt { color: var(--muted); }
+.cs .cs-facts dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cs .cs-head { margin: 14px 0 6px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+.cs .cs-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 300px; overflow: auto; }
+.cs .cs-top { position: relative; display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 6px; font-size: 13px; overflow: hidden; }
+.cs .cs-top.pick { cursor: pointer; }
+.cs .cs-top.pick:hover, .cs .cs-top.pick:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--focus); }
+.cs .cs-bar { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent-soft); border-radius: 6px; z-index: 0; }
+.cs .cs-val, .cs .cs-n { position: relative; z-index: 1; }
+.cs .cs-val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cs .cs-n { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.cs .cs-nulls { margin-top: 10px; }
