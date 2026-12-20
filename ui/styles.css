@@ -294,6 +294,8 @@ pre, code { font-family: inherit; }
   border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 0 8px; white-space: nowrap; user-select: none; }
 #grid th .h { display: flex; align-items: center; gap: 4px; overflow: hidden; }
 #grid th .name { color: var(--fg-2); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+/* a column with a comment (shown in the tooltip, the row panel and Table info) */
+#grid th .name.noted, .rp-field dt .n.noted { text-decoration: underline dotted var(--faint); text-underline-offset: 3px; }
 #grid th .type { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 #grid th .req { color: var(--danger); font-weight: 700; }
 #grid th .ico-key.pk { color: var(--pk); }
@@ -375,6 +377,7 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
 .rp-field dt .pk { color: var(--pk); }
 .rp-field dt .fk { color: var(--fk); }
 .rp-field dt .jn { color: var(--accent-text); width: 13px; height: 13px; }
+.rp-note { margin: -2px 2px 6px; font-size: 12px; line-height: 1.4; color: var(--muted); }
 .rp-field dd { display: flex; align-items: flex-start; gap: 8px; margin: 0; }
 .rp-field .v { flex: 1; min-width: 0; max-height: 260px; overflow: auto; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rp-field .v.null { font-style: italic; color: var(--faint); }
@@ -522,6 +525,8 @@ kbd { font-family: var(--sans); font-size: 11px; font-weight: 600; border: 1px s
 .ep-col.pk .ep-col-name { color: var(--accent-text); }
 .ep-col.fk .ep-col-name { color: var(--fk); }
 .ep-type { padding-top: 1px; font-size: 12px; color: var(--faint); white-space: nowrap; }
+.ep-note { font-size: 12px; line-height: 1.4; color: var(--fg-2); }
+.ep-desc { margin: 0 0 14px; font-size: 13px; line-height: 1.5; color: var(--fg-2); }
 .ep-meta { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ep-ref { font-size: 12px; color: var(--muted); }
 .ep-ref .ep-link { display: inline; padding: 0; border: 0; background: none; color: var(--fk); font: inherit; font-weight: 600; cursor: pointer; }
