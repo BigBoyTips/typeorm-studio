@@ -341,6 +341,26 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/rows/.test(await page.textContent("#sql-status")), await page.textContent("#sql-status"));
   });
 
+  await step("SQL view: a script shows every statement's result, and stops at an error", async () => {
+    await page.locator("#sql-editor .cm-content").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("select count(*) as n from post; select 'a;b' as t; select nope from post; select 4");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await page.waitForSelector("#sql-results:not(.hidden) .sql-result-item");
+    assert((await page.locator(".sql-result-item").count()) === 3, "stops at the failed statement");
+    assert((await page.locator(".sql-result-item").nth(1).locator("tbody td").textContent()) === "a;b", "a semicolon in a string");
+    assert(/nope/.test(await page.textContent(".sql-result-item.failed")), "the error is shown");
+    assert(/^3 statements · \d+ ms · stopped at statement 3$/.test(await page.textContent("#sql-status")), await page.textContent("#sql-status"));
+    await page.locator("#sql-editor .cm-content").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("select title from post where views > 500");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await settle(600);
+    assert(await page.isHidden("#sql-results") && /rows/.test(await page.textContent("#sql-status")), "one statement shows the grid again");
+  });
+
   await step("Queries view shows grouped statements", async () => {
     await openView("queries");
     await page.check("#q-studio");

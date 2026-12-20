@@ -217,7 +217,12 @@ SQL. Each entry shows the exact SQL, its parameters and how long it took.
   autocomplete of your tables and columns, and the names of views, procedures
   and functions.
 - **Live error checking**: each statement is EXPLAINed, which never executes it.
-- **Run SQL** (Ctrl/⌘+Enter) runs everything, or just the selection.
+- **Run SQL** (Ctrl/⌘+Enter) runs everything, or just the selection. A
+  script runs statement by statement on one connection, so `SET`, variables
+  and temporary tables carry over, and you see each statement's rows or how
+  many rows it changed. A statement that fails stops the script. SQL Server
+  runs the text as one batch and shows every result set. If a script leaves a
+  transaction open, Studio rolls it back and says so.
 - A history and CSV export. Opening a statement from another view keeps your
   draft in the history.
 
@@ -395,7 +400,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `insert` | `table, rows[]` | `{ rows }` |
 | `update` | `table, updates[{ row (pk), changes }]` | `{ rows }` |
 | `delete` | `table, rows[] (pk)` | `{ affected }` |
-| `raw` | `sql` | `{ rows, rowCount, durationMs }` |
+| `raw` | `sql` | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, durationMs, error }], error, note }` (`rows` and `rowCount` are the last statement's) |
 | `count` | `tables?` | `{ [entity]: number }` |
 | `sql-schema` | none | `{ dialect, namespace }` |
 | `sql-lint` | `sql` | `{ diagnostics[] }` |

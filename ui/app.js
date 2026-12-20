@@ -2803,8 +2803,23 @@
     store.set(draftKey(), editor.getValue());
     $("#sql-status").textContent = "Running…";
     $("#sql-run").disabled = true;
+    $("#sql-results").classList.add("hidden");
+    $("#sql-grid").classList.remove("hidden");
     try {
       const r = await call("raw", { sql });
+      const remember = () => {
+        const h = store.get(historyKey(), []).filter((q) => q !== sql);
+        h.unshift(sql);
+        store.set(historyKey(), h.slice(0, 50));
+        renderHistory();
+      };
+      if (r.note) toast(r.note);
+      // a script of several statements: each one's result in turn
+      if (r.results && r.results.length > 1) {
+        showScriptResults(r, sel && sel.trim());
+        remember();
+        return;
+      }
       lastResult = r.rows;
       const cols = [...new Set(r.rows.flatMap((x) => Object.keys(x)))];
       $("#sql-grid").replaceChildren(
@@ -2832,6 +2847,35 @@
     } finally {
       $("#sql-run").disabled = false;
     }
+  }
+  /** Every statement of a script: its rows, or how many it changed, or its error (which stopped the script). */
+  function showScriptResults(r, selection) {
+    const box = $("#sql-results");
+    const shown = 1000;
+    const firstLine = (s) => { const t = s.replace(/\s+/g, " ").trim(); return t.length > 160 ? t.slice(0, 160) + "…" : t; };
+    const withRows = r.results.filter((x) => x.rows.length);
+    lastResult = withRows.length ? withRows[withRows.length - 1].rows : null;
+    $("#sql-grid").replaceChildren();
+    $("#sql-grid").classList.add("hidden");
+    $("#sql-empty").classList.add("hidden");
+    box.replaceChildren(...r.results.map((x, i) => {
+      const cols = [...new Set(x.rows.flatMap((row) => Object.keys(row)))];
+      const count = x.error ? "failed" : x.rows.length ? plural(x.rows.length, "row") + (x.rows.length > shown ? ` (showing ${shown.toLocaleString()})` : "") : x.rowCount ? `${plural(x.rowCount, "row")} affected` : "done";
+      return el("section", { class: "sql-result-item" + (x.error ? " failed" : "") },
+        el("div", { class: "sql-plan-head" },
+          el("span", { class: "muted", text: `${i + 1}.` }),
+          x.statement ? el("code", { text: firstLine(x.statement), title: x.statement }) : el("span", { text: `Result ${i + 1}` }),
+          el("span", { class: "muted sql-result-count", text: `${count} · ${x.durationMs} ms` })),
+        x.error ? el("pre", { class: "err-msg", text: x.error }) : null,
+        cols.length ? el("div", { class: "sql-plan-rows" }, el("table", { class: "plain-grid" },
+          el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c })))),
+          el("tbody", {}, x.rows.slice(0, shown).map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c])))))))) : null);
+    }));
+    box.classList.remove("hidden");
+    const failedAt = r.results.findIndex((x) => x.error);
+    $("#sql-status").textContent = `${plural(r.results.length, r.results[0].statement === null ? "result" : "statement")} · ${r.durationMs} ms${failedAt >= 0 ? ` · stopped at statement ${failedAt + 1}` : ""}${selection ? " · selection" : ""}`;
+    $("#sql-export").disabled = !lastResult;
+    $("#sql-export").title = lastResult ? "Exports the last result with rows" : "No statement returned rows";
   }
   function exportCsv() {
     if (!lastResult || !lastResult.length) return;
