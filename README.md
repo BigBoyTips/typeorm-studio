@@ -364,8 +364,8 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
   scripts.
 - **Provenance**: a release that GitHub Actions publishes has a *Provenance*
   badge on its npm page, which links to the commit and workflow run that built
-  it. Check it with `npm audit signatures`. Versions up to 2.2.0 were published
-  by hand and have none.
+  it. Check it with `npm audit signatures`. A version without the badge was
+  published by hand.
 - **Reviewable code**: the package ships compiled TypeScript and the UI's own
   source. Only the editor bundle (`ui/vendor/codemirror.js`) is minified. Its
   source is `ui-src/`, and `npm run build:ui` in the repository rebuilds it.
