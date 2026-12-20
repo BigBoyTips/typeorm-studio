@@ -8,6 +8,16 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- **Objects view**: views, procedures, functions, triggers and other database
+  objects, with their definitions, parameters and properties. Which types appear
+  depends on the database: SQL Server also has assemblies, synonyms and
+  sequences, for example. You can search and filter them, and create, edit and
+  drop them. Available on PostgreSQL, MySQL, MariaDB, SQL Server and SQLite.
+- **Insert call** writes the statement that runs a procedure or function into
+  the SQL view. It never runs by itself.
+- The SQL editor completes the names of views, procedures and functions.
+- Handler option `dbObjects: false`, which turns the Objects view off.
+  Read-only mode shows definitions but can't change them.
 - **Row preview**: click a row to see it in full in a panel on the right. The
   panel moves the page over instead of covering it, and you can drag its edge
   to resize it. It shows every column, also hidden ones, with formatted JSON,
@@ -42,6 +52,12 @@ All notable changes to this project are listed here. The format follows
   the arrow keys takes 2 ms instead of 47 ms. Resizing the window and opening
   the row preview no longer redraw the table. Scrolling, keys, selection and
   copying behave as before.
+- The SQL view shows the rows a MySQL `CALL` returns. On PostgreSQL it shows the
+  rows of `UPDATE … RETURNING` and the right number of affected rows.
+- The SQL editor no longer marks the statements inside a procedure or trigger
+  body as errors (MySQL, MariaDB, SQL Server and SQLite).
+- Opening a statement in the SQL view keeps the draft it replaces in the
+  history.
 - The **schema** and **rows per page** pickers open a styled list instead of the
   browser's own. The list works with the arrow keys, Home, End, Enter and Esc,
   and the schema list shows how many tables each schema has. With a single

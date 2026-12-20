@@ -38,6 +38,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     const dc = cell(0, await colIndex("createdAt"));
     const d = (await dc.textContent()).trim();
     assert(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d{3})?$/.test(d), "local date " + d);
+    await dc.hover(); // tooltips are built on hover
     assert(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z \(UTC\)/.test(await dc.getAttribute("title")), "UTC on hover: " + (await dc.getAttribute("title")));
     assert(/1–25 of 56/.test(await counter()), await counter());
   });
@@ -734,6 +735,112 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
 
   console.log("page errors:", errors);
   console.log(fails || errors.length ? `${fails} FAILED` : "ALL PASSED");
+  const objectCode = () => page.evaluate(() => document.querySelector("#ob-code .cm-content")?.innerText || "");
+  const typeSql = async (sql) => { await page.click("#ob-code .cm-content"); await page.keyboard.press("Control+A"); await page.evaluate((t) => navigator.clipboard.writeText(t), sql); await page.keyboard.press("Control+V"); };
+
+  await step("objects: list, filters, search, definition and links", async () => {
+    await page.setViewportSize({ width: 1440, height: 860 });
+    await go("#table=post&view=table");
+    await openView("objects");
+    await page.waitForSelector(".ob-item");
+    assert((await page.locator(".ob-item").count()) === 2, "a view and a trigger");
+    await page.click('.ob-chip[data-type="trigger"]');
+    assert((await page.locator(".ob-item").count()) === 1, "type filter");
+    await page.click('.ob-chip[data-type="all"]');
+    await page.fill("#ob-search", "popular");
+    await page.waitForFunction(() => document.querySelectorAll(".ob-item").length === 1);
+    await page.fill("#ob-search", "nothing like this");
+    await page.waitForSelector("#ob-list :text('No objects match')");
+    await page.click("#ob-list >> text=Clear filters");
+    await page.click('.ob-item:has-text("post_views_positive")');
+    await page.waitForSelector("#ob-code .cm-content");
+    assert(/BEFORE UPDATE ON post/.test(await objectCode()), await objectCode());
+    assert(/object=trigger/.test(page.url()), page.url());
+    await page.click("#ob-code .cm-content");
+    await page.keyboard.type("x");
+    assert(!/xCREATE|CREATEx/.test(await objectCode()), "the definition is read-only");
+    await page.reload();
+    await page.waitForSelector('.ob-item.on:has-text("post_views_positive")');
+    await page.click(".ob-link");
+    await page.waitForSelector("#grid tbody tr[data-r]");
+    assert(/table=post/.test(page.url()), "opens the trigger's table: " + page.url());
+    await page.goBack();
+    await page.waitForSelector("#ob-code .cm-content");
+  });
+
+  await step("objects: create with the form, edit, failed save, drop", async () => {
+    await go("#view=objects");
+    await page.waitForSelector(".ob-item");
+    await page.click("#ob-new");
+    await page.click('#menu [data-type="view"]');
+    await page.waitForSelector("#ob-save:not([disabled])");
+    await page.fill("#ob-f-name", "odd name");
+    assert(/CREATE VIEW "odd name" AS/.test(await objectCode()), "name field edits the statement: " + (await objectCode()));
+    await typeSql("CREATE VIEW e2e_view AS SELECT id FROM no_such");
+    assert((await page.inputValue("#ob-f-name")) === "e2e_view", "statement edits the name field");
+    await typeSql("DROP TABLE post");
+    await page.click("#ob-save");
+    await page.waitForSelector("#ob-error:not(.hidden)");
+    assert(/Expected a CREATE VIEW/.test(await page.textContent("#ob-error")), await page.textContent("#ob-error"));
+    await typeSql("CREATE VIEW e2e_view AS SELECT id FROM post");
+    await page.click("#ob-save");
+    await page.waitForSelector('.ob-item.on:has-text("e2e_view")');
+
+    await page.click("#ob-edit");
+    await page.waitForSelector("#ob-save:not([disabled])");
+    await typeSql("CREATE VIEW e2e_view AS SELEC id FROM post");
+    await page.keyboard.press("Control+Enter");
+    await page.waitForSelector("#ob-error:not(.hidden)");
+    assert(/SELEC id/.test(await objectCode()), "the statement stays after an error");
+    await typeSql("CREATE VIEW e2e_view AS SELECT id, title FROM post");
+    await page.click("#ob-save");
+    await page.waitForSelector("#ob-edit");
+    await page.waitForFunction(() => /id, title/.test(document.querySelector("#ob-code .cm-content")?.innerText || ""));
+
+    await page.click("#ob-drop");
+    assert(/DROP VIEW "e2e_view";/.test(await page.textContent("#popover .ddl")), await page.textContent("#popover .ddl"));
+    await page.click("#ob-drop-ok");
+    await page.waitForFunction(() => ![...document.querySelectorAll(".ob-item")].some((n) => /e2e_view/.test(n.textContent)));
+    assert((await page.locator(".ob-item").count()) === 2, "only the seeded objects are left");
+  });
+
+  await step("objects: the trigger form picks a table, and Open in SQL keeps the draft in the history", async () => {
+    await page.click("#ob-new");
+    await page.click('#menu [data-type="trigger"]');
+    await page.waitForSelector("#ob-save:not([disabled])");
+    await page.selectOption("#ob-f-table", "Post");
+    assert(/ON "post"/.test(await objectCode()), await objectCode());
+    await page.click("#ob-cancel");
+    await page.evaluate(() => localStorage.setItem("typeorm-studio:sql-draft", JSON.stringify("SELECT 'my draft'")));
+    await page.click('.ob-item:has-text("post_views_positive")');
+    await page.click("#ob-sql");
+    await page.waitForFunction(() => /post_views_positive/.test(document.querySelector("#sql-editor .cm-content")?.innerText || ""));
+    await page.waitForTimeout(1200); // the linter waits for a pause
+    assert((await page.locator("#sql-editor .cm-lintRange-error").count()) === 0, "a trigger body isn't marked as wrong");
+    await page.click("#sql-editor .cm-content");
+    await page.keyboard.press("Control+A");
+    await page.keyboard.type("SELECT * FROM popul");
+    await page.waitForSelector('.cm-tooltip-autocomplete li:has-text("popular_post")');
+    await page.keyboard.press("Escape");
+    await page.click("#sql-history");
+    assert((await page.locator('#menu .m-item:has-text("my draft")').count()) === 1, "draft kept");
+    await page.keyboard.press("Escape");
+  });
+
+  await step("objects: one column on phones", async () => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await go("#view=objects");
+    await page.waitForSelector(".ob-item");
+    assert(!(await page.isVisible("#ob-detail")), "list first");
+    await page.click('.ob-item:has-text("popular_post")');
+    await page.waitForSelector("#ob-code .cm-content");
+    assert(!(await page.isVisible("#ob-list")), "then the details");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
+    await page.click(".ob-back");
+    assert(await page.isVisible("#ob-list"), "back to the list");
+    await page.setViewportSize({ width: 1440, height: 860 });
+  });
+
   await browser.close();
   process.exit(fails || errors.length ? 1 : 0);
 })();
