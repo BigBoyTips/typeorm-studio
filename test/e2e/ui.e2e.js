@@ -193,6 +193,28 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click("#discard-btn");
   });
 
+  await step("edit selected rows: one value staged in every selected row", async () => {
+    await go("#table=post");
+    const views = await colIndex("views");
+    const before = await Promise.all([0, 1, 2, 3].map(async (r) => (await cell(r, views).textContent()).trim()));
+    for (const r of [0, 1, 2]) await page.locator(`#grid tr[data-r="${r}"] td.rowsel`).click();
+    assert((await page.textContent("#bulk-edit-btn")) === "Edit 3 rows", await page.textContent("#bulk-edit-btn"));
+    await page.click("#bulk-edit-btn");
+    await page.keyboard.type("views");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#popover .bulk-head");
+    assert(/views in 3 selected rows/.test(await page.textContent("#popover .bulk-head")), await page.textContent("#popover .bulk-head"));
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("4242");
+    await page.keyboard.press("Enter");
+    for (const r of [0, 1, 2]) assert((await cell(r, views).textContent()).trim() === "4242", `row ${r} staged`);
+    assert((await cell(3, views).textContent()).trim() === before[3], "an unselected row is left alone");
+    assert((await page.textContent("#save-btn")) === "Save 3 rows", await page.textContent("#save-btn"));
+    await page.click("#discard-btn");
+    for (const r of [0, 1, 2]) assert((await cell(r, views).textContent()).trim() === before[r], "discarded");
+    assert(!(await page.isVisible("#bulk-edit-btn")), "Discard clears the selection, and the button with it");
+  });
+
   await step("row selection: copy as JSON, Delete N rows", async () => {
     await page.locator("#grid tbody td.rowsel").nth(0).click();
     await page.locator("#grid tbody td.rowsel").nth(2).click({ modifiers: ["Shift"] });
