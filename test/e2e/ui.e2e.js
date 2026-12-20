@@ -193,6 +193,36 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click("#discard-btn");
   });
 
+  await step("review staged changes: old → new per cell, revert one, save from the panel", async () => {
+    await go("#table=post");
+    const v = await colIndex("views");
+    const t = await colIndex("title");
+    const before = { v0: (await cell(0, v).textContent()).trim(), t0: (await cell(0, t).textContent()).trim(), v2: (await cell(2, v).textContent()).trim() };
+    const edit = async (r, c, val) => { await cell(r, c).dblclick(); await page.keyboard.press("ControlOrMeta+a"); await page.keyboard.type(val); await page.keyboard.press("Enter"); };
+    await edit(0, v, "4242");
+    await edit(0, t, "Reviewed title");
+    await edit(2, v, "7");
+    await page.click("#review-btn");
+    await page.waitForSelector("#popover .review");
+    assert(/3 changed cells in 2 rows/.test(await page.textContent("#popover .imp-head")), await page.textContent("#popover .imp-head"));
+    const first = await page.locator("#popover .rv-row").first().innerText();
+    assert(first.includes(`${before.v0}\n→\n4242`) && first.includes(`${before.t0}\n→\nReviewed title`), first);
+    // put views of the first row back; the grid follows
+    await page.locator("#popover .rv-row").first().locator(".rv-revert").first().click();
+    assert(/2 changed cells in 2 rows/.test(await page.textContent("#popover .imp-head")), await page.textContent("#popover .imp-head"));
+    assert((await cell(0, v).textContent()).trim() === before.v0, "reverted in the grid");
+    await page.click("#review-save");
+    await page.waitForSelector(".toast:has-text('Saved 2 rows')");
+    await settle(600);
+    assert((await cell(0, t).textContent()).trim() === "Reviewed title" && (await cell(2, v).textContent()).trim() === "7", "saved");
+    // put the data back for the steps after this one
+    await edit(0, t, before.t0);
+    await edit(2, v, before.v2);
+    await page.click("#save-btn");
+    await page.waitForSelector(".toast:has-text('Saved 2 rows')");
+    await settle(600);
+  });
+
   await step("row selection: copy as JSON, Delete N rows", async () => {
     await page.locator("#grid tbody td.rowsel").nth(0).click();
     await page.locator("#grid tbody td.rowsel").nth(2).click({ modifiers: ["Shift"] });
