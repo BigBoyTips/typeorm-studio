@@ -154,6 +154,7 @@ async function main() {
   ]);
 
   if (target === "postgres") await seedSchemas(customers);
+  await seedObjects();
 
   const count = async (e: Function) => ds.getRepository(e).count({ withDeleted: true } as never);
   console.log(
@@ -162,6 +163,58 @@ async function main() {
       `${await count(Order)} orders, ${await count(OrderItem)} order items, ${await count(Event)} events, ${await count(Oddity)} oddities`,
   );
   await ds.destroy();
+}
+
+/** Views, routines, triggers… for the Objects view. Dropped first: `dropDatabase` leaves routines behind. */
+async function seedObjects() {
+  const q = (name: string) => ds.driver.escape(name);
+  const statements: Record<string, string[]> = {
+    sqlite: [
+      `CREATE TRIGGER order_number_fixed BEFORE UPDATE OF number ON "order" WHEN NEW.number <> OLD.number BEGIN SELECT RAISE(ABORT, 'order numbers are fixed'); END`,
+    ],
+    postgres: [
+      "DROP PROCEDURE IF EXISTS cancel_order",
+      "DROP FUNCTION IF EXISTS customer_orders",
+      "DROP FUNCTION IF EXISTS order_number_fixed CASCADE",
+      "DROP TYPE IF EXISTS billing.money_range",
+      `CREATE FUNCTION customer_orders(customer_id uuid, since timestamp DEFAULT '2026-01-01') RETURNS TABLE(number integer, total numeric) LANGUAGE sql STABLE AS $$
+  SELECT o.number, o.total FROM "order" o WHERE o."customerId" = customer_id AND o."placedAt" >= since ORDER BY o."placedAt"
+$$`,
+      `CREATE PROCEDURE cancel_order(order_id integer, INOUT done boolean DEFAULT false) LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE "order" SET status = 'cancelled' WHERE id = order_id AND status = 'pending';
+  done := FOUND;
+END;
+$$`,
+      `CREATE FUNCTION order_number_fixed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.number <> OLD.number THEN RAISE EXCEPTION 'order numbers are fixed'; END IF;
+  RETURN NEW;
+END;
+$$`,
+      `CREATE TRIGGER order_number_fixed BEFORE UPDATE ON "order" FOR EACH ROW EXECUTE FUNCTION order_number_fixed()`,
+      "CREATE MATERIALIZED VIEW billing.revenue AS SELECT currency, sum(amount) AS total FROM billing.invoice WHERE status = 'paid' GROUP BY currency",
+      "CREATE TYPE billing.money_range AS (low numeric, high numeric)",
+    ],
+    mysql: [
+      "DROP PROCEDURE IF EXISTS cancel_order",
+      "DROP FUNCTION IF EXISTS order_count",
+      "DROP EVENT IF EXISTS purge_events",
+      "CREATE FUNCTION order_count(customer VARCHAR(36)) RETURNS INT READS SQL DATA RETURN (SELECT COUNT(*) FROM `order` WHERE customerId = customer)",
+      `CREATE PROCEDURE cancel_order(IN order_id INT, OUT done INT)
+BEGIN
+  UPDATE \`order\` SET status = 'cancelled' WHERE id = order_id AND status = 'pending';
+  SET done = ROW_COUNT();
+END`,
+      `CREATE TRIGGER order_number_fixed BEFORE UPDATE ON \`order\` FOR EACH ROW
+BEGIN
+  IF NEW.number <> OLD.number THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'order numbers are fixed'; END IF;
+END`,
+      "CREATE EVENT purge_events ON SCHEDULE EVERY 1 DAY DISABLE DO DELETE FROM event WHERE at < NOW() - INTERVAL 1 YEAR",
+    ],
+  };
+  await ds.query(`CREATE VIEW order_summary AS SELECT o.id, o.number, o.status, o.total, c.name AS customer FROM ${q("order")} o JOIN customer c ON c.id = o.${q("customerId")}`);
+  for (const sql of statements[target]) await ds.query(sql);
 }
 
 /** PostgreSQL only: the `billing` and `audit` schemas (see postgres-schemas.ts). */
