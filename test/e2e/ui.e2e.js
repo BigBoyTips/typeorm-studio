@@ -315,6 +315,22 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/In sync|MariaDB 10.10\+/.test(side), side.slice(0, 80));
   });
 
+  await step("table details list the indexes and constraints the database has", async () => {
+    await page.click("#drift-btn"); // close the drift panel
+    await page.click('#viz-stage .erd[data-id="User"]');
+    await page.waitForSelector('#ep-body [data-sec="constraints"]');
+    const idx = await page.innerText('#ep-body [data-sec="indexes"]');
+    assert(/Primary key/.test(idx) && /\bid\b/.test(idx), idx);
+    const cons = await page.innerText('#ep-body [data-sec="constraints"]');
+    assert(/unique/.test(cons) && /email/.test(cons), cons);
+    await page.keyboard.press("Escape");
+    await go("#table=post");
+    await page.click("#info-btn");
+    await page.waitForSelector('#rp-body [data-sec="indexes"] ul');
+    assert(/Primary key/.test(await page.textContent('#rp-body [data-sec="indexes"]')), "in the table view's info panel too");
+    await page.click("#info-btn");
+  });
+
   await step("console lists operations with their SQL", async () => {
     await openView("console");
     await settle(400);

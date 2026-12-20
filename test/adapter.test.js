@@ -51,6 +51,7 @@ const Agency = new EntitySchema({
 const Passport = new EntitySchema({
   name: "Passport",
   columns: { id: { type: Number, primary: true, generated: true }, number: { type: String } },
+  uniques: [{ name: "UQ_passport_number", columns: ["number"] }],
   relations: { author: { type: "one-to-one", target: "Author", inverseSide: "passport", joinColumn: true, nullable: true, onDelete: "CASCADE" } },
 });
 const Book = new EntitySchema({
@@ -63,6 +64,9 @@ const Book = new EntitySchema({
     created: { type: DB === "postgres" ? "timestamp" : "datetime", createDate: true },
   },
   relations: { author: { type: "many-to-one", target: "Author", inverseSide: "books", nullable: true, onDelete: "SET NULL" } },
+  indices: [{ name: "IDX_book_title_published", columns: ["title", "published"] }],
+  // TypeORM doesn't manage CHECK constraints on MySQL or MariaDB
+  checks: DB === "mysql" || DB === "mariadb" ? [] : [{ name: "CHK_book_id", expression: "id > 0" }],
 });
 
 let ds, call;
@@ -96,6 +100,21 @@ test("introspect exposes entities, FK join columns and relations", async () => {
   const author = r.tables.find((t) => t.id === "Author");
   assert.equal(author.columns.find((c) => c.name === "kind").group, "enum");
   assert.deepEqual(author.relations[0].inverseJoinColumns, [{ column: "authorId", referencedColumn: "id" }]);
+});
+
+test("table-structure reads indexes and constraints from the database", async () => {
+  const b = await call({ procedure: "table-structure", table: "Book" });
+  assert.deepEqual(b.primaryKey, ["id"]);
+  const idx = b.indexes.find((i) => i.name === "IDX_book_title_published");
+  assert.ok(idx, JSON.stringify(b.indexes));
+  assert.deepEqual([...idx.columns].sort(), ["published", "title"]);
+  assert.equal(idx.unique, false);
+  if (DB !== "mysql" && DB !== "mariadb") assert.ok(b.checks.some((c) => c.name === "CHK_book_id" && /id/.test(c.expression)), JSON.stringify(b.checks));
+  const p = await call({ procedure: "table-structure", table: "Passport" });
+  // MySQL and MariaDB keep a unique constraint as a unique index
+  const uq = [...p.uniques, ...p.indexes.filter((i) => i.unique)].find((u) => u.name === "UQ_passport_number");
+  assert.deepEqual(uq && uq.columns, ["number"], JSON.stringify(p));
+  await assert.rejects(call({ procedure: "table-structure", table: "Nope" }), /Unknown entity/);
 });
 
 test("query pages with a stable order and reports filtered count", async () => {

@@ -12,7 +12,7 @@ import {
 } from "./adapter";
 import { logStudioOperation } from "./insights";
 import { BsonFactory, parseShell, parseShellValue, ShellCommand, ShellParseError, shellCollection, shellStringify } from "./mongo-shell";
-import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable } from "./types";
+import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable, TableStructure } from "./types";
 
 /* Minimal structural types for the parts of the `mongodb` driver Studio uses. */
 type Doc = Record<string, unknown>;
@@ -30,6 +30,7 @@ interface Collection {
   findOne(filter: Doc, options?: Doc): Promise<Doc | null>;
   aggregate(pipeline: Doc[], options?: Doc): Cursor;
   countDocuments(filter: Doc, options?: Doc): Promise<number>;
+  indexes(): Promise<Doc[]>;
   estimatedDocumentCount(): Promise<number>;
   distinct(key: string, filter?: Doc): Promise<unknown[]>;
   deleteMany(filter: Doc): Promise<{ deletedCount: number }>;
@@ -657,6 +658,36 @@ export class MongoStudioAdapter {
     const namespace: Record<string, string[]> = {};
     for (const m of this.dataSource.entityMetadatas) namespace[m.tableName] = m.columns.map((c) => c.databasePath);
     return { dialect: "mongodb", namespace, entities: Object.fromEntries(this.dataSource.entityMetadatas.map((m) => [m.name, m.tableName])) };
+  }
+
+  /** The collection's indexes (besides the one on _id). */
+  async structure(entity: string): Promise<TableStructure> {
+    const m = this.meta(entity);
+    const base = { primaryKey: ["_id"], uniques: [], checks: [], exclusions: [] };
+    let list: { name?: string; key: Record<string, unknown>; unique?: boolean; partialFilterExpression?: unknown }[];
+    try {
+      list = (await this.collection(m).indexes()) as unknown as typeof list;
+    } catch (e) {
+      // a collection that doesn't exist yet has no indexes
+      if ((e as { codeName?: string }).codeName === "NamespaceNotFound") return { ...base, indexes: [], note: `The collection ${m.tableName} doesn't exist yet.` };
+      throw new StudioError((e as Error).message);
+    }
+    const indexes = list
+      .filter((i) => i.name !== "_id_")
+      .map((i) => {
+        const kinds = Object.values(i.key);
+        const kind = kinds.includes("text") ? ("fulltext" as const) : kinds.some((k) => k === "2dsphere" || k === "2d") ? ("spatial" as const) : undefined;
+        return {
+          name: i.name ?? "",
+          // ascending keys by name; others with their direction or type, as in mongosh
+          columns: Object.entries(i.key).map(([k, v]) => (v === 1 ? k : `${k} (${String(v)})`)),
+          unique: !!i.unique,
+          ...(kind ? { kind } : {}),
+          ...(i.partialFilterExpression ? { where: JSON.stringify(i.partialFilterExpression) } : {}),
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return { ...base, indexes };
   }
 
   /** Parse-only diagnostics: nothing is sent to the server. */

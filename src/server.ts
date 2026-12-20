@@ -108,7 +108,7 @@ const LOCKED_PAGE = `<!doctype html><meta charset="utf-8"><title>TypeORM Studio<
 <h1 style="font-size:1.25rem">This Studio needs its access token</h1>
 <p>Open the link that <code>typeorm-studio</code> printed in your terminal. It ends with <code>?token=…</code>.</p>`;
 
-const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "insights", "schema-diff", "migrations", "db-objects", "db-object"]);
+const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "insights", "schema-diff", "migrations", "db-objects", "db-object", "table-structure"]);
 
 /** Most rows one `export` request returns; the result says when it stopped early. */
 export const EXPORT_MAX_ROWS = 100_000;
@@ -161,6 +161,8 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         };
       case "count":
         return adapter.count(req.tables);
+      case "table-structure":
+        return adapter.structure(req.table);
       case "query":
         return adapter.query(req);
       case "export":
