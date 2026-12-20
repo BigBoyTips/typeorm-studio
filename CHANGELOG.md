@@ -8,6 +8,8 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- **Command palette** (Ctrl/⌘+K): jump to any table, Studio view, saved view
+  or common action from one search box, with the closest name first.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.

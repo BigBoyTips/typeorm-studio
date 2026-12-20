@@ -722,3 +722,10 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
   .ob-args { grid-template-columns: minmax(0, 1fr) 104px; }
   .ob-arg-name { grid-column: 1 / -1; }
 }
+
+/* command palette: the search menu, centred near the top */
+#palette-anchor { position: fixed; top: 56px; left: 50%; width: 1px; height: 1px; pointer-events: none; }
+#menu.palette { max-width: none; }
+#menu.palette .m-items { max-height: min(60vh, 440px); }
+#menu.palette .m-search input { font-size: 15px; }
+.m-item .m-kbd { margin-left: auto; font-size: 11px; color: var(--muted); font-family: inherit; }
