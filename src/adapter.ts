@@ -759,7 +759,10 @@ export class TypeormStudioAdapter {
         const clean = Object.fromEntries(
           Object.entries(row).filter(([k, v]) => v !== undefined && (v !== "" || columnType(this.column(m, k)).group === "string")),
         );
-        const saved = await repo.save(repo.create(this.toEntity(m, clean)));
+        const entity = this.toEntity(m, clean);
+        // A many-to-many junction's columns are virtual relation columns, which repo.create()
+        // drops, so the row would be inserted as NULLs; insert its values as they are.
+        const saved = m.tableType === "junction" ? (await em.createQueryBuilder().insert().into(m.target).values(entity).execute(), entity) : await repo.save(repo.create(entity));
         const pkRow: Record<string, unknown> = {};
         for (const c of m.primaryColumns) {
           const v = c.getEntityValue(saved);
