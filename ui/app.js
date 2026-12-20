@@ -651,6 +651,7 @@
     const n = pendingRows();
     $("#save-btn").classList.toggle("hidden", !n);
     $("#discard-btn").classList.toggle("hidden", !n);
+    $("#review-btn").classList.toggle("hidden", !n);
     $("#save-btn").textContent = `Save ${plural(n, "row")}`;
     const s = S.selected.size;
     $("#copy-wrap").classList.toggle("hidden", !s);
@@ -1431,6 +1432,52 @@
     const same = orig === null || orig === undefined ? value === null || value === undefined : value !== null && value !== undefined && asText(orig) === asText(value);
     if (same) delete e[key]; else e[key] = value;
     if (Object.keys(e).length) S.edits.set(dr.ri, e); else S.edits.delete(dr.ri);
+  }
+  /* ---------- review staged changes ---------- */
+  /** Every staged change before it is saved: new rows, and each edited cell as old → new, each one revertible. */
+  function openReview() {
+    const t = T();
+    if (!t || !hasPending()) { closeFloating(); return; }
+    const pop = $("#popover");
+    const colOf = (k) => t.columns.find((c) => c.name === k);
+    const short = (v, c) => {
+      if (v === null || v === undefined) return el("span", { class: "rv-null", text: v === null ? "NULL" : "default" });
+      const s = c && c.group === "datetime" && !Number.isNaN(new Date(v).getTime()) && c.type !== "date" ? localStamp(new Date(v)) : asText(v, c);
+      return el("span", { class: "rv-val", title: s.length > 120 ? s : null, text: s === "" ? "“”" : s.length > 120 ? s.slice(0, 120) + "…" : s });
+    };
+    const keyText = (row) => t.primaryKeys.map((k) => (t.primaryKeys.length > 1 ? `${k} ${asText(row[k])}` : asText(row[k]))).join(", ");
+    const redraw = () => { render(); openReview(); };
+    const items = [];
+    S.newRows.forEach((row, ni) => {
+      const set = Object.entries(row).filter(([, v]) => v !== undefined);
+      items.push(el("div", { class: "rv-row rv-new" },
+        el("div", { class: "rv-head" }, el("span", { class: "rv-tag", text: "new" }), el("span", { class: "rv-key", text: `Row ${ni + 1}` }),
+          el("button", { type: "button", class: "icon-btn sm", title: "Remove this new row", "aria-label": `Remove new row ${ni + 1}`, onclick: () => { S.newRows.splice(ni, 1); redraw(); } }, ico("x"))),
+        set.length
+          ? set.map(([k, v]) => el("div", { class: "rv-cell" }, el("span", { class: "rv-col", text: k }), short(v, colOf(k))))
+          : el("div", { class: "rv-cell muted small", text: "No values typed: defaults (and empty text for required text columns)" })));
+    });
+    [...S.edits.entries()].sort((a, b) => a[0] - b[0]).forEach(([ri, changes]) => {
+      const row = S.rows[ri];
+      items.push(el("div", { class: "rv-row" },
+        el("div", { class: "rv-head" }, el("span", { class: "rv-tag edit", text: "edit" }), el("span", { class: "rv-key", title: keyText(row), text: keyText(row) || `Row ${ri + 1}` })),
+        Object.entries(changes).map(([k, v]) => el("div", { class: "rv-cell" },
+          el("span", { class: "rv-col", text: k }), short(row[k], colOf(k)), el("span", { class: "rv-arrow", text: "→" }), short(v, colOf(k)),
+          el("button", { type: "button", class: "icon-btn sm rv-revert", title: `Put ${k} back`, "aria-label": `Revert ${k} of ${keyText(row)}`, onclick: () => { setCell({ kind: "row", ri, data: row }, k, row[k]); redraw(); } }, ico("undo"))))));
+    });
+    const edits = [...S.edits.values()].reduce((n, c) => n + Object.keys(c).length, 0);
+    const summary = [S.newRows.length ? plural(S.newRows.length, "new row") : null, edits ? `${plural(edits, "changed cell")} in ${plural(S.edits.size, "row")}` : null].filter(Boolean).join(" · ");
+    pop.replaceChildren(
+      el("div", { class: "pv-body review", role: "dialog", "aria-label": "Staged changes" },
+        el("div", { class: "imp-head" }, `${t.tableName}: `, el("span", { class: "muted", text: summary })),
+        el("div", { class: "rv-list" }, items)),
+      el("div", { class: "pv-foot" },
+        el("button", { type: "button", class: "btn primary", id: "review-save", onclick: () => { closeFloating(); save(); } }, `Save ${plural(pendingRows(), "row")}`),
+        el("button", { type: "button", onclick: () => { closeFloating(); resetPending(); render(); } }, "Discard all"),
+        el("button", { type: "button", onclick: () => closeFloating() }, el("kbd", {}, "Esc"), "Close")));
+    floatingOnClose = null;
+    place(pop, $("#review-btn"), { width: Math.min(560, window.innerWidth - 16) });
+    $("#review-save").focus();
   }
   function tzLabel() {
     const off = -new Date().getTimezoneOffset();
@@ -3454,6 +3501,7 @@
     $("#copy-btn").onclick = openCopyMenu;
     $("#save-btn").onclick = save;
     $("#discard-btn").onclick = () => { resetPending(); render(); };
+    $("#review-btn").onclick = openReview;
     $("#delete-btn").onclick = deleteSelected;
     $("#duplicate-btn").onclick = duplicateSelected;
     $("#fit-btn").onclick = () => fitColumns();
