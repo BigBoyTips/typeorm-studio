@@ -722,3 +722,6 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
   .ob-args { grid-template-columns: minmax(0, 1fr) 104px; }
   .ob-arg-name { grid-column: 1 / -1; }
 }
+
+/* the table view as a TypeORM find() call */
+.find-code pre.code { margin: 8px 0 4px; padding: 10px 12px; max-height: 50vh; overflow: auto; background: var(--bg-3); border: 1px solid var(--border); border-radius: 8px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; }
