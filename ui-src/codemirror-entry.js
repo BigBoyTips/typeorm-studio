@@ -36,7 +36,7 @@ const theme = EditorView.theme({
 });
 
 /**
- * createSqlEditor(parent, { doc, dialect, schema, defaultTable, onRun, lint })
+ * createSqlEditor(parent, { doc, dialect, schema, defaultTable, onRun, onChange, readOnly, lint })
  * lint: async (sql) => [{ from, to, message, severity }]
  */
 function createSqlEditor(parent, opts) {
@@ -52,6 +52,8 @@ function createSqlEditor(parent, opts) {
     theme,
     EditorView.lineWrapping,
   ];
+  if (opts.readOnly) extensions.push(EditorState.readOnly.of(true));
+  if (opts.onChange) extensions.push(EditorView.updateListener.of((u) => { if (u.docChanged) opts.onChange(); }));
   if (opts.lint) {
     extensions.push(lintGutter(), linter(async (view) => {
       const text = view.state.doc.toString();
@@ -69,6 +71,7 @@ function createSqlEditor(parent, opts) {
     view,
     getValue: () => view.state.doc.toString(),
     setValue: (text) => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }),
+    replace: (from, to, text) => view.dispatch({ changes: { from, to, insert: text } }),
     getSelection: () => { const s = view.state.selection.main; return view.state.sliceDoc(s.from, s.to); },
     focus: () => view.focus(),
     setSchema: (dialect, schema) => view.dispatch({ effects: lang.reconfigure(langFor(dialect, schema)) }),

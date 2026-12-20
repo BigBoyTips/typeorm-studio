@@ -614,3 +614,359 @@ test("joined columns refuse to-many relations, unknown names, SQL in names and l
   await assert.rejects(q({ joins: ["author.agency.x.y.name"] }), /more than 3 relations/);
   await assert.rejects(q({ joins: Array.from({ length: 30 }, (_, i) => `author.c${i}`) }), /At most 24/);
 });
+
+test("raw UPDATE reports the affected rows, and RETURNING its rows", { skip: DB === "mssql" || DB === "sqlite" }, async () => {
+  const r = await call({ procedure: "raw", sql: `UPDATE book SET pages = pages + 1 WHERE id IN (1, 2, 3)${DB === "postgres" ? " RETURNING id" : ""}` });
+  assert.equal(r.rowCount, 3);
+  assert.equal(r.rows.length, DB === "postgres" ? 3 : 0);
+  await call({ procedure: "raw", sql: "UPDATE book SET pages = pages - 1 WHERE id IN (1, 2, 3)" });
+});
+
+/* ---------- database objects ---------- */
+
+test("sql-lint leaves the bodies of procedures and triggers alone", async () => {
+  const body = "CREATE TRIGGER t AFTER UPDATE ON book BEGIN SELECT NEW.pages; UPDATE book SET pages = NEW.pages; SELECT 1; END";
+  if (DB !== "postgres") assert.deepEqual((await call({ procedure: "sql-lint", sql: body })).diagnostics, []);
+  // the words alone, in a comment or a string, don't turn checking off
+  const r = await call({ procedure: "sql-lint", sql: "SELECT 'create function' FROM no_such_table -- create trigger" });
+  assert.equal(r.diagnostics.length, 1);
+});
+
+// Names and bodies per database. `drop` also runs first: a failed run leaves them behind, and dropSchema keeps routines.
+const OBJECTS = {
+  sqlite: {
+    create: [
+      `CREATE VIEW "odd ""view" AS SELECT id, title FROM book WHERE pages > 100`,
+      `CREATE TRIGGER book_touch AFTER UPDATE ON book BEGIN UPDATE book SET pages = pages WHERE id = 0; END`,
+    ],
+    drop: [`DROP TRIGGER IF EXISTS book_touch`, `DROP VIEW IF EXISTS "odd ""view"`],
+    view: 'odd "view',
+    types: ["view", "trigger"],
+  },
+  postgres: {
+    create: [
+      `CREATE VIEW "odd ""view" AS SELECT id, title FROM book WHERE pages > 100`,
+      `CREATE MATERIALIZED VIEW book_totals AS SELECT count(*) AS n FROM book`,
+      `CREATE FUNCTION add_pages(a integer, b integer DEFAULT 2) RETURNS integer LANGUAGE sql AS $$ SELECT a + b $$`,
+      `CREATE FUNCTION add_pages(a text) RETURNS text LANGUAGE sql AS $$ SELECT a $$`,
+      `CREATE AGGREGATE sum_pages(integer) (SFUNC = int4pl, STYPE = integer)`,
+      `CREATE PROCEDURE close_book(book_id integer, INOUT done boolean) LANGUAGE plpgsql AS $$ BEGIN done := true; END $$`,
+      `CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$`,
+      `CREATE TRIGGER book_touch BEFORE UPDATE ON book FOR EACH ROW EXECUTE FUNCTION touch()`,
+      `CREATE SEQUENCE ticket START 5`,
+      `CREATE TYPE mood AS ENUM ('ok', 'it''s')`,
+      `CREATE DOMAIN positive AS integer NOT NULL CHECK (VALUE > 0)`,
+      `CREATE TYPE pair AS (a integer, b text)`,
+      `CREATE EXTENSION IF NOT EXISTS pgcrypto`,
+    ],
+    drop: [
+      `DROP TRIGGER IF EXISTS book_touch ON book`, `DROP FUNCTION IF EXISTS touch()`, `DROP PROCEDURE IF EXISTS close_book`,
+      `DROP AGGREGATE IF EXISTS sum_pages(integer)`, `DROP FUNCTION IF EXISTS add_pages(integer, integer)`, `DROP FUNCTION IF EXISTS add_pages(text)`,
+      `DROP MATERIALIZED VIEW IF EXISTS book_totals`, `DROP VIEW IF EXISTS "odd ""view"`, `DROP SEQUENCE IF EXISTS ticket`,
+      `DROP TYPE IF EXISTS mood`, `DROP DOMAIN IF EXISTS positive`, `DROP TYPE IF EXISTS pair`, `DROP EXTENSION IF EXISTS pgcrypto`,
+    ],
+    view: 'odd "view',
+    types: ["view", "materialized-view", "procedure", "function", "trigger", "sequence", "type", "extension"],
+  },
+  mysql: {
+    create: [
+      "CREATE VIEW `odd ``view` AS SELECT id, title FROM book WHERE pages > 100",
+      "CREATE FUNCTION add_pages(a INT, b INT) RETURNS INT DETERMINISTIC RETURN a + b",
+      "CREATE PROCEDURE close_book(IN book_id INT, OUT done INT) BEGIN UPDATE book SET pages = pages WHERE id = book_id; SET done = 1; END",
+      "CREATE TRIGGER book_touch BEFORE UPDATE ON book FOR EACH ROW SET NEW.pages = NEW.pages",
+      "CREATE EVENT nightly ON SCHEDULE EVERY 1 DAY DISABLE DO DELETE FROM book WHERE id = 0",
+    ],
+    drop: [
+      "DROP EVENT IF EXISTS nightly", "DROP TRIGGER IF EXISTS book_touch", "DROP PROCEDURE IF EXISTS close_book",
+      "DROP FUNCTION IF EXISTS add_pages", "DROP VIEW IF EXISTS `odd ``view`",
+    ],
+    view: "odd `view",
+    types: ["view", "procedure", "function", "trigger", "event"],
+  },
+  mssql: {
+    create: [
+      "CREATE VIEW [odd ]]view] AS SELECT id, title FROM book WHERE pages > 100",
+      "CREATE FUNCTION add_pages(@a int, @b int) RETURNS decimal(10,2) AS BEGIN RETURN @a + @b END",
+      "CREATE FUNCTION long_books() RETURNS TABLE AS RETURN (SELECT id FROM book WHERE pages > 100)",
+      "CREATE PROCEDURE close_book @book_id int, @done nvarchar(20) OUTPUT AS BEGIN UPDATE book SET pages = pages WHERE id = @book_id; SET @done = 'yes'; END",
+      "CREATE PROCEDURE secret_proc WITH ENCRYPTION AS SELECT 1 AS one",
+      "CREATE TRIGGER book_touch ON book AFTER UPDATE AS BEGIN SET NOCOUNT ON; END",
+      "CREATE TRIGGER ddl_watch ON DATABASE FOR DROP_TABLE AS BEGIN SET NOCOUNT ON; END",
+      "CREATE SEQUENCE ticket AS bigint START WITH 5",
+      "CREATE TYPE short_code FROM varchar(12) NOT NULL",
+      "CREATE TYPE id_list AS TABLE (id int NOT NULL, label nvarchar(30) NULL)",
+      "CREATE SYNONYM tome FOR dbo.book",
+    ],
+    drop: [
+      "DROP TRIGGER IF EXISTS ddl_watch ON DATABASE", "DROP TRIGGER IF EXISTS book_touch", "DROP PROCEDURE IF EXISTS secret_proc", "DROP PROCEDURE IF EXISTS close_book",
+      "DROP FUNCTION IF EXISTS long_books", "DROP FUNCTION IF EXISTS add_pages", "DROP VIEW IF EXISTS [odd ]]view]", "DROP SEQUENCE IF EXISTS ticket",
+      "DROP TYPE IF EXISTS short_code", "DROP TYPE IF EXISTS id_list", "DROP SYNONYM IF EXISTS tome",
+    ],
+    view: "odd ]view",
+    types: ["view", "procedure", "function", "trigger", "sequence", "type", "synonym", "assembly"],
+  },
+};
+OBJECTS.mariadb = {
+  ...OBJECTS.mysql,
+  create: [...OBJECTS.mysql.create, "CREATE SEQUENCE ticket START WITH 5"],
+  drop: [...OBJECTS.mysql.drop, "DROP SEQUENCE IF EXISTS ticket"],
+  types: [...OBJECTS.mysql.types, "sequence"],
+};
+
+test("database objects", async (t) => {
+  const spec = OBJECTS[DB];
+  for (const sql of spec.drop) await ds.query(sql);
+  try {
+    for (const sql of spec.create) await ds.query(sql);
+    const list = await call({ procedure: "db-objects" });
+    const find = (type, name, signature) => list.objects.find((o) => o.type === type && o.name === name && (!signature || o.signature === signature));
+    const open = (type, name, signature) => {
+      const o = find(type, name, signature);
+      assert.ok(o, `${type} ${name} is listed`);
+      return call({ procedure: "db-object", type, id: o.id });
+    };
+    const prop = (d, label) => d.properties.find((p) => p.label === label)?.value;
+
+    await t.test("lists every type the database has", () => {
+      assert.deepEqual(list.types, spec.types);
+      assert.deepEqual(list.errors, []);
+      assert.equal(list.truncated, false);
+      for (const type of spec.types) if (type !== "assembly") assert.ok(list.objects.some((o) => o.type === type), `has a ${type}`);
+    });
+
+    await t.test("views with odd names, and triggers with their table", async () => {
+      const view = await open("view", spec.view);
+      assert.match(view.definition, /create[\s\S]*view[\s\S]*pages[\s\S]*100/i);
+      const trigger = await open("trigger", "book_touch");
+      assert.equal(trigger.parent, "book");
+      assert.match(trigger.definition, /create[\s\S]*trigger[\s\S]*book_touch/i);
+    });
+
+    await t.test("procedures and functions with parameters", { skip: DB === "sqlite" }, async () => {
+      const proc = await open("procedure", "close_book");
+      assert.match(proc.definition, /close_book/);
+      assert.equal(proc.returns, null);
+      const strip = (n) => n.replace("@", "");
+      const done = { postgres: ["boolean", "inout"], mssql: ["nvarchar(20)", "inout"] }[DB] || ["int", "out"];
+      // MySQL before 8.0.19 and MariaDB add a display width: int(11)
+      assert.deepEqual(proc.parameters.map((p) => [strip(p.name), p.type.replace(/^int\(\d+\)/, "int"), p.mode]), [
+        ["book_id", DB === "postgres" ? "integer" : "int", "in"],
+        ["done", ...done],
+      ]);
+      const fn = await open("function", "add_pages", DB === "postgres" ? "(a integer, b integer)" : undefined);
+      assert.match(fn.definition, /a \+ @?`?b/);
+      assert.equal(fn.parameters.length, 2);
+      assert.match(fn.returns, DB === "mssql" ? /^decimal\(10,2\)$/ : /^int/);
+    });
+
+    await t.test("call statements run, and show the result", { skip: DB === "sqlite" }, async () => {
+      for (const o of list.objects.filter((x) => x.type === "procedure" || x.type === "function")) {
+        const { callSql } = await call({ procedure: "db-object", type: o.type, id: o.id });
+        if (o.name === "sum_pages" || o.name === "touch") assert.equal(callSql, null, o.name);
+        else await call({ procedure: "raw", sql: callSql });
+      }
+      assert.equal((await open("view", spec.view)).callSql, null);
+      const fn = await open("function", "add_pages", DB === "postgres" ? "(a integer, b integer)" : undefined);
+      const sum = await call({ procedure: "raw", sql: fn.callSql.replace(/NULL/g, "3") });
+      assert.equal(Number(Object.values(sum.rows[0])[0]), 6);
+      if (DB === "postgres" || DB === "mssql") {
+        const closed = await call({ procedure: "raw", sql: (await open("procedure", "close_book")).callSql });
+        assert.deepEqual(closed.rows, [{ done: DB === "postgres" ? true : "yes" }]);
+      }
+    });
+
+    await t.test("MySQL and MariaDB: CALL returns the first result set", { skip: DB !== "mysql" && DB !== "mariadb" }, async () => {
+      await ds.query("DROP PROCEDURE IF EXISTS two_books");
+      await ds.query("CREATE PROCEDURE two_books() BEGIN SELECT id FROM book ORDER BY id LIMIT 2; SELECT 1 AS other; END");
+      try {
+        const r = await call({ procedure: "raw", sql: "CALL two_books()" });
+        assert.deepEqual(r.rows.map((x) => x.id), [1, 2]);
+        assert.equal(r.rowCount, 2);
+      } finally {
+        await ds.query("DROP PROCEDURE two_books");
+      }
+    });
+
+    await t.test("PostgreSQL: overloads, defaults, aggregates, types, no extension functions", { skip: DB !== "postgres" }, async () => {
+      assert.equal(list.objects.filter((o) => o.name === "add_pages").length, 2);
+      assert.equal((await open("function", "add_pages", "(a integer, b integer)")).parameters[1].default, "2");
+      const aggregate = await open("function", "sum_pages");
+      assert.equal(aggregate.definition, null);
+      assert.match(aggregate.definitionNote, /aggregate/);
+      assert.match((await open("type", "mood")).definition, /ENUM \(\n  'ok',\n  'it''s'\n\)/);
+      assert.match((await open("type", "positive")).definition, /AS integer\n  NOT NULL\n  CONSTRAINT .* CHECK \(VALUE > 0\)/);
+      assert.match((await open("type", "pair")).definition, /a integer,\n  b text/);
+      assert.equal(prop(await open("sequence", "ticket"), "Start"), "5");
+      assert.match((await open("materialized-view", "book_totals")).definition, /^CREATE MATERIALIZED VIEW/);
+      assert.ok(prop(await open("extension", "pgcrypto"), "Version"));
+      assert.equal(find("function", "crypt"), undefined, "functions of an extension are left out");
+      assert.equal(find("type", "book"), undefined, "row types of tables are left out");
+    });
+
+    await t.test("MySQL and MariaDB: events, MariaDB sequences", { skip: DB !== "mysql" && DB !== "mariadb" }, async () => {
+      const event = await open("event", "nightly");
+      assert.equal(prop(event, "Schedule"), "every 1 day");
+      assert.match(event.definition, /CREATE[\s\S]*EVENT/);
+      if (DB === "mariadb") assert.match((await open("sequence", "ticket")).definition, /start with 5/i);
+    });
+
+    await t.test("SQL Server: encrypted code, database triggers, types, synonyms", { skip: DB !== "mssql" }, async () => {
+      const secret = await open("procedure", "secret_proc");
+      assert.equal(secret.definition, null);
+      assert.match(secret.definitionNote, /encrypted/);
+      assert.equal((await open("function", "long_books")).returns, "TABLE");
+      const ddl = await open("trigger", "ddl_watch");
+      assert.equal(ddl.parent, null);
+      assert.equal(ddl.detail, "database");
+      assert.match(ddl.definition, /ON DATABASE/);
+      assert.equal(prop(await open("trigger", "book_touch"), "Runs"), "after update");
+      assert.equal(prop(await open("sequence", "ticket"), "Start"), "5");
+      assert.match((await open("type", "short_code")).definition, /FROM varchar\(12\) NOT NULL/);
+      assert.match((await open("type", "id_list")).definition, /\[label\] nvarchar\(30\) NULL/);
+      assert.match((await open("synonym", "tome")).definition, /FOR \[dbo\]\.\[book\]/);
+    });
+
+    const objects = async () => (await call({ procedure: "db-objects" })).objects;
+    const named = async (type, name) => (await objects()).find((o) => o.type === type && o.name === name);
+    const fresh = async (type, name) => call({ procedure: "db-object", type, id: (await named(type, name)).id });
+    const save = (type, sql, extra = {}) => call({ procedure: "db-object-save", type, sql, ...extra });
+    // what TypeORM made for the entities, and extensions
+    const ours = (o) => o.type !== "extension" && !/_(seq|enum)$/.test(o.name);
+
+    await t.test("create, edit and drop a view", async () => {
+      assert.ok(list.templates.view && list.templates.trigger);
+      await save("view", "-- new\nCREATE VIEW short_books AS SELECT id FROM book WHERE pages < 50");
+      const d = await fresh("view", "short_books");
+      const sql = d.edit.sql.replace("50", "60");
+      assert.notEqual(sql, d.edit.sql);
+      await save("view", sql, { id: d.id, base: d.edit.sql });
+      const now = await fresh("view", "short_books");
+      assert.match(now.definition, /60/);
+      await assert.rejects(save("view", sql, { id: now.id, base: d.edit.sql }), /Someone changed/);
+      assert.equal((await call({ procedure: "db-object-drop", type: "view", id: now.id })).sql, d.dropSql);
+      assert.equal(await named("view", "short_books"), undefined);
+    });
+
+    await t.test("objects can be saved unchanged, and a failed edit keeps them", async () => {
+      const before = (await objects()).filter(ours);
+      const plain = (sql) => sql.replace(/^CREATE\s+(OR\s+ALTER\s+)?/i, "CREATE ").trim();
+      const same = (a) => (b) => b.type === a.type && b.name === a.name && b.signature === a.signature;
+      let edited = 0;
+      for (const o of before) {
+        const what = `${o.type} ${o.name}`;
+        const d = await call({ procedure: "db-object", type: o.type, id: o.id });
+        if (!d.edit || d.edit.mode === "alter") continue;
+        await save(o.type, d.edit.sql, { id: o.id, base: d.edit.sql });
+        const again = (await objects()).find(same(o));
+        assert.ok(again, `${what} is still there`);
+        assert.equal(plain((await call({ procedure: "db-object", type: o.type, id: again.id })).definition), plain(d.definition), what);
+        await assert.rejects(save(o.type, `${d.edit.sql.replace(/;\s*$/, "")} !! broken`, { id: again.id }), undefined, what);
+        const kept = (await objects()).find(same(o));
+        assert.ok(kept, `${what} survives a failed edit`);
+        assert.equal(plain((await call({ procedure: "db-object", type: o.type, id: kept.id })).definition), plain(d.definition), what);
+        edited++;
+      }
+      assert.ok(edited >= 2);
+      assert.equal((await objects()).filter(ours).length, before.length, "nothing left behind");
+    });
+
+    await t.test("suggested ALTER statements work", { skip: DB === "sqlite" || DB === "mysql" }, async () => {
+      let altered = 0;
+      for (const o of (await objects()).filter(ours)) {
+        const d = await call({ procedure: "db-object", type: o.type, id: o.id });
+        if (d.edit?.mode !== "alter") continue;
+        await save(o.type, d.edit.sql, { id: o.id });
+        altered++;
+      }
+      assert.ok(altered);
+    });
+
+    await t.test("saving needs a statement of the right kind, and is off in read-only mode", async () => {
+      const { id } = await named("view", spec.view);
+      for (const sql of ["DROP TABLE book", "SELECT 1", "CREATE TABLE view (id int)", "CREATE TRIGGER view AFTER", "-- CREATE VIEW x"]) {
+        await assert.rejects(save("view", sql, { id }), /Expected a CREATE/, sql);
+      }
+      await assert.rejects(save("view", " "), /empty/);
+      const ro = createStudioDispatcher(ds, { readOnly: true });
+      assert.equal((await ro({ procedure: "introspect" })).result.capabilities.dbObjectsEdit, false);
+      for (const req of [{ procedure: "db-object-save", type: "view", sql: "CREATE VIEW nope AS SELECT 1 AS a" }, { procedure: "db-object-drop", type: "view", id }]) {
+        assert.match((await ro(req)).error.message, /read-only/);
+      }
+      assert.ok(await named("view", spec.view));
+      if (DB !== "postgres") await assert.rejects(call({ procedure: "db-object-drop", type: "view", id, cascade: true }), /CASCADE/);
+    });
+
+    await t.test("PostgreSQL: view options and indexes survive an edit, CASCADE drops dependents", { skip: DB !== "postgres" }, async () => {
+      await ds.query("CREATE VIEW base_view WITH (security_barrier=true) AS SELECT id FROM book");
+      await ds.query("CREATE VIEW top_view AS SELECT id FROM base_view");
+      await ds.query("CREATE UNIQUE INDEX totals_n ON book_totals (n)");
+      const base = await fresh("view", "base_view");
+      await save("view", base.edit.sql, { id: base.id });
+      assert.match((await fresh("view", "base_view")).definition, /security_barrier=true/);
+      const totals = await fresh("materialized-view", "book_totals");
+      await save("materialized-view", totals.edit.sql, { id: totals.id });
+      assert.match((await fresh("materialized-view", "book_totals")).definition, /CREATE UNIQUE INDEX totals_n/);
+      await assert.rejects(call({ procedure: "db-object-drop", type: "view", id: base.id }), /depend/);
+      await call({ procedure: "db-object-drop", type: "view", id: base.id, cascade: true });
+      assert.equal(await named("view", "top_view"), undefined);
+    });
+
+    await t.test("SQLite: a view keeps its INSTEAD OF triggers", { skip: DB !== "sqlite" }, async () => {
+      await ds.query("CREATE VIEW book_ids AS SELECT id FROM book");
+      await ds.query("CREATE TRIGGER book_ids_del INSTEAD OF DELETE ON book_ids BEGIN SELECT 1; END");
+      await save("view", (await fresh("view", "book_ids")).edit.sql, { id: "book_ids" });
+      assert.ok(await named("trigger", "book_ids_del"));
+      await call({ procedure: "db-object-drop", type: "view", id: "book_ids" });
+    });
+
+    await t.test("every type can be dropped", async () => {
+      // dependents first: triggers before the functions they run
+      for (const type of ["trigger", "view", "materialized-view", "procedure", "function", "sequence", "event", "synonym", "type", "extension"]) {
+        for (const o of await objects()) {
+          if (o.type !== type || !(ours(o) || o.name === "pgcrypto")) continue;
+          await call({ procedure: "db-object-drop", type, id: o.id });
+          assert.equal((await objects()).some((x) => x.type === type && x.id === o.id), false, `${type} ${o.name}`);
+        }
+      }
+      for (const sql of spec.create) await ds.query(sql);
+    });
+
+    await t.test("unknown and hostile ids and types are refused", async () => {
+      for (const id of ["nope", "x'; DROP TABLE book; --", "x` y", "", "1 OR 1=1"]) {
+        await assert.rejects(call({ procedure: "db-object", type: "view", id }), /no longer exists/);
+      }
+      await assert.rejects(call({ procedure: "db-object", type: "view" }), /id is required/);
+      for (const type of ["constructor", "table", undefined]) await assert.rejects(call({ procedure: "db-object", type, id: "1" }), /Unknown object type/);
+      assert.equal((await call({ procedure: "count", tables: ["Book"] })).Book > 0, true);
+    });
+
+    await t.test("works in read-only mode, and dbObjects: false turns it off", async () => {
+      const ro = createStudioDispatcher(ds, { readOnly: true });
+      assert.equal((await ro({ procedure: "introspect" })).result.capabilities.dbObjects, true);
+      assert.equal((await ro({ procedure: "db-objects" })).ok, true);
+      const off = createStudioDispatcher(ds, { dbObjects: false });
+      assert.equal((await off({ procedure: "introspect" })).result.capabilities.dbObjects, false);
+      for (const req of [{ procedure: "db-objects" }, { procedure: "db-object", type: "view", id: find("view", spec.view).id }]) {
+        assert.match((await off(req)).error.message, /disabled/);
+      }
+    });
+
+    await t.test("a type that can't be read doesn't hide the others", async () => {
+      const original = ds.query;
+      ds.query = function (sql, ...rest) {
+        return /relkind = 'v'|information_schema\.VIEWS|IN \('V'\)/.test(sql) || (DB === "sqlite" && rest[0]?.[0] === "view")
+          ? Promise.reject(new Error("permission denied"))
+          : original.call(this, sql, ...rest);
+      };
+      try {
+        const partial = await call({ procedure: "db-objects" });
+        assert.deepEqual(partial.errors, [{ type: "view", message: "permission denied" }]);
+        assert.ok(partial.objects.some((o) => o.type === "trigger"));
+      } finally {
+        delete ds.query;
+      }
+    });
+  } finally {
+    for (const sql of spec.drop) await ds.query(sql);
+  }
+});

@@ -168,6 +168,86 @@ export interface ExportResult {
   truncated: boolean;
 }
 
+export type DbObjectType =
+  | "view"
+  | "materialized-view"
+  | "procedure"
+  | "function"
+  | "trigger"
+  | "sequence"
+  | "event"
+  | "type"
+  | "synonym"
+  | "assembly"
+  | "extension";
+
+/** Something in the database besides tables, read from its catalog. */
+export interface DbObject {
+  /** Opaque key, unique within the type. */
+  id: string;
+  type: DbObjectType;
+  schema: string | null;
+  name: string;
+  /** Argument types, where functions can be overloaded: `(integer, text)`. */
+  signature: string | null;
+  /** The table a trigger or an owned sequence belongs to. */
+  parent: string | null;
+  /** Short label, e.g. "plpgsql", "CLR" or "disabled". */
+  detail: string | null;
+}
+
+export interface DbObjectList {
+  /** The types this database has. */
+  types: DbObjectType[];
+  objects: DbObject[];
+  /** Types that couldn't be read; the others are still returned. */
+  errors: { type: DbObjectType; message: string }[];
+  /** True when a type has more objects than one list returns. */
+  truncated: boolean;
+  /** A starting statement per type that can be created. */
+  templates: Partial<Record<DbObjectType, string>>;
+}
+
+/** How an object is edited. */
+export interface DbObjectEdit {
+  /** The statement to start from. */
+  sql: string;
+  /**
+   * - `replace`: the statement replaces the object (CREATE OR REPLACE / CREATE OR ALTER).
+   * - `recreate`: Studio drops the object, then runs the statement.
+   * - `alter`: the object has no source to edit, so the statement is an ALTER to adapt.
+   */
+  mode: "replace" | "recreate" | "alter";
+  /** What the person editing should know, e.g. that permissions are lost. */
+  note: string | null;
+}
+
+export interface DbObjectParameter {
+  name: string;
+  type: string;
+  mode: "in" | "out" | "inout";
+  default: string | null;
+}
+
+export interface DbObjectDetails extends DbObject {
+  definition: string | null;
+  /** Why the definition is missing or incomplete (encrypted, .NET code, no permission…). */
+  definitionNote: string | null;
+  parameters: DbObjectParameter[];
+  /** A function's return type. */
+  returns: string | null;
+  /** Labels can repeat, e.g. one "Used by" per procedure of an assembly. */
+  properties: { label: string; value: string }[];
+  /** Null when the object can't be edited (encrypted, .NET code…). */
+  edit: DbObjectEdit | null;
+  /** A statement to fill in that runs a procedure or function. */
+  callSql: string | null;
+  /** The statement that drops it, to show before confirming. */
+  dropSql: string;
+  /** Whether `cascade` (also drop what depends on it) is available. */
+  canCascade: boolean;
+}
+
 export type StudioRequest =
   | { procedure: "introspect" }
   | { procedure: "count"; tables?: string[] }
@@ -185,7 +265,19 @@ export type StudioRequest =
   | { procedure: "sql-lint"; sql: string }
   | { procedure: "insights"; since?: number; limit?: number; includeStudio?: boolean; reset?: boolean }
   | { procedure: "schema-diff" }
-  | { procedure: "migrations" };
+  | { procedure: "migrations" }
+  | { procedure: "db-objects" }
+  | { procedure: "db-object"; type: DbObjectType; id: string }
+  | {
+      /** Create an object, or edit the one with this `id`. */
+      procedure: "db-object-save";
+      type: DbObjectType;
+      id?: string;
+      sql: string;
+      /** The `edit.sql` the change started from: refused if the object changed since. */
+      base?: string;
+    }
+  | { procedure: "db-object-drop"; type: DbObjectType; id: string; cascade?: boolean };
 
 export interface StudioQueryLogEntry {
   sql: string;

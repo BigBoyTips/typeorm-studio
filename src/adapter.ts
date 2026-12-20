@@ -817,10 +817,14 @@ export class TypeormStudioAdapter {
     const started = Date.now();
     try {
       const result = await this.dataSource.query(sql);
-      const rows = Array.isArray(result) ? result.filter((r) => r && typeof r === "object" && !Array.isArray(r)) : [];
+      // MySQL answers CALL with [rows of the first result set, …, header], and TypeORM answers
+      // UPDATE and DELETE on PostgreSQL with [returned rows, affected count]
+      const nested = Array.isArray(result) && Array.isArray(result[0]);
+      const list: unknown[] | null = nested ? result[0] : Array.isArray(result) ? result : null;
+      const affected = nested && typeof result[1] === "number" ? (result[1] as number) : null;
       return {
-        rows,
-        rowCount: Array.isArray(result) ? result.length : Number((result as { affectedRows?: number })?.affectedRows ?? 0),
+        rows: (list ?? []).filter((r) => r && typeof r === "object" && !Array.isArray(r)),
+        rowCount: affected ?? (list ? list.length : Number((result as { affectedRows?: number })?.affectedRows ?? 0)),
         durationMs: Date.now() - started,
       };
     } catch (e) {
@@ -867,6 +871,9 @@ export class TypeormStudioAdapter {
     const supported = /postgres|cockroach|mysql|mariadb|sqlite|sqljs|mssql/.test(t);
     if (!supported) return { diagnostics: [] };
     const diagnostics: { from: number; to: number; message: string; severity: "error" }[] = [];
+    // A routine's body holds statements of its own, which would be checked without its parameters
+    // and variables. (PostgreSQL bodies are quoted, so splitStatements keeps them whole.)
+    if (!/postgres|cockroach/.test(t) && definesRoutine(sql)) return { diagnostics };
     const statements = splitStatements(sql).filter(
       // Never send text that could still hold a second statement (quoting rules differ per database).
       (s) => /^(select|with|insert|update|delete|values)\b/i.test(s.text.trim()) && !s.text.includes(";"),
@@ -940,6 +947,12 @@ export class TypeormStudioAdapter {
       close: () => pool.close().catch(() => undefined),
     };
   }
+}
+
+/** Whether the text creates or alters a procedure, function, trigger or event. */
+function definesRoutine(sql: string): boolean {
+  const code = sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'/g, " ");
+  return /\b(create|alter)\b[^;(]*?\b(proc|procedure|function|trigger|event)\b/i.test(code);
 }
 
 /** Map a database error to an editor range: by character position, line number, or the token it names. */
