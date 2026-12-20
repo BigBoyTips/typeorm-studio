@@ -57,8 +57,10 @@ edits and filters them as ObjectIds.
 - **Toolbar**: sidebar toggle, row search that expands in place, filter menu,
   **Insert row** and refresh. Context buttons appear when needed:
   - **Save N rows** and **Discard edits** while you have pending edits;
-  - **copy as** (CSV, JSON, Markdown, TSV), **Duplicate N rows** and
-    **Delete N rows** while rows are selected.
+  - **copy as** (CSV, JSON, Markdown, TSV), **Edit N rows**, **Duplicate N
+    rows** and **Delete N rows** while rows are selected. **Edit N rows** picks
+    a column and opens its usual editor; the value is staged in every selected
+    row, to save or discard with the other edits.
   - On the right: **Views** (saved views), **Columns**, **Export** and
     **Import**. On a narrow toolbar these shrink to icons.
   - The filter button shows how many filters are applied.
