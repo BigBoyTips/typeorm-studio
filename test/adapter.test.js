@@ -98,6 +98,17 @@ test("introspect exposes entities, FK join columns and relations", async () => {
   assert.deepEqual(author.relations[0].inverseJoinColumns, [{ column: "authorId", referencedColumn: "id" }]);
 });
 
+test("row-estimates reads table sizes from the catalog", async () => {
+  // the catalogs are refreshed by ANALYZE; SQL Server's partition counts and SQLite's COUNT are current
+  if (DB === "postgres") await ds.query("ANALYZE");
+  if (DB === "mysql" || DB === "mariadb") await ds.query("ANALYZE TABLE book, author");
+  const r = await call({ procedure: "row-estimates" });
+  assert.equal(r.exact, DB === "sqlite");
+  for (const name of ["Book", "Author", "Agency", "Passport"]) assert.equal(typeof r.rows[name], "number", `${name}: ${JSON.stringify(r)}`);
+  if (DB === "mysql" || DB === "mariadb") assert.ok(r.rows.Book >= 0); // InnoDB's figure is an estimate
+  else assert.deepEqual([r.rows.Book, r.rows.Author], [30, 2]);
+});
+
 test("query pages with a stable order and reports filtered count", async () => {
   const r = await call({ procedure: "query", table: "Book", pageIndex: 2, pageSize: 7 });
   assert.equal(r.filteredRowCount, 30);

@@ -266,6 +266,13 @@ export interface DbObjectDetails extends DbObject {
   canCascade: boolean;
 }
 
+/** Rows per entity (by name) for the sidebar: catalog estimates, or exact counts where those are cheap. */
+export interface RowEstimates {
+  rows: Record<string, number>;
+  /** True when `rows` are exact counts (SQLite). */
+  exact: boolean;
+}
+
 export type StudioRequest =
   | { procedure: "introspect" }
   | { procedure: "count"; tables?: string[] }
@@ -284,6 +291,7 @@ export type StudioRequest =
   | { procedure: "insights"; since?: number; limit?: number; includeStudio?: boolean; reset?: boolean }
   | { procedure: "schema-diff" }
   | { procedure: "migrations" }
+  | { procedure: "row-estimates" }
   | { procedure: "db-objects" }
   | { procedure: "db-object"; type: DbObjectType; id: string }
   | {
