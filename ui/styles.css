@@ -130,6 +130,7 @@ pre, code { font-family: inherit; }
 .ico-next { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 6l6 6-6 6'/%3E%3C/svg%3E"); width: 14px; height: 14px; }
 .ico-eye { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E"); }
 .ico-bookmark { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M6 3h12v18l-6-4.5L6 21z'/%3E%3C/svg%3E"); width: 14px; height: 14px; }
+.ico-undo { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 14L4 9l5-5'/%3E%3Cpath d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/%3E%3C/svg%3E"); width: 14px; height: 14px; }
 .ico-plus { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E"); width: 14px; height: 14px; }
 .ico-download { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v11M7 10l5 5 5-5M4 20h16'/%3E%3C/svg%3E"); }
 .ico-upload { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 15V4M7 9l5-5 5 5M4 20h16'/%3E%3C/svg%3E"); }
@@ -722,3 +723,18 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
   .ob-args { grid-template-columns: minmax(0, 1fr) 104px; }
   .ob-arg-name { grid-column: 1 / -1; }
 }
+
+/* review staged changes */
+.review .rv-list { max-height: min(56vh, 460px); overflow: auto; display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.rv-row { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }
+.rv-row.rv-new { border-style: dashed; }
+.rv-head { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+.rv-key { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; font-size: 12px; color: var(--fg-2); }
+.rv-tag { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; border-radius: 5px; padding: 1px 6px; background: var(--accent-soft); color: var(--accent-text); }
+.rv-tag.edit { background: var(--bg-3); color: var(--fg-2); }
+.rv-cell { display: flex; align-items: baseline; gap: 6px; padding: 3px 0; font-size: 13px; min-width: 0; }
+.rv-col { flex: none; min-width: 90px; max-width: 160px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.rv-null { color: var(--faint); font-style: italic; }
+.rv-arrow { color: var(--muted); flex: none; }
+.rv-cell .rv-revert { margin-left: auto; flex: none; }
