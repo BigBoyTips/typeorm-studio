@@ -103,6 +103,8 @@ edits and filters them as ObjectIds.
   edits and links to related rows, and follows the row you click or move to.
   Click a value to edit it with the same editors as in the grid; **Tab** goes
   on to the next field. Edits are staged until you save, like those in the grid.
+  The link button copies a link to the row: it opens the table filtered to that
+  row's primary key, with the row in the preview.
 - **Table info**: the button under the grid shows the open table in the same
   panel: its row count, columns with types and keys, its relations, and the
   tables that reference it. Click a related table to open it.
