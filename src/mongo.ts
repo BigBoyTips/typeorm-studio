@@ -12,7 +12,7 @@ import {
 } from "./adapter";
 import { logStudioOperation } from "./insights";
 import { BsonFactory, parseShell, parseShellValue, ShellCommand, ShellParseError, shellCollection, shellStringify } from "./mongo-shell";
-import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable } from "./types";
+import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable, RowEstimates } from "./types";
 
 /* Minimal structural types for the parts of the `mongodb` driver Studio uses. */
 type Doc = Record<string, unknown>;
@@ -464,6 +464,12 @@ export class MongoStudioAdapter {
       }),
     );
     return out;
+  }
+
+  /** Collection sizes from their metadata (estimatedDocumentCount reads no documents). */
+  async rowEstimates(): Promise<RowEstimates> {
+    const counts = await this.count();
+    return { rows: Object.fromEntries(Object.entries(counts).filter(([, n]) => n >= 0)), exact: false };
   }
 
   private async reload(m: EntityMetadata, id: unknown) {
