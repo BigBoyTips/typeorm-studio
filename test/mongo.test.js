@@ -208,6 +208,21 @@ test("Console view receives each operation as a shell command", { skip }, async 
   assert.ok(r.queries.some((x) => /countDocuments/.test(x.sql)));
 });
 
+test("Console shows the values as written: numbers, booleans and dates, not the form's strings", { skip }, async () => {
+  const d = createStudioDispatcher(ds);
+  const ins = await d({ procedure: "insert", table: "Book", rows: [{ title: "Typed", pages: "12", published: "true" }] });
+  assert.equal(ins.ok, true, ins.error?.message);
+  const text = ins.queries.map((q) => q.sql).find((q) => q.includes("insertOne"));
+  assert.match(text, /pages: 12\b/);
+  assert.match(text, /published: true\b/);
+  const id = ins.result.rows[0]._id;
+  const up = await d({ procedure: "update", table: "Book", updates: [{ row: { _id: id }, changes: { pages: "13", created: "2024-05-06T07:08:09.000Z" } }] });
+  assert.equal(up.ok, true, up.error?.message);
+  const set = up.queries.map((q) => q.sql).find((q) => q.includes("$set"));
+  assert.match(set, /\$set: \{ pages: 13, created: ISODate\("2024-05-06T07:08:09.000Z"\) \}/);
+  await call({ procedure: "delete", table: "Book", rows: [{ _id: id }] });
+});
+
 test("shell parser: literals, helpers and errors (no server needed)", () => {
   const bson = { objectId: (h) => ({ oid: h }), decimal: (s) => ({ dec: s }), long: (s) => ({ long: s }) };
   const [c] = parseShell(`db.x.find({ a: 'q"', "b c": [1, -2.5e1, true, null,], d: ObjectId("6b01f0aacabf4f74c55b03aa"), e: ISODate("2024-01-02T00:00:00Z"), r: /a\\/b/i, n: NumberLong("9") })`, bson);
