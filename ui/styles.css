@@ -722,3 +722,11 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
   .ob-args { grid-template-columns: minmax(0, 1fr) 104px; }
   .ob-arg-name { grid-column: 1 / -1; }
 }
+/* Console search */
+.tb-find { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px; margin-left: 6px; border: 1px solid var(--border-2); border-radius: 8px; background: var(--bg); color: var(--muted); }
+.tb-find:focus-within { border-color: var(--focus); box-shadow: var(--focus-ring); }
+.tb-find input { width: 220px; border: 0; outline: none; background: transparent; color: var(--fg); }
+.btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+#console-count { white-space: nowrap; margin-left: 4px; }
+@media (max-width: 720px) { .tb-find input { width: 120px; } }
+.op-qhead .op-open + .icon-btn { margin-left: 2px; }

@@ -324,6 +324,25 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/query, /.test(await page.locator(".op-head").last().textContent()), "labels");
   });
 
+  await step("console: search, errors only, download, open in SQL", async () => {
+    const total = await page.locator(".op").count();
+    await page.fill("#console-search", "COUNT(*)");
+    await page.waitForFunction((n) => document.querySelectorAll(".op").length < n, total);
+    assert(/of \d+ operations?/.test(await page.textContent("#console-count")), await page.textContent("#console-count"));
+    for (const box of await page.locator(".op").allTextContents()) assert(/COUNT\(\*\)/i.test(box), "every match has the text");
+    const [dl] = await Promise.all([page.waitForEvent("download"), page.click("#console-download")]);
+    const ops = JSON.parse(fs.readFileSync(await dl.path(), "utf8"));
+    assert(ops.length === (await page.locator(".op").count()) && ops.every((o) => o.queries.some((q) => /COUNT\(\*\)/i.test(q.sql))), "downloads what is shown");
+    await page.fill("#console-search", "");
+    await page.click("#console-errors");
+    await page.waitForFunction(() => !document.querySelector(".op") || [...document.querySelectorAll(".op")].every((o) => o.classList.contains("err") || /failed/.test(o.textContent)));
+    await page.click("#console-errors");
+    await page.waitForFunction((n) => document.querySelectorAll(".op").length === n, total);
+    await page.locator(".op-open").first().click();
+    await page.waitForFunction(() => /view=sql/.test(location.hash));
+    await page.waitForFunction(() => /SELECT/i.test(document.querySelector("#sql-editor .cm-content")?.innerText || ""));
+  });
+
   await step("SQL view: autocomplete, lint, run, history", async () => {
     await openView("sql");
     await page.waitForSelector("#sql-editor .cm-editor");
