@@ -615,6 +615,38 @@ test("joined columns refuse to-many relations, unknown names, SQL in names and l
   await assert.rejects(q({ joins: Array.from({ length: 30 }, (_, i) => `author.c${i}`) }), /At most 24/);
 });
 
+test("update refuses to save over a change made since the row was loaded, unless asked to overwrite", async () => {
+  // rows as the browser has them: the JSON of a query reply
+  const load = async () => JSON.parse(JSON.stringify((await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 50, sortOrder: [{ column: "id", direction: "asc" }] })).rows));
+  const [first, second] = await load();
+  const original = (row, changes) => Object.fromEntries(Object.keys(changes).map((k) => [k, row[k] ?? null]));
+  const edit = (row, changes) => ({ row: { id: row.id }, changes, original: original(row, changes) });
+
+  // the values as loaded match, dates and booleans included: no false conflict
+  const stamp = new Date("2026-01-02T03:04:05Z").toISOString();
+  await call({ procedure: "update", table: "Book", updates: [edit(first, { pages: first.pages + 1, published: !first.published, created: stamp })] });
+  const [saved] = await load();
+  assert.equal(saved.pages, first.pages + 1);
+  assert.equal(new Date(saved.created).toISOString(), stamp);
+
+  // someone else changes the title; a save based on the old title is refused, and nothing in it is saved
+  await ds.query(`UPDATE book SET title = 'changed elsewhere' WHERE id = ${saved.id}`);
+  const stale = { ...saved, title: first.title };
+  const err = await call({ procedure: "update", table: "Book", updates: [edit(second, { pages: 999 }), edit(stale, { title: "mine" })] }).then(() => null, (e) => e);
+  assert.ok(err, "refused");
+  assert.equal(err.name, "EditConflict");
+  assert.match(err.message, new RegExp(`id ${saved.id} \\(title\\)`));
+  const [afterFirst, afterSecond] = await load();
+  assert.equal(afterFirst.title, "changed elsewhere");
+  assert.equal(afterSecond.pages, second.pages, "the other row in the same save is not saved either");
+
+  // a change to another column of the row is no conflict
+  await call({ procedure: "update", table: "Book", updates: [edit(stale, { pages: 5 })] });
+  // without `original` the save overwrites, as before
+  await call({ procedure: "update", table: "Book", updates: [{ row: { id: saved.id }, changes: { title: first.title, pages: first.pages, published: first.published } }] });
+  assert.equal((await load())[0].title, first.title);
+});
+
 test("raw UPDATE reports the affected rows, and RETURNING its rows", { skip: DB === "mssql" || DB === "sqlite" }, async () => {
   const r = await call({ procedure: "raw", sql: `UPDATE book SET pages = pages + 1 WHERE id IN (1, 2, 3)${DB === "postgres" ? " RETURNING id" : ""}` });
   assert.equal(r.rowCount, 3);
