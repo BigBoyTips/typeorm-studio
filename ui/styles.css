@@ -707,3 +707,18 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
   .ob-body:not(.has-detail) #ob-detail, .ob-body.has-detail #ob-list { display: none; }
   .ob-back { display: inline-flex; }
 }
+
+/* the form that runs a procedure or function */
+.ob-args { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 104px; align-items: center; gap: 8px 12px; }
+.ob-args .field { width: 100%; min-width: 0; }
+.ob-arg-name { display: flex; flex-direction: column; min-width: 0; }
+.ob-arg-name .ep-type { white-space: normal; overflow-wrap: anywhere; color: var(--muted); }
+.ob-args .unset::placeholder { font-style: italic; }
+.ob-run-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+#ob-run-result:not(:empty) { margin-bottom: 12px; }
+#ob-run-result > * + * { margin-top: 8px; }
+.ob-result { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+@media (max-width: 760px) {
+  .ob-args { grid-template-columns: minmax(0, 1fr) 104px; }
+  .ob-arg-name { grid-column: 1 / -1; }
+}

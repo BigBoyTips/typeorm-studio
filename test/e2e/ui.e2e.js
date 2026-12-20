@@ -13,12 +13,20 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => m.type() === "error" && !/Failed to load resource/.test(m.text()) && errors.push(m.text()));
   page.on("dialog", (d) => d.accept());
+  // wait, then for as long as requests are still running: a slow machine needs more than the fixed time
+  let running = 0, lastRequest = 0;
+  page.on("request", () => { running++; lastRequest = Date.now(); });
+  for (const ended of ["requestfinished", "requestfailed"]) page.on(ended, () => { running--; lastRequest = Date.now(); });
+  const settle = async (ms) => {
+    await page.waitForTimeout(ms);
+    for (const end = Date.now() + 10_000; Date.now() < end && (running > 0 || Date.now() - lastRequest < 100); ) await page.waitForTimeout(25);
+  };
   let fails = 0;
   const step = async (name, fn) => {
     try { await fn(); console.log("ok  ", name); } catch (e) { fails++; console.log("FAIL", name, "-", e.message.split("\n")[0]); }
   };
   const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
-  const go = async (hash) => { await page.goto(BASE + hash); await page.waitForTimeout(900); };
+  const go = async (hash) => { await page.goto(BASE + hash); await settle(900); };
   const cell = (r, c) => page.locator(`#grid td[data-r="${r}"][data-c="${c}"]`);
   const colIndex = async (name) => (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.querySelector(".name")?.textContent))).indexOf(name) - 1;
   // rows in the page: the grid holds only those in view (plus a margin), between two spacer rows
@@ -50,7 +58,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Escape");
     assert((await page.locator("#tables a").count()) === 5, "restored");
     await page.click('#tables a:has-text("user")');
-    await page.waitForTimeout(500);
+    await settle(500);
     assert(/table=user/.test(page.url()), page.url());
   });
 
@@ -58,11 +66,11 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await go("#table=post&view=table");
     await page.click("#search-btn");
     await page.keyboard.type("hamilton");
-    await page.waitForTimeout(700);
+    await settle(700);
     assert(/of 13 rows/.test(await counter()), await counter());
     assert((await page.locator("#grid mark").count()) >= 13, "highlights");
     await page.click("#search-clear");
-    await page.waitForTimeout(500);
+    await settle(500);
     assert(/of 56 rows/.test(await counter()), await counter());
   });
 
@@ -74,7 +82,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Enter");
     await page.keyboard.type("400");
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(500);
+    await settle(500);
     const n1 = await counter();
     assert(/of \d+ rows/.test(n1), n1);
     assert((await page.textContent("#filter-count")) === "1", "filter count badge");
@@ -85,17 +93,17 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Enter");
     await page.keyboard.type("true");
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(500);
+    await settle(500);
     const n2 = await counter();
     assert(Number(n2.match(/of (\d+)/)[1]) < Number(n1.match(/of (\d+)/)[1]), `AND narrows: ${n1} -> ${n2}`);
     await page.click(".pill .join");
-    await page.waitForTimeout(500);
+    await settle(500);
     const n3 = await counter();
     assert(Number(n3.match(/of (\d+)/)[1]) > Number(n1.match(/of (\d+)/)[1]), `OR widens: ${n3}`);
     assert(/filter=/.test(page.url()), "filter in URL");
     await page.locator(".pill .remove").last().click();
     await page.locator(".pill .remove").last().click();
-    await page.waitForTimeout(500);
+    await settle(500);
     assert(/of 56 rows/.test(await counter()), await counter());
   });
 
@@ -105,20 +113,20 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Enter");
     await page.keyboard.type("views < 30"); // unquoted: portable across Postgres, MySQL and SQLite
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(500);
+    await settle(500);
     assert(/of \d+ rows/.test(await counter()) && !/of 56/.test(await counter()), await counter());
     await page.locator(".pill .remove").click();
-    await page.waitForTimeout(400);
+    await settle(400);
   });
 
   await step("sort and pin from the header controls", async () => {
     const th = page.locator("#grid thead th", { has: page.locator('.name:text-is("views")') });
     await th.hover();
     await th.locator('button[aria-label="Sort ascending"]').click();
-    await page.waitForTimeout(400);
+    await settle(400);
     await th.hover();
     await th.locator('button[aria-label="Sort descending"]').click();
-    await page.waitForTimeout(500);
+    await settle(500);
     assert(/sort=views%3Adesc|sort=views:desc/.test(page.url()), page.url());
     assert((await cell(0, await colIndex("views")).textContent()).trim() === "840", "desc sort");
     await th.hover();
@@ -151,7 +159,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/Save 4 rows/.test(label), label);
     await page.screenshot({ path: process.env.SHOT_DIR ? process.env.SHOT_DIR + "/e2e-edits.png" : "/dev/null" }).catch(() => {});
     await page.click("#save-btn");
-    await page.waitForTimeout(700);
+    await settle(700);
     assert(await page.locator("#save-btn").isHidden(), "saved");
     assert((await cell(0, t).textContent()).trim() === "Edited in Studio", "persisted");
   });
@@ -191,13 +199,13 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/Delete 3 rows/.test(await page.textContent("#delete-btn")), await page.textContent("#delete-btn"));
     await page.click("#copy-btn");
     await page.locator("#menu .m-item", { hasText: "JSON" }).click();
-    await page.waitForTimeout(200);
+    await settle(200);
     const json = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
     assert(json.length === 3 && "title" in json[0], "copied JSON");
     await page.locator("#grid tbody td.rowsel").nth(1).click();
     await page.locator("#grid tbody td.rowsel").nth(2).click();
     await page.click("#delete-btn");
-    await page.waitForTimeout(700);
+    await settle(700);
     assert(/of 55 rows/.test(await counter()), await counter());
   });
 
@@ -210,49 +218,49 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.fill("#popover textarea", "e2e");
     await page.keyboard.press("Enter");
     await page.click("#save-btn");
-    await page.waitForTimeout(600);
+    await settle(600);
     assert(/of 5 rows/.test(await counter()), await counter());
     await page.click("#insert-btn");
     await page.click("#save-btn");
-    await page.waitForTimeout(600);
+    await settle(600);
     assert(/of 6 rows/.test(await counter()), "empty-string label inserted: " + (await counter()));
   });
 
   await step("relation arrows: FK → parent row, back-reference → children", async () => {
     await go("#table=post&view=table");
     await cell(0, await colIndex("authorId")).locator("button.go").click();
-    await page.waitForTimeout(600);
+    await settle(600);
     assert(/table=user/.test(page.url()) && /of 1 rows/.test(await counter()), page.url());
     const postsCol = (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.textContent.trim()))).findIndex((x) => x === "posts") - 1;
     await cell(0, postsCol).locator("button.go").click();
-    await page.waitForTimeout(600);
+    await settle(600);
     assert(/table=post/.test(page.url()) && (await page.locator(".pill").count()) === 1, "filtered children");
   });
 
   await step("pagination: next/last/first, page input, page size, infinite scroll", async () => {
     await go("#table=post&view=table");
-    await page.click("#pg-next"); await page.waitForTimeout(400);
+    await page.click("#pg-next"); await settle(400);
     assert(/26–50/.test(await counter()), await counter());
-    await page.click("#pg-last"); await page.waitForTimeout(400);
+    await page.click("#pg-last"); await settle(400);
     assert((await page.inputValue("#pg-input")) === "3", "last page");
-    await page.fill("#pg-input", "2"); await page.press("#pg-input", "Enter"); await page.waitForTimeout(400);
+    await page.fill("#pg-input", "2"); await page.press("#pg-input", "Enter"); await settle(400);
     assert(/26–50/.test(await counter()), await counter());
     const pageSize = async (n) => { // a listbox picker, not a <select>
       await page.click("#pg-size");
       await page.locator('#menu [role="option"]', { hasText: new RegExp(`^${n}\\b`) }).click();
-      await page.waitForTimeout(400);
+      await settle(400);
     };
     await pageSize(10);
     assert((await rowCount()) === 10, "10 rows");
     assert(/10 rows per page/.test(await page.textContent("#pg-size")), "page size label");
     await pageSize(25);
-    await page.locator("label.toggle", { hasText: "infinite scroll" }).click(); await page.waitForTimeout(500);
+    await page.locator("label.toggle", { hasText: "infinite scroll" }).click(); await settle(500);
     assert((await rowCount()) === 25, "first chunk");
     await page.locator("#grid-wrap").evaluate((el) => (el.scrollTop = el.scrollHeight));
-    await page.waitForTimeout(800);
+    await settle(800);
     // Only the rows in view are rendered, so read the loaded count from the counter rather than counting rows.
     assert(/^50 of /.test(await counter()), "appended: " + (await counter()));
-    await page.locator("label.toggle", { hasText: "infinite scroll" }).click(); await page.waitForTimeout(400);
+    await page.locator("label.toggle", { hasText: "infinite scroll" }).click(); await settle(400);
   });
 
   await step("column resize persists across reloads", async () => {
@@ -295,21 +303,21 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
 
   await step("visualizer: cards, relation lines, zoom, drift panel", async () => {
     await openView("visualizer");
-    await page.waitForTimeout(900);
+    await settle(900);
     assert((await page.locator("#viz-stage .erd").count()) === 5, "cards");
     assert((await page.locator("#viz-lines path").count()) >= 4, "lines");
     const t0 = await page.locator("#viz-stage").evaluate((e) => e.style.transform);
     await page.click("#zoom-in");
     const t1 = await page.locator("#viz-stage").evaluate((e) => e.style.transform);
     assert(t0 !== t1, "zoom changes transform");
-    await page.click("#drift-btn"); await page.waitForTimeout(800);
+    await page.click("#drift-btn"); await settle(800);
     const side = await page.textContent("#drift-panel");
     assert(/In sync|MariaDB 10.10\+/.test(side), side.slice(0, 80));
   });
 
   await step("console lists operations with their SQL", async () => {
     await openView("console");
-    await page.waitForTimeout(400);
+    await settle(400);
     // the log is per page session (like Prisma Studio); this session has at least introspect + query
     assert((await page.locator(".op").count()) >= 2, "ops: " + (await page.locator(".op").count()));
     assert((await page.locator(".op-q .box").first().textContent()).length > 10, "sql shown");
@@ -329,20 +337,20 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Escape");
     await page.keyboard.type("st where views > 500");
     await page.keyboard.press("ControlOrMeta+Enter");
-    await page.waitForTimeout(600);
+    await settle(600);
     assert(/rows/.test(await page.textContent("#sql-status")), await page.textContent("#sql-status"));
   });
 
   await step("Queries view shows grouped statements", async () => {
     await openView("queries");
     await page.check("#q-studio");
-    await page.waitForTimeout(800);
+    await settle(800);
     assert((await page.locator("#q-grid tbody tr").count()) >= 3, "rows");
   });
 
   await step("back button restores the previous view", async () => {
     await page.goBack();
-    await page.waitForTimeout(500);
+    await settle(500);
     assert(await page.locator("#view-sql").isVisible(), "sql view restored");
   });
 
@@ -374,7 +382,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
       await page.fill("#popover textarea", v);
       await page.keyboard.press("Enter");
       await page.click("#save-btn");
-      await page.waitForTimeout(600);
+      await settle(600);
     };
     await setLabel('=HYPERLINK("http://evil.test","x")');
     const grab = async (ext) => {
@@ -418,7 +426,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await page.textContent("#views-label")) === "Views", "no view active");
     await page.click("#views-btn");
     await page.locator("#menu .m-item", { hasText: "Hamilton posts" }).click();
-    await page.waitForTimeout(600);
+    await settle(600);
     assert((await counter()) === matching, `${await counter()} (expected ${matching})`);
     assert(/search=hamilton/.test(page.url()) && /sort=title%3Adesc/.test(page.url()), page.url());
     assert((await page.textContent("#views-label")) === "Hamilton posts", "view active again");
@@ -452,7 +460,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     // sort by the joined column from its header
     await page.locator("#grid th.joined").first().hover();
     await page.locator("#grid th.joined").first().locator("button[title^='Sort']").click();
-    await page.waitForTimeout(500);
+    await settle(500);
     const names = await page.$$eval(`#grid tbody td[data-c="${nc}"]`, (t) => t.map((x) => x.textContent));
     assert(names.join("|") === [...names].sort().join("|"), "sorted by author.name: " + names.slice(0, 4).join(","));
     // filter on a joined column
@@ -461,7 +469,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.locator("#menu [role=option]", { hasText: /^Equal/ }).first().click();
     await page.locator(".pill input.val").last().fill("grace@example.com");
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(600);
+    await settle(600);
     const emails = await page.$$eval(`#grid tbody td[data-c="${await colIndex("author.email")}"]`, (t) => [...new Set(t.map((x) => x.textContent))]);
     assert(emails.length === 1 && emails[0] === "grace@example.com", "filtered by joined column: " + emails.join(","));
     // export includes the joined columns
@@ -470,17 +478,17 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     const csv = fs.readFileSync(await dl.path(), "utf8");
     assert(/author\.name,author\.email/.test(csv.split("\n")[0]) && csv.includes("grace@example.com"), "CSV has joined columns: " + csv.split("\n")[0]);
     await page.locator(".pill .remove").first().click();
-    await page.waitForTimeout(400);
+    await settle(400);
     // remove a joined column from its header; the joins survive a reload
     await page.reload(); await page.waitForSelector("#grid th.joined");
     await page.locator("#grid th.joined", { hasText: "email" }).hover();
     await page.locator("#grid th.joined", { hasText: "email" }).locator("button[aria-label^='Remove joined column']").click();
-    await page.waitForTimeout(500);
+    await settle(500);
     assert(JSON.stringify(await page.$$eval("#grid th.joined .name", (n) => n.map((x) => x.textContent))) === '["author.name"]', "email removed, name kept");
     await page.click("#columns-btn");
     await page.locator("#menu .m-item", { hasText: "Join related columns" }).click();
     await page.locator("#menu .m-item", { hasText: "Remove all joined columns" }).click();
-    await page.waitForTimeout(400);
+    await settle(400);
     await page.keyboard.press("Escape");
     assert(await page.locator("#grid th.joined").count() === 0, "all joins removed");
   });
@@ -496,7 +504,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await cell(0, await colIndex("id")).textContent()).trim() === "(default value)", "key left to the database");
     assert((await cell(0, await colIndex("label")).textContent()).trim() === label, "values copied");
     await page.click("#save-btn");
-    await page.waitForTimeout(700);
+    await settle(700);
     const n = (s) => Number(/of (\d+) rows/.exec(s)[1]);
     assert(n(await counter()) === n(before) + 1, `${before} → ${await counter()}`);
   });
@@ -514,7 +522,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.locator("#grid tbody tr.new").count() === 2, "two drafts");
     assert(/Save 2 rows/.test(await page.textContent("#save-btn")), await page.textContent("#save-btn"));
     await page.click("#save-btn");
-    await page.waitForTimeout(700);
+    await settle(700);
     assert(new RegExp(`of ${before + 2} rows`).test(await counter()), await counter());
     const labels = await page.$$eval("#grid tbody tr[data-r]", (trs) => trs.map((tr) => tr.textContent));
     assert(labels.some((t) => t.includes("imported, b")), "quoted comma kept");
@@ -537,7 +545,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/Couldn't load rows/.test(text) && /nope_col/.test(text) && !/No rows match/.test(text), text);
     assert(await page.locator(".pill.error").count() === 1, "pill flagged");
     await page.locator("#empty button", { hasText: "Remove SQL filters" }).click();
-    await page.waitForTimeout(600);
+    await settle(600);
     assert(await page.locator("#empty").isHidden() && await page.locator(".pill").count() === 0, "recovered");
   });
 
@@ -558,7 +566,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.mouse.click(5, 700); // leaving an invalid edit explains why nothing changed
     const err = page.locator(".toast.error", { hasText: "was not changed" });
     await err.waitFor();
-    await page.waitForTimeout(3000);
+    await settle(3000);
     assert(await err.isVisible(), "errors stay until dismissed");
     await err.locator("button[aria-label=Dismiss]").click();
     assert(await page.locator(".toast.error").count() === 0, "dismissed");
@@ -582,23 +590,23 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     const field = (name) => page.locator(`#rp-body .rp-field[data-col="${name}"]`);
     const isOpen = () => page.locator("#row-panel").isVisible();
     const at = (k) => k === "row" ? page.locator("#grid td.rowsel").first() : cell(0, k);
-    if (await isOpen()) { await page.click("#preview-btn"); await page.waitForTimeout(500); }
+    if (await isOpen()) { await page.click("#preview-btn"); await settle(500); }
     const before = await box("#main");
     // double-click edits, the gutter selects: neither opens the preview
-    await at(await colIndex("title")).dblclick(); await page.waitForTimeout(600);
+    await at(await colIndex("title")).dblclick(); await settle(600);
     assert(await page.locator("#popover textarea").isVisible() && !(await isOpen()), "double-click only edits");
     await page.keyboard.press("Escape");
-    await at("row").click(); await page.waitForTimeout(600);
+    await at("row").click(); await settle(600);
     assert(!(await isOpen()), "selecting a row does not open it");
     await at("row").click();
     // a slow double-click: the preview is already sliding open when the editor appears, and the edit still lands
     const t0 = await cell(0, await colIndex("title")).boundingBox();
-    await page.mouse.click(t0.x + 20, t0.y + 10); await page.waitForTimeout(330);
-    await page.mouse.click(t0.x + 20, t0.y + 10, { clickCount: 2 }); await page.waitForTimeout(700);
+    await page.mouse.click(t0.x + 20, t0.y + 10); await settle(330);
+    await page.mouse.click(t0.x + 20, t0.y + 10, { clickCount: 2 }); await settle(700);
     if (await page.locator("#popover textarea").isVisible()) { await page.fill("#popover textarea", "slow edit"); await page.keyboard.press("Enter"); assert(/slow edit/.test(await cell(0, await colIndex("title")).textContent()), "slow double-click edit"); await page.click("#discard-btn"); }
-    if (await isOpen()) { await page.click("#preview-btn"); await page.waitForTimeout(500); }
+    if (await isOpen()) { await page.click("#preview-btn"); await settle(500); }
     await cell(0, await colIndex("title")).click();
-    await page.waitForTimeout(800);
+    await settle(800);
     const main = await box("#main"), side = await box("#row-panel");
     assert(side.width >= 260 && Math.abs(before.width - main.width - side.width) < 2, `page gives up the panel's width: ${before.width} -> ${main.width} + ${side.width}`);
     assert(main.x + main.width <= side.x + 1, "panel does not cover the page");
@@ -630,7 +638,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await go("#table=post&view=table");
     await page.click("#rp-body");
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(400);
+    await settle(400);
     assert(Math.abs((await box("#main")).width - before.width) < 2 && !(await page.locator("#row-panel").isVisible()), "page takes the space back");
   });
 
@@ -639,7 +647,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await go("#table=post&view=table&sort=views:desc"); await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     const field = (name) => page.locator(`#rp-body .rp-field[data-col="${name}"]`);
     await cell(1, await colIndex("title")).click();
-    await page.waitForTimeout(900);
+    await settle(900);
     assert(await field("id").locator(".rp-edit").count() === 0, "a generated key is not editable");
     await field("title").locator(".rp-edit").click();
     await page.fill("#popover textarea", "Edited in the panel");
@@ -661,12 +669,12 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.waitForSelector("#popover textarea"); await page.keyboard.press("Tab");
     assert(await page.getAttribute("#popover input", "aria-label") === "updatedAt", "Tab opens the next field");
     await page.keyboard.press("Escape");
-    await page.click("#save-btn"); await page.waitForTimeout(900);
+    await page.click("#save-btn"); await settle(900);
     assert(/Edited in the panel/.test(await field("title").textContent()) && !/unsaved/.test(await page.textContent("#rp-body")), "saved, same row still shown: " + await field("title").textContent());
     await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     assert(await page.locator("#grid td", { hasText: "Edited in the panel" }).count() === 1, "in the database");
     await page.evaluate(() => localStorage.removeItem("typeorm-studio:hidden"));
-    await page.click("#preview-btn"); await page.waitForTimeout(400);
+    await page.click("#preview-btn"); await settle(400);
   });
 
   await step("the row under the pointer is highlighted, also when selected", async () => {
@@ -724,12 +732,12 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await page.textContent("#table-title")) === "post", "current table named in the toolbar");
     await page.locator("#view-table .sidebar-toggle").click();
     assert(await page.locator("#app.drawer-open").count() === 1, "drawer open");
-    await page.waitForTimeout(300); // slide-in transition
+    await settle(300); // slide-in transition
     const tagLink = page.locator("#tables a", { has: page.locator(".t-name", { hasText: /^tag$/ }) });
     const box = await tagLink.boundingBox();
     assert(box && box.y + box.height < 800 && box.x >= 0, "table list visible: " + JSON.stringify(box));
     await tagLink.click();
-    await page.waitForTimeout(500);
+    await settle(500);
     assert(await page.locator("#app.drawer-open").count() === 0 && (await page.textContent("#table-title")) === "tag", "closed on navigation");
   });
 
@@ -815,7 +823,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click('.ob-item:has-text("post_views_positive")');
     await page.click("#ob-sql");
     await page.waitForFunction(() => /post_views_positive/.test(document.querySelector("#sql-editor .cm-content")?.innerText || ""));
-    await page.waitForTimeout(1200); // the linter waits for a pause
+    await settle(1200); // the linter waits for a pause
     assert((await page.locator("#sql-editor .cm-lintRange-error").count()) === 0, "a trigger body isn't marked as wrong");
     await page.click("#sql-editor .cm-content");
     await page.keyboard.press("Control+A");

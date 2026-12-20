@@ -196,6 +196,9 @@ What lives in the database besides tables, read from its catalog:
   MySQL, which can't roll this back, Studio tries a routine under a temporary
   name first, and restores a trigger or event if the new version fails. An
   object that changed since you opened it isn't overwritten.
+- **Run** a procedure or function from a form with one field per parameter. You
+  see every result set, the output parameters and, on SQL Server, the return
+  code. What it changes is kept.
 - **Insert call** writes the `CALL`, `EXEC` or `SELECT` that runs a procedure
   or function into the SQL view, for you to fill in and run.
 - **Drop** shows the statement before it runs. On PostgreSQL it can also drop
@@ -246,7 +249,7 @@ every start and keeps other programs and users on your machine out of Studio.
 | `-p, --port <n>` | Port (default `5555`) |
 | `--host <host>` | Bind address (default `127.0.0.1`). Studio warns when this is not a loopback address. |
 | `--allowed-host <name>` | Also answer to this host name (repeatable, or comma-separated). `localhost`, `*.localhost` and IP addresses always work; `.example.com` also allows its subdomains. See [Security](#security). |
-| `--read-only` | Disable edits, SQL filters, the SQL view, and creating, editing and dropping database objects |
+| `--read-only` | Disable edits, SQL filters, the SQL view, and creating, editing, dropping and running database objects |
 | `--no-token` | Don't require the access token. Anyone who can reach the port can then use Studio. |
 
 `.ts` data sources load with `ts-node` when it is installed (it emits the
@@ -343,7 +346,7 @@ ways:
   transaction that is rolled back on Postgres and MySQL), and anything that
   could hide a second statement is skipped.
 - **`--read-only`** turns off writes, SQL filters, the SQL view, resetting
-  Query Insights, and creating, editing and dropping database objects. The code
+  Query Insights, and creating, editing, dropping and running database objects. The code
   of procedures, functions and views stays visible. If the people using Studio
   shouldn't see it, pass `dbObjects: false`.
 
@@ -364,8 +367,8 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
   scripts.
 - **Provenance**: a release that GitHub Actions publishes has a *Provenance*
   badge on its npm page, which links to the commit and workflow run that built
-  it. Check it with `npm audit signatures`. Versions up to 2.2.0 were published
-  by hand and have none.
+  it. Check it with `npm audit signatures`. A version without the badge was
+  published by hand.
 - **Reviewable code**: the package ships compiled TypeScript and the UI's own
   source. Only the editor bundle (`ui/vendor/codemirror.js`) is minified. Its
   source is `ui-src/`, and `npm run build:ui` in the repository rebuilds it.
@@ -403,6 +406,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `db-object` | `type, id` | the object with `definition, definitionNote, parameters[], returns, properties[], edit, callSql, dropSql, canCascade` |
 | `db-object-save` | `type, sql, id?, base?` | `{ mode }` (creates an object without `id`) |
 | `db-object-drop` | `type, id, cascade?` | `{ sql }` |
+| `db-object-run` | `type, id, args[{ value } or { useDefault: true }]` | `{ sets[][], out[{ name, value }], affected, durationMs }` |
 
 Filters are a tree of `ColumnFilter`, `SqlFilter` and `FilterGroup` nodes.
 

@@ -13,7 +13,7 @@ const CONNECTIONS = {
   sqlite: { type: "better-sqlite3", database: ":memory:" },
   postgres: { type: "postgres", url: process.env.PG_URL || "postgres://postgres@127.0.0.1:5433/studio" },
   mysql: { type: "mysql", url: process.env.MYSQL_URL || "mysql://studio:studio@127.0.0.1:3307/studio" },
-  mariadb: { type: "mariadb", url: process.env.MARIADB_URL || process.env.MYSQL_URL || "mysql://studio:studio@127.0.0.1:3307/studio" },
+  mariadb: { type: "mariadb", url: process.env.MARIADB_URL || "mysql://studio:studio@127.0.0.1:3308/studio" },
   mssql: (() => {
     // TypeORM's mssql driver takes no `url`, so split it here.
     const u = new URL(process.env.MSSQL_URL || "mssql://sa:Studio_Pass1@127.0.0.1:14330/studio");
@@ -833,6 +833,64 @@ test("database objects", async (t) => {
     // what TypeORM made for the entities, and extensions
     const ours = (o) => o.type !== "extension" && !/_(seq|enum)$/.test(o.name);
 
+    await t.test("run: arguments, defaults, output parameters and result sets", { skip: DB === "sqlite" }, async () => {
+      const run = async (type, name, args, signature) => call({ procedure: "db-object-run", type, id: find(type, name, signature).id, args });
+      const v = (value) => ({ value });
+      const def = { useDefault: true };
+      const one = (r) => Number(Object.values(r.sets[0][0])[0]);
+      const addPages = DB === "postgres" ? "(a integer, b integer)" : undefined;
+      assert.equal(one(await run("function", "add_pages", [v("3"), v("4")], addPages)), 7);
+      assert.equal(Object.values((await run("function", "add_pages", [v("3"), v(null)], addPages)).sets[0][0])[0], null);
+      // values are bound, so SQL in them is only text
+      await assert.rejects(run("function", "add_pages", [v("1); DROP TABLE book; --"), v("1")], addPages).then((r) => { if (one(r) === 2) throw new Error("read as 1"); }));
+      assert.ok((await call({ procedure: "count", tables: ["Book"] })).Book > 0);
+
+      const closed = await run("procedure", "close_book", [v("1"), v(null)]);
+      if (DB === "postgres") assert.deepEqual(closed.sets, [[{ done: true }]]);
+      else {
+        const [done, ...others] = closed.out;
+        assert.deepEqual([done.name, String(done.value), others.length], DB === "mssql" ? ["@done", "yes", 0] : ["done", "1", 0]);
+      }
+
+      await assert.rejects(run("function", "add_pages", [v("3")], addPages), /Expected 2 arguments/);
+      for (const bad of [v(3), {}, null, { useDefault: "yes" }]) await assert.rejects(run("function", "add_pages", [bad, v("1")], addPages), /needs a text value/);
+      await assert.rejects(call({ procedure: "db-object-run", type: "view", id: find("view", spec.view).id, args: [] }), /can't run/);
+      const ro = createStudioDispatcher(ds, { readOnly: true });
+      assert.match((await ro({ procedure: "db-object-run", type: "procedure", id: find("procedure", "close_book").id, args: [v("1"), v(null)] })).error.message, /read-only/);
+
+      if (DB === "postgres") {
+        assert.equal(one(await run("function", "add_pages", [v("3"), def], addPages)), 5, "default");
+        await assert.rejects(run("function", "add_pages", [def, v("1")], addPages), /has no default/);
+        await assert.rejects(run("function", "touch", []), /can't run/);
+      } else if (DB !== "mssql") await assert.rejects(run("function", "add_pages", [v("3"), def]), /has no default/);
+
+      const create = {
+        postgres: ["CREATE FUNCTION many(a integer DEFAULT 1, \"B c\" text DEFAULT 'x', VARIADIC rest integer[] DEFAULT '{}') RETURNS TABLE(x integer, y text, z integer) LANGUAGE sql AS $$ SELECT a, \"B c\", cardinality(rest) $$"],
+        mssql: ["CREATE PROCEDURE many @a int = 5, @b nvarchar(10) = N'x', @c int OUTPUT AS BEGIN SELECT @a AS a, @b AS b; SELECT 1 AS n UNION ALL SELECT 2; SET @c = @c + 1; RETURN 7; END"],
+      }[DB] || ["CREATE PROCEDURE many(IN a INT, INOUT c INT) BEGIN SELECT a; SELECT 1 AS n UNION ALL SELECT 2; SET c = c + 1; END"];
+      const type = DB === "postgres" ? "function" : "procedure";
+      await ds.query(create[0]);
+      try {
+        const d = await fresh(type, "many");
+        const go = (args) => call({ procedure: "db-object-run", type, id: d.id, args });
+        if (DB === "postgres") {
+          assert.deepEqual((await go([def, v("né'e"), def, v(null), v(null), v(null)])).sets, [[{ x: 1, y: "né'e", z: 0 }]]);
+          assert.deepEqual((await go([v("2"), def, v("{1,2,3}"), v(null), v(null), v(null)])).sets, [[{ x: 2, y: "x", z: 3 }]]);
+        } else if (DB === "mssql") {
+          const r = await go([def, v("né'e"), v("41")]);
+          assert.deepEqual(r.sets, [[{ a: 5, b: "né'e" }], [{ n: 1 }, { n: 2 }]]);
+          assert.deepEqual(r.out, [{ name: "@c", value: 42 }, { name: "Return code", value: 7 }]);
+          await assert.rejects(go([def, def, def]), /@c/, "an argument without a default can't be left out");
+        } else {
+          const r = await go([v("3"), v("41")]);
+          assert.deepEqual(r.sets.map((s) => s.map((x) => Object.entries(x).map(([k, n]) => [k, Number(n)]))), [[[["a", 3]]], [[["n", 1]], [["n", 2]]]]);
+          assert.deepEqual(r.out.map((o) => [o.name, Number(o.value)]), [["c", 42]]); // a variable's integer comes back as text
+        }
+      } finally {
+        await ds.query(`DROP ${type.toUpperCase()} many`);
+      }
+    });
+
     await t.test("create, edit and drop a view", async () => {
       assert.ok(list.templates.view && list.templates.trigger);
       await save("view", "-- new\nCREATE VIEW short_books AS SELECT id FROM book WHERE pages < 50");
@@ -868,6 +926,64 @@ test("database objects", async (t) => {
       }
       assert.ok(edited >= 2);
       assert.equal((await objects()).filter(ours).length, before.length, "nothing left behind");
+    });
+
+    await t.test("SQL Server: an edit keeps QUOTED_IDENTIFIER and ANSI_NULLS", { skip: DB !== "mssql" }, async () => {
+      const settings = async () => (await ds.query("SELECT uses_quoted_identifier AS q, uses_ansi_nulls AS n FROM sys.sql_modules WHERE object_id = OBJECT_ID('old_style')"))[0];
+      // "text" is a string and NULL = NULL is true only with both settings off
+      const body = `CREATE PROCEDURE old_style AS SELECT "it's old" AS word, CASE WHEN NULL = NULL THEN 1 ELSE 0 END AS same`;
+      for (const [flag, on] of [["OFF", false], ["ON", true]]) {
+        const sql = on ? "CREATE PROCEDURE old_style AS SELECT 1 AS word" : body;
+        await ds.query(`SET QUOTED_IDENTIFIER ${flag}; SET ANSI_NULLS ${flag}; DECLARE @s nvarchar(max) = @0; EXEC sys.sp_executesql @s`, [sql]);
+        try {
+          assert.deepEqual(await settings(), { q: on, n: on });
+          const d = await fresh("procedure", "old_style");
+          assert.equal(prop(d, "QUOTED_IDENTIFIER"), on ? undefined : "off");
+          await save("procedure", `${d.edit.sql} -- ${"long ".repeat(2000)}`, { id: d.id });
+          assert.deepEqual(await settings(), { q: on, n: on });
+          if (!on) assert.deepEqual(await ds.query("EXEC old_style"), [{ word: "it's old", same: 1 }]);
+        } finally {
+          await ds.query("DROP PROCEDURE old_style");
+        }
+      }
+      const [{ q, n }] = await ds.query("SELECT SESSIONPROPERTY('QUOTED_IDENTIFIER') AS q, SESSIONPROPERTY('ANSI_NULLS') AS n");
+      assert.deepEqual([q, n], [1, 1], "the app's connections keep their settings");
+    });
+
+    await t.test("MySQL and MariaDB: an edit keeps sql_mode and an event's time zone", { skip: DB !== "mysql" && DB !== "mariadb" }, async () => {
+      const mode = "ANSI_QUOTES,PIPES_AS_CONCAT";
+      const runner = ds.createQueryRunner();
+      await runner.connect();
+      const [old] = await runner.query("SELECT @@SESSION.sql_mode AS m, @@SESSION.time_zone AS z");
+      const names = [["function", "old_style"], ["trigger", "old_trigger"], ["event", "old_event"]];
+      try {
+        await runner.query("SET SESSION sql_mode = ?, SESSION time_zone = '+07:00'", [mode]);
+        await runner.query(`CREATE FUNCTION old_style(a VARCHAR(9), b VARCHAR(9)) RETURNS VARCHAR(20) DETERMINISTIC RETURN "a" || "b"`);
+        await runner.query(`CREATE TRIGGER old_trigger BEFORE INSERT ON book FOR EACH ROW SET NEW."title" = NEW.title || ''`);
+        await runner.query(`CREATE EVENT old_event ON SCHEDULE EVERY 1 DAY DISABLE DO DELETE FROM "book" WHERE id = 0`);
+      } finally {
+        await runner.query("SET SESSION sql_mode = ?, SESSION time_zone = ?", [old.m, old.z]);
+        await runner.release();
+      }
+      try {
+        for (const [type, name] of names) {
+          const before = await fresh(type, name);
+          assert.equal(prop(before, "SQL mode").replace(/\s/g, "").split(",").sort().join(), mode.split(",").sort().join(), type);
+          await save(type, before.edit.sql, { id: before.id, base: before.edit.sql });
+          const after = await fresh(type, name);
+          assert.equal(prop(after, "SQL mode"), prop(before, "SQL mode"), type);
+          assert.equal(after.definition, before.definition);
+          if (type === "event") assert.equal(prop(after, "Time zone"), "+07:00");
+          await assert.rejects(save(type, `${after.edit.sql} !! broken`, { id: after.id }), undefined, type);
+          assert.equal(prop(await fresh(type, name), "SQL mode"), prop(before, "SQL mode"), `${type} restored`);
+        }
+        assert.equal((await ds.query("SELECT old_style('x', 'y') AS v"))[0].v, "xy");
+        // every pooled connection, as edits may have used any of them
+        const sessions = await Promise.all(Array.from({ length: 10 }, () => ds.query("SELECT @@SESSION.sql_mode AS m, @@SESSION.time_zone AS z, SLEEP(0.05) AS s")));
+        for (const [s] of sessions) assert.deepEqual([s.m, s.z], [old.m, old.z], "the app's connections keep their settings");
+      } finally {
+        for (const [type, name] of names) await ds.query(`DROP ${type.toUpperCase()} IF EXISTS ${name}`);
+      }
     });
 
     await t.test("suggested ALTER statements work", { skip: DB === "sqlite" || DB === "mysql" }, async () => {
