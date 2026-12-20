@@ -346,6 +346,28 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.check("#q-studio");
     await settle(800);
     assert((await page.locator("#q-grid tbody tr").count()) >= 3, "rows");
+    const heads = await page.locator("#q-grid thead th").allInnerTexts();
+    assert(heads.map((h) => h.trim()).join() === "query,tables,calls,total ms,avg ms,p50 ms,p95 ms,max ms,rows,last seen", heads.join());
+    assert((await page.getAttribute("#q-grid th[aria-sort=descending] button", "data-sort")) === "total", "total time first by default");
+    // sort by calls (on the server, largest first)
+    await page.click("#q-grid th [data-sort=count]");
+    await page.waitForSelector("#q-grid th[aria-sort=descending] [data-sort=count]");
+    await settle(300);
+    const calls = await page.$$eval("#q-grid tbody tr", (trs) => trs.map((tr) => Number(tr.children[2].textContent.replace(/\D/g, ""))));
+    assert(calls.every((c, i) => i === 0 || calls[i - 1] >= c), calls.join());
+    // the shown queries as CSV, with the percentiles
+    const [dl] = await Promise.all([page.waitForEvent("download"), page.click("#q-export")]);
+    const csv = fs.readFileSync(await dl.path(), "utf8").trim().split("\n");
+    assert(dl.suggestedFilename() === "queries.csv" && csv[0].startsWith("query,source,tables,calls,total_ms,avg_ms,p50_ms,p95_ms,"), csv[0]);
+    assert(csv.length >= 4, `${csv.length} lines`);
+    // errors only: every row left has an error line
+    await page.check("#q-errors");
+    await settle(400);
+    const rows = await page.locator("#q-grid tbody tr").count();
+    assert(rows === (await page.locator("#q-grid tbody tr td.q .err").count()), "only failing statements");
+    await page.uncheck("#q-errors");
+    await page.click("#q-grid th [data-sort=total]");
+    await settle(300);
   });
 
   await step("back button restores the previous view", async () => {

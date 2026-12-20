@@ -5,7 +5,7 @@ import * as path from "path";
 import * as zlib from "zlib";
 import type { DataSource } from "typeorm";
 import { MAX_PAGE_SIZE, StudioError, TypeormStudioAdapter } from "./adapter";
-import { CapturedQuery, QueryInsights, studioContext } from "./insights";
+import { CapturedQuery, INSIGHT_SORTS, QueryInsights, studioContext } from "./insights";
 import { MongoStudioAdapter } from "./mongo";
 import { describeDbObject, dropDbObject, listDbObjects, runDbObject, saveDbObject, supportsDbObjects } from "./objects";
 import { migrationStatus, schemaDiff } from "./schema";
@@ -181,7 +181,8 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         if (!insights || mongo) throw new StudioError(mongo ? "Query insights are not available for MongoDB" : "Query insights are disabled");
         if (req.reset && options.readOnly) throw new StudioError("Query insights can't be reset in read-only mode");
         if (req.reset) insights.reset();
-        return insights.snapshot({ since: req.since, limit: req.limit, includeStudio: req.includeStudio });
+        if (req.sort !== undefined && !INSIGHT_SORTS.includes(req.sort)) throw new StudioError(`Unknown sort "${String(req.sort)}"; use one of ${INSIGHT_SORTS.join(", ")}`);
+        return insights.snapshot({ since: req.since, limit: req.limit, includeStudio: req.includeStudio, sort: req.sort });
       case "schema-diff":
         return schemaDiff(dataSource);
       case "migrations":
