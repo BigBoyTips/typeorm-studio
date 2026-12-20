@@ -204,7 +204,11 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await page.locator("#menu .m-item").first().innerText()).startsWith("tag"), await page.locator("#menu .m-item").first().innerText());
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => /table=tag(&|$)/.test(location.hash));
+    // the grid scrolls as the new table loads; that must not close a palette opened meanwhile
     await page.keyboard.press("ControlOrMeta+k");
+    await page.waitForSelector("#menu.palette:not(.hidden)");
+    await page.locator("#grid-wrap").evaluate((g) => g.dispatchEvent(new Event("scroll")));
+    assert(await page.isVisible("#menu.palette"), "still open after a grid scroll");
     await page.keyboard.type("console");
     await page.keyboard.press("Enter");
     await page.waitForSelector("#view-console:not(.hidden)");
