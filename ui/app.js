@@ -647,7 +647,7 @@
   }
   function renderToolbar() {
     const ro = isReadOnly();
-    $("#insert-btn").classList.toggle("hidden", ro);
+    $("#insert-wrap").classList.toggle("hidden", ro);
     const n = pendingRows();
     $("#save-btn").classList.toggle("hidden", !n);
     $("#discard-btn").classList.toggle("hidden", !n);
@@ -2078,6 +2078,122 @@
     $("#grid-wrap").scrollTo({ top: 0 });
     $("#grid-wrap").focus({ preventScroll: true });
   }
+  /* ---------- sample rows ---------- */
+  function openInsertMenu() {
+    const m = $("#menu");
+    m.replaceChildren(el("div", { class: "m-items", role: "menu" },
+      el("button", { class: "m-item", role: "menuitem", onclick: () => { closeFloating(); insertRow(); } }, ico("plus"), el("span", { text: "Insert a row" })),
+      el("button", { class: "m-item", role: "menuitem", id: "sample-item", onclick: openSampleRows }, ico("dice"), el("span", { text: "Generate sample rows…" }))));
+    floatingOnClose = null;
+    place(m, $("#insert-more"), { width: 240 });
+    $("#menu .m-item")?.focus();
+  }
+  function openSampleRows() {
+    const t = T();
+    const pop = $("#popover");
+    closeFloating();
+    const count = el("input", { type: "number", id: "sample-count", min: "1", max: "500", value: "10", class: "field", "aria-label": "Number of rows" });
+    const nullable = el("input", { type: "checkbox", id: "sample-nullable", checked: true });
+    const go = el("button", { type: "button", class: "btn primary", id: "sample-go", onclick: async () => {
+      const n = Math.max(1, Math.min(500, Math.floor(Number(count.value) || 0)));
+      go.disabled = true;
+      try {
+        const rows = await sampleRows(t, n, nullable.checked);
+        closeFloating();
+        S.newRows.unshift(...rows);
+        S.focus = { r: 0, c: 0 };
+        render();
+        $("#grid-wrap").scrollTo({ top: 0 });
+        toast(`Created ${plural(n, "draft row")} with sample values. Review them, then save.`);
+      } catch (e) {
+        go.disabled = false;
+        toast(e.message, true);
+      }
+    } }, "Create draft rows");
+    count.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go.click(); } });
+    pop.replaceChildren(el("div", { class: "pv-body sample" },
+      el("div", { class: "imp-head" }, `Sample rows for ${t.tableName}`),
+      el("label", { class: "sample-line" }, "Rows", count),
+      el("label", { class: "check" }, nullable, " Fill nullable columns too"),
+      el("p", { class: "note", text: "Values follow each column's type and name (emails, names, dates, enum values…). Foreign keys use rows that exist. Keys, generated and managed columns are left to the database. Nothing is written until you save." })),
+      el("div", { class: "pv-foot" }, go, el("button", { type: "button", onclick: () => closeFloating() }, el("kbd", {}, "Esc"), "Cancel")));
+    floatingOnClose = null;
+    place(pop, $("#insert-more"), { width: 360 });
+    count.select();
+  }
+  /** n rows of plausible values: by column name first (email, name, url…), then by type. */
+  async function sampleRows(t, n, fillNullable) {
+    const FIRST = ["Ada", "Alan", "Grace", "Edsger", "Barbara", "Donald", "Linus", "Margaret", "Ken", "Radia", "Frances", "John"];
+    const LAST = ["Lovelace", "Turing", "Hopper", "Dijkstra", "Liskov", "Knuth", "Torvalds", "Hamilton", "Thompson", "Perlman", "Allen", "Backus"];
+    const WORDS = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua".split(" ");
+    const pick = (a) => a[Math.floor(Math.random() * a.length)];
+    const int = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1));
+    const words = (k) => Array.from({ length: k }, () => pick(WORDS)).join(" ");
+    const tag = () => Math.random().toString(36).slice(2, 7);
+    const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (ch) => { const r = Math.random() * 16 | 0; return (ch === "x" ? r : (r & 3) | 8).toString(16); }));
+    const skip = (c) => (c.isPrimary && c.isGenerated) || c.isManaged || c.group === "binary" || (!fillNullable && c.nullable && !c.isPrimary);
+    const cols = t.columns.filter((c) => !skip(c));
+    // existing keys of each referenced table, for foreign keys
+    const refKeys = {};
+    for (const c of cols.filter((x) => x.fk)) {
+      if (refKeys[c.name]) continue;
+      const r = await call("query", { table: c.fk.entity, pageIndex: 0, pageSize: 200, count: false });
+      refKeys[c.name] = r.rows.map((row) => row[c.fk.column]).filter((v) => v !== null && v !== undefined);
+      if (!refKeys[c.name].length && !c.nullable) throw new Error(`${c.fk.entity} has no rows for ${c.name} to point to. Add one first.`);
+    }
+    const fit = (c, s) => (c.length && /^\d+$/.test(c.length) ? String(s).slice(0, Number(c.length)) : s);
+    // A one-to-one key can point at each row once: leave a nullable one empty, and give a
+    // required one keys in turn (rows already linked can still collide on save).
+    const oneToOne = (c) => (t.relations.find((r) => r.name === c.fk.relation) || {}).kind === "one-to-one";
+    const value = (c, i) => {
+      if (c.fk && oneToOne(c)) return c.nullable ? null : refKeys[c.name][i % refKeys[c.name].length];
+      if (c.fk) return refKeys[c.name].length ? pick(refKeys[c.name]) : null;
+      if (c.group === "enum") return c.enumValues.length ? pick(c.enumValues) : null;
+      if (c.group === "boolean") return Math.random() < 0.5;
+      if (c.group === "datetime") {
+        const d = new Date(Date.now() - int(0, 365 * 24 * 3600) * 1000);
+        return c.type === "date" ? d.toISOString().slice(0, 10) : /^time/.test(c.type) ? d.toISOString().slice(11, 19) : d.toISOString();
+      }
+      if (c.group === "numeric") {
+        if (/decimal|numeric|money|float|double|real/.test(`${c.type} ${c.dbType || ""}`)) return (Math.random() * 1000).toFixed(2);
+        return String(c.isPrimary ? Date.now() % 1e6 * 100 + i : int(0, 1000));
+      }
+      if (c.group === "json") return JSON.stringify({ sample: true, n: i + 1 });
+      if (c.isArray) return [words(1), words(1)].join(",");
+      const name = c.name.toLowerCase();
+      const first = pick(FIRST), last = pick(LAST);
+      if (/uuid/.test(`${c.type} ${c.dbType || ""}`)) return uuid();
+      if (/e-?mail/.test(name)) return fit(c, `${first}.${last}.${tag()}@example.com`.toLowerCase());
+      if (/^(first_?name|given_?name)$/.test(name)) return fit(c, first);
+      if (/^(last_?name|family_?name|surname)$/.test(name)) return fit(c, last);
+      if (/(^|_)(full_?)?name$|^display_?name$|^author$/.test(name)) return fit(c, `${first} ${last}`);
+      if (/user_?name|login|handle/.test(name)) return fit(c, `${first}${tag()}`.toLowerCase());
+      if (/url|website|link|homepage/.test(name)) return fit(c, `https://example.com/${tag()}`);
+      if (/phone|mobile|tel/.test(name)) return fit(c, `+1 555 01${String(int(0, 99)).padStart(2, "0")}`);
+      if (/slug/.test(name)) return fit(c, `${words(2).replace(/ /g, "-")}-${tag()}`);
+      if (/colou?r/.test(name)) return fit(c, pick(["red", "green", "blue", "orange", "purple"]));
+      if (/city/.test(name)) return fit(c, pick(["Lisbon", "Osaka", "Nairobi", "Toronto", "Oslo"]));
+      if (/country/.test(name)) return fit(c, pick(["Portugal", "Japan", "Kenya", "Canada", "Norway"]));
+      if (/title|label|subject|headline/.test(name)) return fit(c, `${words(3).replace(/^./, (ch) => ch.toUpperCase())} ${i + 1}`);
+      if (/body|content|description|bio|notes?|text|summary|comment|message/.test(name)) return fit(c, words(12).replace(/^./, (ch) => ch.toUpperCase()) + ".");
+      if (/code|sku|key|token/.test(name)) return fit(c, `${tag().toUpperCase()}-${i + 1}`);
+      return fit(c, `${words(2)} ${tag()}`);
+    };
+    // keys made of foreign keys (junction tables) must not repeat within the batch
+    const seen = new Set();
+    const pkOf = (row) => JSON.stringify(t.primaryKeys.map((k) => String(row[k])));
+    // in a junction table, also keep clear of the pairs that already exist (the first 500)
+    if (t.kind === "junction") for (const row of (await call("query", { table: t.id, pageIndex: 0, pageSize: 500, count: false })).rows) seen.add(pkOf(row));
+    return Array.from({ length: n }, (_, i) => {
+      let row;
+      for (let tries = 0; tries < 30; tries++) {
+        row = Object.fromEntries(cols.map((c) => [c.name, value(c, i)]));
+        if (!t.primaryKeys.length || t.primaryKeys.some((k) => !(k in row)) || !seen.has(pkOf(row))) break;
+      }
+      seen.add(pkOf(row));
+      return row;
+    });
+  }
   function removeDraft(ni) {
     S.newRows.splice(ni, 1);
     S.focus = null;
@@ -3451,6 +3567,7 @@
     $("#search").addEventListener("keydown", (e) => { if (e.key === "Escape") clearSearch(); });
     $("#filter-btn").onclick = openFilterMenu;
     $("#insert-btn").onclick = insertRow;
+    $("#insert-more").onclick = openInsertMenu;
     $("#copy-btn").onclick = openCopyMenu;
     $("#save-btn").onclick = save;
     $("#discard-btn").onclick = () => { resetPending(); render(); };
