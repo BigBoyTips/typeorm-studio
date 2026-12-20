@@ -4,7 +4,7 @@ import * as http from "http";
 import * as path from "path";
 import * as zlib from "zlib";
 import type { DataSource } from "typeorm";
-import { MAX_PAGE_SIZE, StudioError, TypeormStudioAdapter } from "./adapter";
+import { jsonReplacer, MAX_PAGE_SIZE, StudioError, TypeormStudioAdapter } from "./adapter";
 import { CapturedQuery, QueryInsights, studioContext } from "./insights";
 import { MongoStudioAdapter } from "./mongo";
 import { describeDbObject, dropDbObject, listDbObjects, runDbObject, saveDbObject, supportsDbObjects } from "./objects";
@@ -26,13 +26,7 @@ const MIME: Record<string, string> = {
 };
 
 /** JSON-safe encoding for driver values (bigint, Buffer, Date). */
-function replacer(_key: string, value: unknown) {
-  if (typeof value === "bigint") return value.toString();
-  if (value && typeof value === "object" && (value as { type?: string }).type === "Buffer" && Array.isArray((value as { data?: unknown }).data)) {
-    return { $binary: Buffer.from((value as { data: number[] }).data).toString("base64") };
-  }
-  return value;
-}
+const replacer = jsonReplacer;
 
 export interface StudioHandlerOptions {
   /** Disable writes and raw SQL. */
