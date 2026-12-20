@@ -16,9 +16,43 @@ import type { DbObject, DbObjectArgument, DbObjectDetails, DbObjectEdit, DbObjec
 export const MAX_OBJECTS_PER_TYPE = 5000;
 
 type Row = Record<string, unknown>;
-type Details = Partial<Pick<DbObjectDetails, "definition" | "definitionNote" | "parameters" | "returns" | "properties" | "edit">>;
+type Details = Partial<Pick<DbObjectDetails, "definition" | "definitionNote" | "parameters" | "returns" | "properties" | "edit" | "changesData">>;
 
-type RunResult = Omit<DbObjectRunResult, "durationMs">;
+/** Most rows each result set of a run returns; the result says which sets had more. */
+export const RUN_MAX_ROWS = 1000;
+
+type RunResult = Pick<DbObjectRunResult, "sets" | "out" | "affected" | "messages"> & {
+  /** Sets the database already cut to `limit` rows, where it was asked for one row more. */
+  truncated?: boolean[];
+};
+
+interface RunContext {
+  /** Run in a transaction, and roll it back at the end. */
+  rollback: boolean;
+  /** Aborted to stop the run: the reader then asks the database to cancel the statement. */
+  signal: AbortSignal;
+  /** Rows a result set keeps. A reader that can ask the database for fewer asks for one more, to tell. */
+  limit: number;
+}
+
+/** One argument of a call statement: an SQL literal, or the parameter's default. Missing: NULL to fill in. */
+type CallValue = { sql: string } | { useDefault: true } | undefined;
+
+/** Calls `cancel` once the run is stopped. Returns what stops listening. */
+function onAbort(signal: AbortSignal, cancel: () => unknown): () => void {
+  const listener = () => {
+    Promise.resolve()
+      .then(cancel)
+      .catch(() => undefined);
+  };
+  signal.addEventListener("abort", listener, { once: true });
+  return () => signal.removeEventListener("abort", listener);
+}
+
+const ENDED_TRANSACTION = "It ended Studio's transaction itself (COMMIT or ROLLBACK), so what it changed may have been kept.";
+
+/** A text value as a standard SQL string literal. */
+const stringLiteral = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 interface CatalogReader {
   types(): Promise<DbObjectType[]>;
@@ -28,9 +62,13 @@ interface CatalogReader {
   templates: Partial<Record<DbObjectType, string>>;
   dropSql(o: DbObject): string;
   /** Run a procedure or function. Values are bound, never written into the statement. */
-  run?(o: DbObjectDetails, args: DbObjectArgument[]): Promise<RunResult>;
-  /** A statement that runs a procedure or function, with NULL for every argument. */
-  callSql?(o: DbObject, parameters: DbObjectParameter[], returns: string | null): string | null;
+  run?(o: DbObjectDetails, args: DbObjectArgument[], ctx: RunContext): Promise<RunResult>;
+  /** Whether `run` can roll back what it changed. */
+  canRollback?: boolean;
+  /** A statement that runs a procedure or function, with these values or NULL for every argument. */
+  callSql?(o: DbObject, parameters: DbObjectParameter[], returns: string | null, values?: CallValue[]): string | null;
+  /** How a text value is written as a literal in a call statement, where it differs from standard SQL. */
+  literal?(): Promise<(value: string) => string>;
   canCascade?: boolean;
   /** Run the statement that replaces an object, where more than running it is needed. */
   replace?(o: DbObject, sql: string): Promise<void>;
@@ -236,6 +274,8 @@ function postgresReader(ds: DataSource): CatalogReader {
     const volatility = { i: "immutable", s: "stable", v: "volatile" }[String(r.volatility)];
     return {
       definition: text(r.definition),
+      // PostgreSQL refuses changes in immutable and stable functions
+      changesData: r.kind === "p" || volatility === "volatile",
       edit: r.definition === null ? null : replaceWith(String(r.definition), "Changing the argument types creates a second version next to this one."),
       definitionNote: aggregate ? "PostgreSQL keeps no source text for aggregate functions." : null,
       returns: text(r.returns),
@@ -313,7 +353,9 @@ function postgresReader(ds: DataSource): CatalogReader {
       extension: "CREATE EXTENSION extension_name;",
     },
     canCascade: true,
-    async run(o, args) {
+    canRollback: true,
+    literal: async () => (value) => (value.includes("\\") ? `E${stringLiteral(value.replace(/\\/g, "\\\\"))}` : stringLiteral(value)),
+    async run(o, args, ctx) {
       const procedure = o.type === "procedure";
       const values: (string | null)[] = [];
       const list: string[] = [];
@@ -329,20 +371,64 @@ function postgresReader(ds: DataSource): CatalogReader {
         const value = "useDefault" in arg ? `(${p.default})` : `$${values.push(arg.value)}`;
         list.push(`${type === p.type ? "" : "VARIADIC "}${value}::${type}`);
       });
-      const rows: unknown = await ds.query(`${procedure ? "CALL" : "SELECT * FROM"} ${qualified(o)}(${list.join(", ")})`, values);
-      return { sets: Array.isArray(rows) && rows.length ? [rows.filter(isRow)] : [], out: [], affected: null };
+      const call = procedure
+        ? `CALL ${qualified(o)}(${list.join(", ")})`
+        : `SELECT * FROM ${qualified(o)}(${list.join(", ")}) LIMIT ${ctx.limit + 1}`;
+      // A function can't end the transaction, so it always runs in one, to count the rows it
+      // changes. A procedure may COMMIT, which it can't inside a transaction, so it gets one only
+      // to be rolled back.
+      const transaction = ctx.rollback || !procedure;
+      const counted = "SELECT COALESCE(SUM(n_tup_ins + n_tup_upd + n_tup_del), 0)::text AS n FROM pg_stat_xact_user_tables";
+      const runner = ds.createQueryRunner();
+      const messages: string[] = [];
+      const notice = (n: { message?: string }) => {
+        if (n.message) messages.push(n.message);
+      };
+      type Client = { on(e: string, f: typeof notice): void; removeListener(e: string, f: typeof notice): void };
+      let client = null as Client | null;
+      let stop = () => {};
+      try {
+        await runner.connect();
+        client = (runner as unknown as { databaseConnection: Client | null }).databaseConnection;
+        client?.on("notice", notice);
+        const [{ pid }] = (await runner.query("SELECT pg_backend_pid() AS pid")) as { pid: number }[];
+        stop = onAbort(ctx.signal, () => ds.query("SELECT pg_cancel_backend($1)", [pid]));
+        if (ctx.signal.aborted) throw ctx.signal.reason;
+        if (transaction) await runner.startTransaction();
+        const before = transaction ? Number(((await runner.query(counted)) as Row[])[0].n) : null;
+        const rows: unknown = await runner.query(call, values);
+        const affected = before === null ? null : Number(((await runner.query(counted)) as Row[])[0].n) - before;
+        if (ctx.rollback) await runner.rollbackTransaction();
+        else if (transaction) await runner.commitTransaction();
+        const found = Array.isArray(rows) ? rows.filter(isRow) : [];
+        if (!procedure) return { sets: found.length ? [found] : [], out: [], affected, messages };
+        // CALL returns one row: the values of the OUT and INOUT parameters, in order
+        const outs = o.parameters.filter((p) => p.mode !== "in");
+        const got = found[0] ? Object.values(found[0]) : null;
+        return { sets: [], out: got ? outs.map((p, i) => ({ name: p.name || `Output ${i + 1}`, value: got[i] ?? null })) : [], affected, messages };
+      } catch (e) {
+        if (runner.isTransactionActive) await runner.rollbackTransaction().catch(() => undefined);
+        throw e;
+      } finally {
+        stop();
+        client?.removeListener("notice", notice);
+        await runner.release();
+      }
     },
-    callSql(o, parameters, returns) {
+    callSql(o, parameters, returns, values) {
       // aggregates and window functions need a table, and triggers run by themselves
       if (o.detail === "aggregate" || o.detail === "window" || returns === "trigger" || returns === "event_trigger") return null;
       const procedure = o.type === "procedure";
       // a procedure's OUT parameters are passed too, a function's aren't; the cast picks the overload
-      const args = parameters
-        .filter((p) => procedure || p.mode !== "out")
-        .map((p) => ({
-          value: `${p.type.startsWith("VARIADIC ") ? "VARIADIC " : ""}NULL::${p.type.replace(/^VARIADIC /, "")}`,
+      const args = parameters.flatMap((p, i) => {
+        if (!procedure && p.mode === "out") return [];
+        const v = p.mode === "out" ? undefined : values?.[i];
+        const value = !v ? "NULL" : "useDefault" in v ? `(${p.default})` : v.sql;
+        return [{
+          value: `${p.type.startsWith("VARIADIC ") ? "VARIADIC " : ""}${value}::${p.type.replace(/^VARIADIC /, "")}`,
           about: [p.name, p.mode === "in" ? "" : p.mode, p.default === null ? "" : `default ${p.default}`].filter(Boolean).join(", ") || "unnamed",
-        }));
+        }];
+      });
       return `${procedure ? "CALL" : "SELECT * FROM"} ${qualified(o)}${callArguments(args)};`;
     },
     dropSql(o) {
@@ -571,42 +657,65 @@ function mysqlReader(ds: DataSource): CatalogReader {
       sequence: "CREATE SEQUENCE new_sequence START WITH 1 INCREMENT BY 1;",
     },
     dropSql: (o) => `DROP ${o.type.toUpperCase()} ${quote(o.schema!)}.${quote(o.name)}`,
-    async run(o, args) {
+    literal: async () => {
+      // backslashes start escapes unless the session's sql_mode says otherwise
+      const [r] = await query("SELECT @@SESSION.sql_mode AS mode");
+      const plain = /NO_BACKSLASH_ESCAPES/i.test(text(r?.mode) ?? "");
+      return (value) => stringLiteral(plain ? value : value.replace(/\\/g, "\\\\"));
+    },
+    async run(o, args, ctx) {
       const name = `${quote(o.schema!)}.${quote(o.name)}`;
       const value = (i: number) => (args[i] as { value: string | null }).value;
-      if (o.type === "function") {
-        const rows = await query(`SELECT ${name}(${args.map(() => "?").join(", ")}) AS result`, args.map((_a, i) => value(i)));
-        return { sets: [rows], out: [], affected: null };
-      }
-      // output parameters need variables, which belong to one connection
+      // output parameters need variables, which belong to one connection, and so does KILL QUERY
       const outs = o.parameters.map((p, i) => ({ p, i, variable: `@studio_out_${i}` })).filter(({ p }) => p.mode !== "in");
       const runner = ds.createQueryRunner();
+      let stop = () => {};
       try {
         await runner.connect();
+        const [{ id }] = (await runner.query("SELECT CONNECTION_ID() AS id")) as Row[];
+        stop = onAbort(ctx.signal, () => ds.query(`KILL QUERY ${Number(id)}`));
+        if (ctx.signal.aborted) throw ctx.signal.reason;
+        if (o.type === "function") {
+          const rows = (await runner.query(`SELECT ${name}(${args.map(() => "?").join(", ")}) AS result`, args.map((_a, i) => value(i)))) as Row[];
+          return { sets: [rows], out: [], affected: null, messages: await warnings() };
+        }
         for (const { p, i, variable } of outs) await runner.query(`SET ${variable} = ?`, [p.mode === "inout" ? value(i) : null]);
         const list = o.parameters.map((p, i) => (p.mode === "in" ? "?" : `@studio_out_${i}`));
         const result: unknown = await runner.query(`CALL ${name}(${list.join(", ")})`, o.parameters.flatMap((p, i) => (p.mode === "in" ? [value(i)] : [])));
         // [rows, rows, …, header], or only the header when nothing is selected
         const parts: unknown[] = Array.isArray(result) ? result : [result];
         const header = parts.find((x) => isRow(x) && "affectedRows" in x) as { affectedRows?: number } | undefined;
+        const messages = await warnings();
         const [values] = outs.length ? ((await runner.query(`SELECT ${outs.map(({ variable, i }) => `${variable} AS v${i}`).join(", ")}`)) as Row[]) : [{}];
         return {
           sets: parts.filter((x): x is unknown[] => Array.isArray(x)).map((set) => set.filter(isRow)),
           out: outs.map(({ p, i }) => ({ name: p.name, value: values[`v${i}`] })),
           affected: header?.affectedRows ?? null,
+          messages,
         };
       } finally {
+        stop();
         if (outs.length) await runner.query(`SET ${outs.map(({ variable }) => `${variable} = NULL`).join(", ")}`).catch(() => undefined);
         await runner.release();
       }
+
+      /** The notes and warnings of the call (SIGNAL with a '01' state, truncated values…). */
+      async function warnings(): Promise<string[]> {
+        const rows = (await runner.query("SHOW WARNINGS").catch(() => [])) as Row[];
+        return rows.map((w) => `${text(w.Level) ?? "Note"}: ${text(w.Message) ?? ""}`);
+      }
     },
-    callSql(o, parameters) {
+    callSql(o, parameters, _returns, values) {
       const name = `${quote(o.schema!)}.${quote(o.name)}`;
-      const args = parameters.map((p) => ({
-        value: p.mode === "in" ? "NULL" : `@${quote(p.name)}`,
+      const literal = (i: number) => (values?.[i] as { sql: string } | undefined)?.sql ?? "NULL";
+      const args = parameters.map((p, i) => ({
+        value: p.mode === "in" ? literal(i) : `@${quote(p.name)}`,
         about: `${p.name} ${p.type}${p.mode === "in" ? "" : `, ${p.mode}`}`,
       }));
-      return o.type === "procedure" ? `CALL ${name}${callArguments(args)};` : `SELECT ${name}${callArguments(args)} AS result;`;
+      if (o.type === "function") return `SELECT ${name}${callArguments(args)} AS result;`;
+      // an INOUT parameter's value goes in through its variable
+      const set = values ? parameters.flatMap((p, i) => (p.mode === "inout" && values[i] ? [`SET @${quote(p.name)} = ${literal(i)};`] : [])) : [];
+      return [...set, `CALL ${name}${callArguments(args)};`].join("\n");
     },
     recreate,
   };
@@ -724,22 +833,58 @@ function mssqlReader(ds: DataSource): CatalogReader {
     }
   }
 
-  /** Run a batch and get every result set: TypeORM's own query() returns only the first. */
-  async function batch(sql: string, inputs: { name: string; value: string | null }[]) {
+  /**
+   * Run a batch and get every result set: TypeORM's own query() returns only the first. With a
+   * run's context it can be cancelled, collects PRINT and RAISERROR messages, and rolls back.
+   */
+  async function batch(sql: string, inputs: { name: string; value: string | null }[], ctx?: RunContext & { messages: string[] }) {
     type Result = { recordsets: Row[][]; rowsAffected: number[] };
-    type Request = { input(name: string, value: string | null): Request; query(sql: string): Promise<Result> };
-    const driver = ds.driver as unknown as { mssql: { Request: new (pool: unknown) => Request }; master: unknown };
-    const request = new driver.mssql.Request(driver.master);
+    type Request = {
+      input(name: string, value: string | null): Request;
+      query(sql: string): Promise<Result>;
+      on(event: "info", f: (m: { message: string }) => void): void;
+      cancel(): void;
+    };
+    type Transaction = { begin(): Promise<unknown>; rollback(): Promise<unknown> };
+    const driver = ds.driver as unknown as {
+      mssql: { Request: new (parent: unknown) => Request; Transaction: new (pool: unknown) => Transaction };
+      master: unknown;
+    };
+    const transaction = ctx?.rollback ? new driver.mssql.Transaction(driver.master) : null;
+    if (transaction) await transaction.begin();
+    const request = new driver.mssql.Request(transaction ?? driver.master);
     for (const i of inputs) request.input(i.name, i.value);
+    if (ctx) request.on("info", (m) => ctx.messages.push(m.message));
+    const stop = ctx ? onAbort(ctx.signal, () => request.cancel()) : () => {};
     const started = performance.now();
+    let result: Result;
     try {
-      const result = await request.query(sql);
+      if (ctx?.signal.aborted) throw ctx.signal.reason;
+      result = await request.query(sql);
       logStudioOperation(sql, performance.now() - started, null);
-      return result;
     } catch (e) {
       logStudioOperation(sql, performance.now() - started, (e as Error).message);
+      if (transaction) {
+        // EABORT: the error already rolled the transaction back. Any other failure means the
+        // batch ended it itself, so what ran before may have been committed.
+        const ended = await transaction.rollback().then(
+          () => null,
+          (r: { code?: string }) => r?.code !== "EABORT",
+        );
+        if (ended) throw new StudioError(`${(e as Error).message}\n${ENDED_TRANSACTION}`);
+      }
       throw e;
+    } finally {
+      stop();
     }
+    if (transaction) {
+      try {
+        await transaction.rollback();
+      } catch {
+        throw new StudioError(ENDED_TRANSACTION);
+      }
+    }
+    return result;
   }
 
   async function dates(o: DbObject) {
@@ -758,6 +903,8 @@ function mssqlReader(ds: DataSource): CatalogReader {
     const result = rows.find((p) => p.position === 0); // a scalar function's return value
     return {
       ...src,
+      // SQL Server refuses changes in functions
+      changesData: o.type !== "function",
       returns: o.type === "function" ? (result ? mssqlType(result) : "TABLE") : null,
       parameters: rows.filter((p) => p !== result).map((p) => ({
         name: String(p.name),
@@ -906,13 +1053,17 @@ function mssqlReader(ds: DataSource): CatalogReader {
       synonym: "CREATE SYNONYM dbo.new_synonym FOR dbo.table_name;",
       assembly: "-- FROM takes a path on the database server, or the DLL's bytes as 0x…\nCREATE ASSEMBLY new_assembly\nFROM 'C:\\path\\to\\assembly.dll'\nWITH PERMISSION_SET = SAFE;",
     },
-    async run(o, args) {
+    canRollback: true,
+    literal: async () => (value) => `N${stringLiteral(value)}`,
+    async run(o, args, run) {
+      const ctx = { ...run, messages: [] as string[] };
       const given = (i: number) => !("useDefault" in args[i]);
       const inputs = args.flatMap((a, i) => ("useDefault" in a ? [] : [{ name: `studio_${i}`, value: a.value }]));
       if (o.type === "function") {
         const list = o.parameters.map((_p, i) => (given(i) ? `@studio_${i}` : "DEFAULT")).join(", ");
-        const r = await batch(o.returns === "TABLE" ? `SELECT * FROM ${qualified(o)}(${list})` : `SELECT ${qualified(o)}(${list}) AS result`, inputs);
-        return { sets: r.recordsets, out: [], affected: null };
+        const sql = o.returns === "TABLE" ? `SELECT TOP (${ctx.limit + 1}) * FROM ${qualified(o)}(${list})` : `SELECT ${qualified(o)}(${list}) AS result`;
+        const r = await batch(sql, inputs, ctx);
+        return { sets: r.recordsets, out: [], affected: null, messages: ctx.messages };
       }
       const outs = o.parameters.map((p, i) => ({ p, i })).filter(({ p, i }) => p.mode !== "in" && given(i));
       const sql = [
@@ -923,26 +1074,36 @@ function mssqlReader(ds: DataSource): CatalogReader {
           .join(", ")};`,
         `SELECT @studio_code AS code${outs.map(({ i }) => `, @studio_out_${i} AS v${i}`).join("")};`,
       ].join("\n");
-      const r = await batch(sql, inputs);
+      const r = await batch(sql, inputs, ctx);
       const last = r.recordsets[r.recordsets.length - 1][0];
       const affected = r.rowsAffected.slice(0, -1); // the last count is our own SELECT
       return {
         sets: r.recordsets.slice(0, -1),
         out: [...outs.map(({ p, i }) => ({ name: p.name, value: last[`v${i}`] })), ...(last.code ? [{ name: "Return code", value: last.code }] : [])],
         affected: affected.length ? affected[affected.length - 1] : null,
+        messages: ctx.messages,
       };
     },
-    callSql(o, parameters, returns) {
+    callSql(o, parameters, returns, values) {
       if (o.detail === "CLR aggregate") return null;
+      const value = (i: number) => {
+        const v = values?.[i];
+        return !v ? "NULL" : "useDefault" in v ? "DEFAULT" : v.sql;
+      };
       if (o.type === "function") {
-        const args = callArguments(parameters.map((p) => ({ value: "NULL", about: `${p.name} ${p.type}` })));
+        const args = callArguments(parameters.map((p, i) => ({ value: value(i), about: `${p.name} ${p.type}` })));
         return returns === "TABLE" ? `SELECT * FROM ${qualified(o)}${args};` : `SELECT ${qualified(o)}${args} AS result;`;
       }
-      const out = parameters.filter((p) => p.mode !== "in");
+      // a procedure's argument is left out to take its default
+      const passed = parameters.filter((_p, i) => !(values?.[i] && "useDefault" in values[i]!));
+      const out = passed.filter((p) => p.mode !== "in");
       return [
-        ...out.map((p) => `DECLARE ${p.name} ${p.type};`),
-        `EXEC ${qualified(o)}${parameters.length ? "" : ";"}`,
-        ...parameters.map((p, i) => `  ${p.name} = ${p.mode === "in" ? "NULL" : `${p.name} OUTPUT`}${i < parameters.length - 1 ? "," : ";"} -- ${p.type}`),
+        ...out.map((p) => {
+          const v = values?.[parameters.indexOf(p)];
+          return `DECLARE ${p.name} ${p.type}${v && "sql" in v ? ` = ${v.sql}` : ""};`;
+        }),
+        `EXEC ${qualified(o)}${passed.length ? "" : ";"}`,
+        ...passed.map((p, i) => `  ${p.name} = ${p.mode === "in" ? value(parameters.indexOf(p)) : `${p.name} OUTPUT`}${i < passed.length - 1 ? "," : ";"} -- ${p.type}`),
         ...(out.length ? [`SELECT ${out.map((p) => `${p.name} AS ${quote(p.name.slice(1))}`).join(", ")};`] : []),
       ].join("\n");
     },
@@ -1065,6 +1226,8 @@ async function describe(r: CatalogReader, type: DbObjectType, id: string): Promi
     dropSql: r.dropSql(object),
     canCascade: !!r.canCascade,
     callSql: (runs && r.callSql?.(object, details.parameters ?? [], details.returns ?? null)) || null,
+    changesData: true,
+    canRollback: runs && !!r.run && !!r.canRollback,
     ...details,
   };
 }
@@ -1125,11 +1288,64 @@ export async function saveDbObject(
   return { mode };
 }
 
-/** Run a procedure or function. What it changes is kept: there is no transaction around it. */
-export async function runDbObject(ds: DataSource, type: DbObjectType, id: string, args: DbObjectArgument[]): Promise<DbObjectRunResult> {
+export interface RunOptions {
+  /** Run it in a transaction and roll that back, where the object's `canRollback` says it can. */
+  rollback?: boolean;
+  /** Abort it to stop the run, with the reason as the error to report. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Run a procedure or function. What it changes is kept, unless `rollback` is asked for: without
+ * it there is no transaction around a procedure.
+ */
+export async function runDbObject(ds: DataSource, type: DbObjectType, id: string, args: DbObjectArgument[], options: RunOptions = {}): Promise<DbObjectRunResult> {
   const r = reader(ds);
   const o = await describe(r, type, id);
   if (!o.callSql || !r.run) throw new StudioError(`Studio can't run this ${label(type)}`);
+  checkArguments(o, args);
+  const rollback = options.rollback === true;
+  if (rollback && !o.canRollback) {
+    throw new StudioError(`Studio can't roll back a run on ${ds.options.type}: some statements there commit by themselves`);
+  }
+  const signal = options.signal ?? new AbortController().signal;
+  const started = performance.now();
+  try {
+    if (signal.aborted) throw signal.reason;
+    const result = await r.run(o, args, { rollback, signal, limit: RUN_MAX_ROWS });
+    return {
+      sets: result.sets.map((set) => set.slice(0, RUN_MAX_ROWS)),
+      truncated: result.sets.map((set, i) => set.length > RUN_MAX_ROWS || !!result.truncated?.[i]),
+      out: result.out,
+      affected: result.affected,
+      // the database may finish before it gets to cancel (MySQL lets an interrupted SLEEP return)
+      messages: signal.aborted ? [...result.messages, "It finished before it could be stopped."] : result.messages,
+      rolledBack: rollback,
+      durationMs: Math.round(performance.now() - started),
+    };
+  } catch (e) {
+    if (signal.aborted) {
+      const reason = signal.reason instanceof Error ? signal.reason.message : "Stopped";
+      throw new StudioError(`${reason}. ${rollback ? "What it changed was rolled back." : "What it changed before it stopped may have been kept."}`);
+    }
+    throw e instanceof StudioError ? e : new StudioError((e as Error).message);
+  }
+}
+
+/** The statement that runs a procedure or function with these arguments, to edit in the SQL view. */
+export async function callDbObject(ds: DataSource, type: DbObjectType, id: string, args: DbObjectArgument[]): Promise<{ sql: string }> {
+  const r = reader(ds);
+  const o = await describe(r, type, id);
+  if (!o.callSql || !r.callSql) throw new StudioError(`Studio can't run this ${label(type)}`);
+  checkArguments(o, args);
+  const literal = r.literal ? await r.literal() : stringLiteral;
+  const values = args.map((a): CallValue => ("useDefault" in a ? a : { sql: a.value === null ? "NULL" : literal(a.value) }));
+  return { sql: r.callSql(o, o.parameters, o.returns, values) ?? o.callSql };
+}
+
+/** One argument per parameter: a text value, NULL, or the default of a parameter that has one. */
+function checkArguments(o: DbObjectDetails, args: DbObjectArgument[]) {
+  const type = o.type;
   if (!Array.isArray(args) || args.length !== o.parameters.length) {
     throw new StudioError(`Expected ${o.parameters.length} arguments. If the ${label(type)} changed, reload it.`);
   }
@@ -1141,13 +1357,6 @@ export async function runDbObject(ds: DataSource, type: DbObjectType, id: string
       throw new StudioError(`${p.name || `Argument ${i + 1}`} needs a text value, null or its default`);
     }
   });
-  const started = performance.now();
-  try {
-    const result = await r.run(o, args);
-    return { ...result, durationMs: Math.round(performance.now() - started) };
-  } catch (e) {
-    throw new StudioError((e as Error).message);
-  }
 }
 
 /** Drop an object. Without `cascade`, the database refuses while others depend on it. */
