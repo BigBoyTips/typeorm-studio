@@ -362,12 +362,13 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 - **One runtime dependency**, `reflect-metadata`. TypeORM is a peer
   dependency, so Studio uses your project's copy, and there are no install
   scripts.
-- **Published with provenance** (from 2.0.2): each release is built and
-  published by GitHub Actions, and its npm page links to the commit and
-  workflow run that built it. Check it with `npm audit signatures`.
-- **Reviewable code**: the package ships compiled TypeScript and an
-  unminified editor bundle (`ui/vendor/codemirror.js`), with each module's
-  source path marked in a comment.
+- **Provenance**: a release that GitHub Actions publishes has a *Provenance*
+  badge on its npm page, which links to the commit and workflow run that built
+  it. Check it with `npm audit signatures`. Versions up to 2.2.0 were published
+  by hand and have none.
+- **Reviewable code**: the package ships compiled TypeScript and the UI's own
+  source. Only the editor bundle (`ui/vendor/codemirror.js`) is minified. Its
+  source is `ui-src/`, and `npm run build:ui` in the repository rebuilds it.
 - **No outgoing network calls and no environment variables**: the package
   only opens the local server Studio runs on, and the only file it loads from
   a path you give it is the data source passed with `-d`. `ts-node` and `tsx`

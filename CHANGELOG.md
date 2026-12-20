@@ -6,6 +6,19 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-20
+
+Documentation only: Studio itself works as in 2.2.0.
+
+### Fixed
+
+- README: `--read-only` also blocks creating, editing and dropping database
+  objects, MongoDB has no Objects view, and the `db-object` reply lists all its
+  fields.
+- README: versions up to 2.2.0 have no npm provenance, and the editor bundle has
+  been minified since 2.1.1. It said otherwise.
+- The changelog lists 2.0.3 to 2.2.0 as separate versions.
+
 ## [2.2.0] - 2026-12-20
 
 ### Added
