@@ -193,6 +193,34 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click("#discard-btn");
   });
 
+  await step("command palette: Ctrl/⌘+K jumps to tables, views and actions", async () => {
+    await go("#table=post");
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.waitForSelector("#menu.palette:not(.hidden)");
+    const groups = await page.locator("#menu .m-group").allTextContents();
+    assert(groups.join() === "Tables,Go to,Actions", groups.join());
+    await page.keyboard.type("tag");
+    // the exact name first, though post_tags_tag sorts before it
+    assert((await page.locator("#menu .m-item").first().innerText()).startsWith("tag"), await page.locator("#menu .m-item").first().innerText());
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => /table=tag(&|$)/.test(location.hash));
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.keyboard.type("console");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#view-console:not(.hidden)");
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.waitForSelector("#menu.palette:not(.hidden)");
+    await page.keyboard.press("ControlOrMeta+k");
+    assert(await page.locator("#menu").evaluate((m) => m.classList.contains("hidden")), "Ctrl+K again closes it");
+    await page.click("#more-btn");
+    await page.click("#palette-item");
+    await page.waitForSelector("#menu.palette:not(.hidden)");
+    await page.keyboard.type("post");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#grid tbody td.rowsel");
+    assert(/table=post(&|$)/.test(await page.evaluate(() => location.hash)), "back to post");
+  });
+
   await step("row selection: copy as JSON, Delete N rows", async () => {
     await page.locator("#grid tbody td.rowsel").nth(0).click();
     await page.locator("#grid tbody td.rowsel").nth(2).click({ modifiers: ["Shift"] });
