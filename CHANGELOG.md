@@ -6,6 +6,15 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Run** procedures and functions from a form in the Objects view, with one
+  field per parameter: a value, `NULL` or the parameter's default. It shows every
+  result set, the output parameters and a SQL Server procedure's return code.
+  Read-only mode turns it off.
+- The test suite runs on MariaDB and SQL Server in CI too, and so does the browser
+  test.
+
 ## [2.2.2] - 2026-12-20
 
 ### Fixed

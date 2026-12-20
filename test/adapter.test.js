@@ -13,7 +13,7 @@ const CONNECTIONS = {
   sqlite: { type: "better-sqlite3", database: ":memory:" },
   postgres: { type: "postgres", url: process.env.PG_URL || "postgres://postgres@127.0.0.1:5433/studio" },
   mysql: { type: "mysql", url: process.env.MYSQL_URL || "mysql://studio:studio@127.0.0.1:3307/studio" },
-  mariadb: { type: "mariadb", url: process.env.MARIADB_URL || process.env.MYSQL_URL || "mysql://studio:studio@127.0.0.1:3307/studio" },
+  mariadb: { type: "mariadb", url: process.env.MARIADB_URL || "mysql://studio:studio@127.0.0.1:3308/studio" },
   mssql: (() => {
     // TypeORM's mssql driver takes no `url`, so split it here.
     const u = new URL(process.env.MSSQL_URL || "mssql://sa:Studio_Pass1@127.0.0.1:14330/studio");
@@ -832,6 +832,64 @@ test("database objects", async (t) => {
     const save = (type, sql, extra = {}) => call({ procedure: "db-object-save", type, sql, ...extra });
     // what TypeORM made for the entities, and extensions
     const ours = (o) => o.type !== "extension" && !/_(seq|enum)$/.test(o.name);
+
+    await t.test("run: arguments, defaults, output parameters and result sets", { skip: DB === "sqlite" }, async () => {
+      const run = async (type, name, args, signature) => call({ procedure: "db-object-run", type, id: find(type, name, signature).id, args });
+      const v = (value) => ({ value });
+      const def = { useDefault: true };
+      const one = (r) => Number(Object.values(r.sets[0][0])[0]);
+      const addPages = DB === "postgres" ? "(a integer, b integer)" : undefined;
+      assert.equal(one(await run("function", "add_pages", [v("3"), v("4")], addPages)), 7);
+      assert.equal(Object.values((await run("function", "add_pages", [v("3"), v(null)], addPages)).sets[0][0])[0], null);
+      // values are bound, so SQL in them is only text
+      await assert.rejects(run("function", "add_pages", [v("1); DROP TABLE book; --"), v("1")], addPages).then((r) => { if (one(r) === 2) throw new Error("read as 1"); }));
+      assert.ok((await call({ procedure: "count", tables: ["Book"] })).Book > 0);
+
+      const closed = await run("procedure", "close_book", [v("1"), v(null)]);
+      if (DB === "postgres") assert.deepEqual(closed.sets, [[{ done: true }]]);
+      else {
+        const [done, ...others] = closed.out;
+        assert.deepEqual([done.name, String(done.value), others.length], DB === "mssql" ? ["@done", "yes", 0] : ["done", "1", 0]);
+      }
+
+      await assert.rejects(run("function", "add_pages", [v("3")], addPages), /Expected 2 arguments/);
+      for (const bad of [v(3), {}, null, { useDefault: "yes" }]) await assert.rejects(run("function", "add_pages", [bad, v("1")], addPages), /needs a text value/);
+      await assert.rejects(call({ procedure: "db-object-run", type: "view", id: find("view", spec.view).id, args: [] }), /can't run/);
+      const ro = createStudioDispatcher(ds, { readOnly: true });
+      assert.match((await ro({ procedure: "db-object-run", type: "procedure", id: find("procedure", "close_book").id, args: [v("1"), v(null)] })).error.message, /read-only/);
+
+      if (DB === "postgres") {
+        assert.equal(one(await run("function", "add_pages", [v("3"), def], addPages)), 5, "default");
+        await assert.rejects(run("function", "add_pages", [def, v("1")], addPages), /has no default/);
+        await assert.rejects(run("function", "touch", []), /can't run/);
+      } else if (DB !== "mssql") await assert.rejects(run("function", "add_pages", [v("3"), def]), /has no default/);
+
+      const create = {
+        postgres: ["CREATE FUNCTION many(a integer DEFAULT 1, \"B c\" text DEFAULT 'x', VARIADIC rest integer[] DEFAULT '{}') RETURNS TABLE(x integer, y text, z integer) LANGUAGE sql AS $$ SELECT a, \"B c\", cardinality(rest) $$"],
+        mssql: ["CREATE PROCEDURE many @a int = 5, @b nvarchar(10) = N'x', @c int OUTPUT AS BEGIN SELECT @a AS a, @b AS b; SELECT 1 AS n UNION ALL SELECT 2; SET @c = @c + 1; RETURN 7; END"],
+      }[DB] || ["CREATE PROCEDURE many(IN a INT, INOUT c INT) BEGIN SELECT a; SELECT 1 AS n UNION ALL SELECT 2; SET c = c + 1; END"];
+      const type = DB === "postgres" ? "function" : "procedure";
+      await ds.query(create[0]);
+      try {
+        const d = await fresh(type, "many");
+        const go = (args) => call({ procedure: "db-object-run", type, id: d.id, args });
+        if (DB === "postgres") {
+          assert.deepEqual((await go([def, v("né'e"), def, v(null), v(null), v(null)])).sets, [[{ x: 1, y: "né'e", z: 0 }]]);
+          assert.deepEqual((await go([v("2"), def, v("{1,2,3}"), v(null), v(null), v(null)])).sets, [[{ x: 2, y: "x", z: 3 }]]);
+        } else if (DB === "mssql") {
+          const r = await go([def, v("né'e"), v("41")]);
+          assert.deepEqual(r.sets, [[{ a: 5, b: "né'e" }], [{ n: 1 }, { n: 2 }]]);
+          assert.deepEqual(r.out, [{ name: "@c", value: 42 }, { name: "Return code", value: 7 }]);
+          await assert.rejects(go([def, def, def]), /@c/, "an argument without a default can't be left out");
+        } else {
+          const r = await go([v("3"), v("41")]);
+          assert.deepEqual(r.sets.map((s) => s.map((x) => Object.entries(x).map(([k, n]) => [k, Number(n)]))), [[[["a", 3]]], [[["n", 1]], [["n", 2]]]]);
+          assert.deepEqual(r.out.map((o) => [o.name, Number(o.value)]), [["c", 42]]); // a variable's integer comes back as text
+        }
+      } finally {
+        await ds.query(`DROP ${type.toUpperCase()} many`);
+      }
+    });
 
     await t.test("create, edit and drop a view", async () => {
       assert.ok(list.templates.view && list.templates.trigger);

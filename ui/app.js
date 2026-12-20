@@ -99,7 +99,7 @@
   /* API (every call is logged for the Console view)                  */
   /* ================================================================ */
   // Like Prisma Studio, the Console shows data operations; the background drift check is left out.
-  const LOGGED = new Set(["introspect", "query", "export", "insert", "update", "delete", "raw", "db-objects", "db-object", "db-object-save", "db-object-drop"]);
+  const LOGGED = new Set(["introspect", "query", "export", "insert", "update", "delete", "raw", "db-objects", "db-object", "db-object-save", "db-object-run", "db-object-drop"]);
   async function call(procedure, payload = {}) {
     let body;
     try {
@@ -3054,10 +3054,12 @@
         el("div", { class: "ob-actions" },
           source ? el("button", { class: "btn", type: "button", id: "ob-copy", onclick: copy }, ico("copy"), "Copy") : null,
           source && S.caps.sqlEditor ? el("button", { class: "btn", type: "button", id: "ob-sql", title: "Open the definition in the SQL view", onclick: () => openSqlWith(source) }, ico("code"), "Open in SQL") : null,
-          d.callSql && S.caps.sqlEditor ? el("button", { class: "btn", type: "button", id: "ob-call", title: "Write a statement that runs it in the SQL view. Nothing runs until you press Run SQL.", onclick: () => openSqlWith(d.callSql) }, ico("play"), "Insert call") : null,
+          canEdit && d.callSql ? el("button", { class: "btn primary", type: "button", id: "ob-run", "aria-expanded": "false", "aria-controls": "ob-run-box", onclick: toggleRunForm }, ico("play"), "Run…") : null,
+          d.callSql && S.caps.sqlEditor ? el("button", { class: "btn", type: "button", id: "ob-call", title: "Write a statement that runs it in the SQL view. Nothing runs until you press Run SQL.", onclick: () => openSqlWith(d.callSql) }, ico("code"), "Insert call") : null,
           canEdit && d.edit ? el("button", { class: "btn", type: "button", id: "ob-edit", onclick: editObject }, ico("edit"), "Edit") : null,
           canEdit ? el("button", { class: "btn ob-drop", type: "button", id: "ob-drop", "aria-haspopup": "dialog", onclick: openDropObject }, "Drop…") : null)),
       el("div", { class: "ob-scroll" },
+        el("div", { id: "ob-run-box", class: "hidden" }),
         d.parameters.length || d.returns ? section("Parameters",
           el("ul", { class: "ep-cols" },
             d.parameters.map((p) => el("li", { class: "ob-param" },
@@ -3071,6 +3073,78 @@
         return [el("dt", { text: p.label }), el("dd", { text: date ? localStamp(date) : p.value, title: date ? `${p.value} (UTC)` : null })];
       }))) : null));
     if (source) objectEditor(host, source, { readOnly: true }).then((ed) => { if (ed && O.detail === d && !O.form) O.editor = ed; });
+  }
+
+  /* ---------- run a procedure or function ---------- */
+  function toggleRunForm() {
+    const box = $("#ob-run-box");
+    const open = box.classList.toggle("hidden") === false;
+    $("#ob-run").setAttribute("aria-expanded", String(open));
+    if (!open) return;
+    if (!box.firstChild) buildRunForm(box, O.detail);
+    box.parentElement.scrollTo(0, 0);
+    (box.querySelector("input") || box.querySelector(".btn")).focus();
+  }
+  function buildRunForm(box, d) {
+    const inputs = d.parameters.map((p) => {
+      if (p.mode === "out") return null; // nothing to fill in
+      const textual = /char|text|json|xml|^n?varchar|enum|set\(/i.test(p.type);
+      const initial = p.optional === true ? "default" : "null";
+      const name = p.name || "(unnamed)";
+      const how = el("select", { class: "field", "aria-label": `${name}: value, NULL or default` },
+        el("option", { value: "value", text: "Value" }), el("option", { value: "null", text: "NULL" }), p.optional ? el("option", { value: "default", text: "Default" }) : null);
+      const input = el("input", { class: "field", type: "text", autocomplete: "off", spellcheck: "false", "aria-label": name, "data-param": p.name });
+      const sync = () => {
+        input.placeholder = how.value === "null" ? "NULL" : how.value === "default" ? (p.default === null ? "its default" : `default: ${p.default}`) : "empty text";
+        input.classList.toggle("unset", how.value !== "value");
+      };
+      how.value = initial;
+      how.onchange = () => { if (how.value !== "value") input.value = ""; sync(); if (how.value === "value") input.focus(); };
+      // an empty number or date is no value, but an empty text is one
+      input.oninput = () => { how.value = input.value || textual ? "value" : initial; sync(); };
+      input.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); run(); } };
+      sync();
+      return { p, name, how, input };
+    });
+    const result = el("div", { id: "ob-run-result", "aria-live": "polite" });
+    const btn = el("button", { class: "btn primary", type: "button", id: "ob-run-go", onclick: () => run() }, ico("play"), "Run");
+    const run = async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      result.replaceChildren(el("p", { class: "note", text: "Running…" }));
+      const args = inputs.map((x) => (!x || x.how.value === "null" ? { value: null } : x.how.value === "default" ? { useDefault: true } : { value: x.input.value }));
+      try {
+        renderRunResult(result, await call("db-object-run", { type: d.type, id: d.id, args }));
+      } catch (e) {
+        result.replaceChildren(el("div", { class: "ob-error", role: "alert" }, ico("err"), el("pre", { text: e.message })));
+      } finally {
+        btn.disabled = false;
+      }
+    };
+    const fields = inputs.filter(Boolean);
+    box.replaceChildren(el("section", { class: "ep-sec" },
+      el("h3", {}, "Run"),
+      fields.length ? el("div", { class: "ob-args" }, fields.flatMap((x) => [
+        el("div", { class: "ob-arg-name" }, el("span", { class: "ep-col-name", text: x.name }), el("span", { class: "ep-type", text: x.p.type })), x.input, x.how])) : el("p", { class: "note", text: "It takes no arguments." }),
+      el("div", { class: "ob-run-bar" }, btn, el("span", { class: "note", text: "Runs on your database. What it changes is kept." })),
+      result));
+  }
+  function renderRunResult(box, r) {
+    const table = (rows) => {
+      const cols = [...new Set(rows.flatMap((x) => Object.keys(x)))];
+      return el("div", { class: "ob-result" }, el("table", { class: "plain-grid" },
+        el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c || "(no name)" })))),
+        el("tbody", {}, rows.slice(0, 1000).map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c]))))))));
+    };
+    const rows = (set) => plural(set.length, "row") + (set.length > 1000 ? " (showing 1,000)" : "");
+    const summary = ["Done", r.sets.length === 1 ? rows(r.sets[0]) : null, !r.sets.length && r.affected ? `${plural(r.affected, "row")} affected` : null, `${r.durationMs} ms`];
+    box.replaceChildren(
+      el("p", { class: "note", id: "ob-run-status", text: summary.filter(Boolean).join(" · ") }),
+      ...(r.out.length ? [el("dl", { class: "ob-props" }, r.out.flatMap((o) => [el("dt", { text: o.name }), el("dd", {}, format(null, o.value))]))] : []),
+      ...r.sets.flatMap((set, i) => [
+        r.sets.length > 1 ? el("p", { class: "note", text: `Result ${i + 1} · ${rows(set)}` }) : null,
+        set.length ? table(set) : null,
+      ]).filter(Boolean));
   }
 
   /* ---------- create & edit ---------- */
