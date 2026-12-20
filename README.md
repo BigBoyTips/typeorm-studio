@@ -197,10 +197,23 @@ What lives in the database besides tables, read from its catalog:
   name first, and restores a trigger or event if the new version fails. An
   object that changed since you opened it isn't overwritten.
 - **Run** a procedure or function from a form with one field per parameter. You
-  see every result set, the output parameters and, on SQL Server, the return
-  code. What it changes is kept.
+  see every result set (up to 1,000 rows each), the output parameters, the rows
+  it changed, its messages (PostgreSQL notices, T-SQL `PRINT` and `RAISERROR`,
+  MySQL warnings) and, on SQL Server, the return code.
+  - Each field checks its value as you type: whole numbers, numbers, booleans,
+    dates, JSON and UUIDs. Enter moves to the next field; only the **Run**
+    button runs.
+  - What it changes is kept, so Studio asks first, unless the database itself
+    stops it from changing data (immutable and stable PostgreSQL functions, SQL
+    Server functions).
+  - **Roll back when done** (PostgreSQL and SQL Server) runs it in a
+    transaction and rolls that back, to try it without keeping anything.
+  - **Cancel** asks the database to stop it. `--run-timeout` stops every run
+    after a time.
+  - The last values you ran it with are kept in your browser.
 - **Insert call** writes the `CALL`, `EXEC` or `SELECT` that runs a procedure
-  or function into the SQL view, for you to fill in and run.
+  or function into the SQL view, with the values of the Run form once you have
+  opened it, for you to check and run.
 - **Drop** shows the statement before it runs. On PostgreSQL it can also drop
   what depends on the object.
 
@@ -251,6 +264,7 @@ every start and keeps other programs and users on your machine out of Studio.
 | `--allowed-host <name>` | Also answer to this host name (repeatable, or comma-separated). `localhost`, `*.localhost` and IP addresses always work; `.example.com` also allows its subdomains. See [Security](#security). |
 | `--read-only` | Disable edits, SQL filters, the SQL view, and creating, editing, dropping and running database objects |
 | `--no-token` | Don't require the access token. Anyone who can reach the port can then use Studio. |
+| `--run-timeout <s>` | Stop a procedure or function run from the Objects view after this many seconds (default: no limit) |
 
 `.ts` data sources load with `ts-node` when it is installed (it emits the
 decorator metadata TypeORM uses to infer column types), otherwise with `tsx`.
@@ -270,7 +284,8 @@ app.use("/admin/studio/", createStudioHandler(AppDataSource));
 ```
 
 Options: `readOnly`, `insights` (default `true`), `dbObjects` (default
-`true`, the Objects view), `allowedHosts`, `token`, `authenticated`.
+`true`, the Objects view), `runTimeoutMs` (default: no limit), `allowedHosts`,
+`token`, `authenticated`.
 
 Put your app's own authentication in front of the handler, or pass a `token`
 (for example from `createStudioToken()`). With a token, open the page once as
@@ -403,10 +418,12 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `schema-diff` | none | `{ inSync, up[], down[] }` |
 | `migrations` | none | `{ configured, migrations[] }` |
 | `db-objects` | none | `{ types[], objects[], errors[], truncated, templates }` |
-| `db-object` | `type, id` | the object with `definition, definitionNote, parameters[], returns, properties[], edit, callSql, dropSql, canCascade` |
+| `db-object` | `type, id` | the object with `definition, definitionNote, parameters[], returns, properties[], edit, callSql, changesData, canRollback, dropSql, canCascade` |
 | `db-object-save` | `type, sql, id?, base?` | `{ mode }` (creates an object without `id`) |
 | `db-object-drop` | `type, id, cascade?` | `{ sql }` |
-| `db-object-run` | `type, id, args[{ value } or { useDefault: true }]` | `{ sets[][], out[{ name, value }], affected, durationMs }` |
+| `db-object-run` | `type, id, args[{ value } or { useDefault: true }], rollback?, runId?` | `{ sets[][], truncated[], out[{ name, value }], affected, messages[], rolledBack, durationMs }` |
+| `db-object-run-cancel` | `runId` | `{ cancelled }` |
+| `db-object-call` | `type, id, args[]` (as for `db-object-run`) | `{ sql }` |
 
 Filters are a tree of `ColumnFilter`, `SqlFilter` and `FilterGroup` nodes.
 
