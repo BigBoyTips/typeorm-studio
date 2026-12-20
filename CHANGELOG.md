@@ -6,6 +6,8 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-20
+
 ### Added
 
 - **Objects view**: views, procedures, functions, triggers and other database
@@ -18,54 +20,20 @@ All notable changes to this project are listed here. The format follows
 - The SQL editor completes the names of views, procedures and functions.
 - Handler option `dbObjects: false`, which turns the Objects view off.
   Read-only mode shows definitions but can't change them.
-- **Row preview**: click a row to see it in full in a panel on the right. The
-  panel moves the page over instead of covering it, and you can drag its edge
-  to resize it. It shows every column, also hidden ones, with formatted JSON,
-  unsaved edits and links to related rows. The toolbar button and Shift+Space
-  open it too.
-- **Editing in the row preview**: click a value to edit it with the same
-  editors as in the grid. Tab goes on to the next field.
-- **Fit columns**: a toolbar button that sizes every column to its values, like
-  AutoFit in Excel. Double-clicking a column's edge fits only that column.
-- **Light and dark theme switch**: the sun or moon button at the bottom of the
-  sidebar. Studio remembers your choice. Until you make one, it follows your
-  system setting as before.
-- The row under the pointer is highlighted across its full width, in tables,
-  SQL results and Queries.
-- **Table info**: a button under the grid that shows the open table in the side
-  panel: its row count, columns with their types and keys, its relations and
-  the tables that reference it. Click a related table to open it.
-- **Table details in the Visualizer**: click a card to see the same details in a
-  panel. The card and its relation lines are highlighted, and clicking a related
-  table moves the diagram to it. Esc or a click on empty canvas closes the panel.
-- Postgres and MySQL simulation databases for contributors. `npm run db:up`
-  starts both in Docker, and the Postgres one has extra `billing` and `audit`
-  schemas for trying the schema picker. See
-  [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
 
-- **Large tables stay fast**: the grid draws only the rows in view, so it
-  holds about 1,000 page elements whatever the number of rows loaded (80,000 for
-  5,000 rows before). With 5,000 rows loaded, ticking a row now takes 3 ms
-  instead of 875 ms, selecting all takes 5 ms instead of 811 ms and moving with
-  the arrow keys takes 2 ms instead of 47 ms. Resizing the window and opening
-  the row preview no longer redraw the table. Scrolling, keys, selection and
-  copying behave as before.
 - The SQL view shows the rows a MySQL `CALL` returns. On PostgreSQL it shows the
   rows of `UPDATE … RETURNING` and the right number of affected rows.
 - The SQL editor no longer marks the statements inside a procedure or trigger
   body as errors (MySQL, MariaDB, SQL Server and SQLite).
 - Opening a statement in the SQL view keeps the draft it replaces in the
   history.
-- The **schema** and **rows per page** pickers open a styled list instead of the
-  browser's own. The list works with the arrow keys, Home, End, Enter and Esc,
-  and the schema list shows how many tables each schema has. With a single
-  schema the picker is disabled.
-- Soft shadows set the table, toolbars, sidebar and side panel apart from the
-  page, and buttons have a light outline shadow.
-- The row preview shows each value in its own box, and the column type after
-  it.
+
+## [2.1.1] - 2026-12-17
+
+### Changed
+
 - **Faster start**: the SQL editor is minified (456 KB instead of 970 KB, 150 KB
   instead of 233 KB gzipped) and is only downloaded the first time you open the
   SQL view, so the other views no longer load it.
@@ -80,20 +48,9 @@ All notable changes to this project are listed here. The format follows
   page loads straight away instead of waiting for a scroll.
 - The SQL draft and the sidebar width are saved when you pause typing or let go
   of the sidebar edge, not on every key press or mouse move.
-
-- New look, modelled on the Minimal UI kit: bolder buttons, soft status
-  colours, rounded cards and menus, a shaded table header and a teal colour
-  scheme in both themes. Most text is 1px larger.
-- New logo in the sidebar, the browser tab and the README.
 - The UI uses your system's font (Segoe UI, San Francisco, Roboto, …) instead
   of the bundled Inter font. The package is about 220 KB smaller and no longer
   ships files under the SIL Open Font License, so it is MIT throughout.
-- The Studio views (Visualizer, Console, SQL, Queries) moved from the sidebar
-  into a **⋯** menu at the top of it, which leaves more room for tables.
-- The sidebar no longer shows row counts, so Studio no longer counts every
-  table when it opens. The open table's count is still under the grid.
-- Double-clicking a column's edge used to reset its width. To reset widths, use
-  **Columns → Reset column widths**, which resets all of them.
 
 ### Security
 
@@ -121,10 +78,82 @@ All notable changes to this project are listed here. The format follows
   filters run your SQL on purpose, and who should be able to reach Studio.
   SECURITY.md lists 2.1.x as the supported version (it still said 1.2.x).
 
+## [2.1.0] - 2026-12-15
+
+### Added
+
+- **Table info**: a button under the grid that shows the open table in the side
+  panel: its row count, columns with their types and keys, its relations and
+  the tables that reference it. Click a related table to open it.
+- **Table details in the Visualizer**: click a card to see the same details in a
+  panel. The card and its relation lines are highlighted, and clicking a related
+  table moves the diagram to it. Esc or a click on empty canvas closes the panel.
+- Postgres and MySQL simulation databases for contributors. `npm run db:up`
+  starts both in Docker, and the Postgres one has extra `billing` and `audit`
+  schemas for trying the schema picker. See
+  [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Changed
+
+- **Large tables stay fast**: the grid draws only the rows in view, so it
+  holds about 1,000 page elements whatever the number of rows loaded (80,000 for
+  5,000 rows before). With 5,000 rows loaded, ticking a row now takes 3 ms
+  instead of 875 ms, selecting all takes 5 ms instead of 811 ms and moving with
+  the arrow keys takes 2 ms instead of 47 ms. Resizing the window and opening
+  the row preview no longer redraw the table. Scrolling, keys, selection and
+  copying behave as before.
+- The **schema** and **rows per page** pickers open a styled list instead of the
+  browser's own. The list works with the arrow keys, Home, End, Enter and Esc,
+  and the schema list shows how many tables each schema has. With a single
+  schema the picker is disabled.
+- Soft shadows set the table, toolbars, sidebar and side panel apart from the
+  page, and buttons have a light outline shadow.
+- The row preview shows each value in its own box, and the column type after
+  it.
+
 ### Fixed
 
 - Visualizer: the pointer is now dark with a light edge, so you can see it over
   the white cards and canvas.
+
+## [2.0.3] - 2026-12-12
+
+### Added
+
+- **Row preview**: click a row to see it in full in a panel on the right. The
+  panel moves the page over instead of covering it, and you can drag its edge
+  to resize it. It shows every column, also hidden ones, with formatted JSON,
+  unsaved edits and links to related rows. The toolbar button and Shift+Space
+  open it too.
+- **Editing in the row preview**: click a value to edit it with the same
+  editors as in the grid. Tab goes on to the next field.
+- **Fit columns**: a toolbar button that sizes every column to its values, like
+  AutoFit in Excel. Double-clicking a column's edge fits only that column.
+- **Light and dark theme switch**: the sun or moon button at the bottom of the
+  sidebar. Studio remembers your choice. Until you make one, it follows your
+  system setting as before.
+- The row under the pointer is highlighted across its full width, in tables,
+  SQL results and Queries.
+
+### Changed
+
+- New look, modelled on the Minimal UI kit: bolder buttons, soft status
+  colours, rounded cards and menus, a shaded table header and a teal colour
+  scheme in both themes. Most text is 1px larger.
+- New logo in the sidebar, the browser tab and the README.
+- The whole UI, including table data, SQL and JSON, now uses the Inter font.
+  Digits in tables have equal widths, so numbers still line up. The font comes
+  with the package and is served by Studio, so it works offline and the
+  Content-Security-Policy is unchanged.
+- The Studio views (Visualizer, Console, SQL, Queries) moved from the sidebar
+  into a **⋯** menu at the top of it, which leaves more room for tables.
+- The sidebar no longer shows row counts, so Studio no longer counts every
+  table when it opens. The open table's count is still under the grid.
+- Double-clicking a column's edge used to reset its width. To reset widths, use
+  **Columns → Reset column widths**, which resets all of them.
+
+### Fixed
+
 - Visualizer: relation labels (`1:n`, `1:1`) no longer cover cards or each
   other, and cards with several relations get the room they need.
 - Pinned columns are no longer see-through on every other row.
