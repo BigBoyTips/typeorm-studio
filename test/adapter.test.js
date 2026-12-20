@@ -615,6 +615,56 @@ test("joined columns refuse to-many relations, unknown names, SQL in names and l
   await assert.rejects(q({ joins: Array.from({ length: 30 }, (_, i) => `author.c${i}`) }), /At most 24/);
 });
 
+test("sql-explain: a plan per statement, without running them; analyze rolls back", async () => {
+  const explain = (sql, analyze) => call({ procedure: "sql-explain", sql, analyze });
+  const caps = (await call({ procedure: "introspect" })).capabilities;
+  assert.equal(caps.sqlExplain, true);
+  assert.equal(caps.sqlExplainAnalyze, ["postgres", "mysql", "mariadb"].includes(DB));
+
+  const pages = async () => Number((await ds.query("SELECT pages FROM book WHERE id = 1"))[0].pages);
+  const before = await pages();
+  const sql = "SELECT * FROM book WHERE id = 1;\n  UPDATE book SET pages = pages + 100 WHERE id = 1;\nCREATE TABLE never_made (id int);";
+  const { plans } = await explain(sql);
+  assert.equal(plans.length, 3);
+  const [select, update, create] = plans;
+  assert.equal(select.statement, "SELECT * FROM book WHERE id = 1");
+  assert.equal(sql.slice(update.from, update.to).trim(), "UPDATE book SET pages = pages + 100 WHERE id = 1", "offsets point at the statement");
+  for (const p of [select, update]) {
+    assert.equal(p.error, null, p.error);
+    if (DB === "mariadb" || (DB === "mysql" && p === update)) assert.ok(p.rows.length && "select_type" in p.rows[0], JSON.stringify(p.rows));
+    else assert.match(p.text, /\w/, "a text plan");
+  }
+  if (DB === "postgres") assert.match(select.text, /Index Scan|Seq Scan/);
+  if (DB === "sqlite") assert.match(select.text, /SEARCH|SCAN/);
+  if (DB === "mssql") assert.match(select.text, /Clustered Index|Table Scan/);
+  assert.match(create.error, /Only SELECT, INSERT, UPDATE and DELETE/);
+  assert.equal(await pages(), before, "explaining an UPDATE doesn't run it");
+  const tables = await call({ procedure: "raw", sql: DB === "sqlite" ? "SELECT name FROM sqlite_master WHERE name = 'never_made'" : "SELECT table_name FROM information_schema.tables WHERE table_name = 'never_made'" });
+  assert.equal(tables.rows.length, 0, "nor the CREATE");
+
+  const broken = (await explain("SELECT nope FROM book")).plans[0];
+  assert.match(broken.error, /nope/);
+  assert.match((await explain("SELECT ';' AS x")).plans[0].error, /semicolon/);
+  await assert.rejects(explain("   "), /Write a statement/);
+  await assert.rejects(explain(Array.from({ length: 21 }, () => "SELECT 1").join(";")), /at most 20/);
+
+  if (caps.sqlExplainAnalyze) {
+    const analyzed = (await explain("UPDATE book SET pages = pages + 100 WHERE id = 1", true)).plans[0];
+    assert.equal(analyzed.error, null, analyzed.error);
+    if (DB === "postgres") assert.match(analyzed.text, /actual time/);
+    if (DB === "mysql") {
+      assert.ok(analyzed.rows.length && /analyzes only SELECT/.test(analyzed.note), "a single-table UPDATE gets the estimated table");
+      assert.match((await explain("SELECT * FROM book WHERE pages > 0", true)).plans[0].text, /actual time/);
+    }
+    if (DB === "mariadb") assert.ok("r_rows" in analyzed.rows[0], JSON.stringify(analyzed.rows));
+    assert.equal(await pages(), before, "analyze rolls the UPDATE back");
+  } else {
+    await assert.rejects(explain("SELECT 1", true), /can't analyze/);
+  }
+  const ro = createStudioDispatcher(ds, { readOnly: true });
+  assert.match((await ro({ procedure: "sql-explain", sql: "SELECT 1" })).error.message, /read-only/);
+});
+
 test("raw UPDATE reports the affected rows, and RETURNING its rows", { skip: DB === "mssql" || DB === "sqlite" }, async () => {
   const r = await call({ procedure: "raw", sql: `UPDATE book SET pages = pages + 1 WHERE id IN (1, 2, 3)${DB === "postgres" ? " RETURNING id" : ""}` });
   assert.equal(r.rowCount, 3);

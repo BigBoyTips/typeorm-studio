@@ -14,6 +14,11 @@ All notable changes to this project are listed here. The format follows
   Read-only mode turns it off.
 - The test suite runs on MariaDB and SQL Server in CI too, and so does the browser
   test.
+- **Explain** in the SQL view shows each statement's query plan without running
+  it, on PostgreSQL, MySQL, MariaDB, SQL Server and SQLite. **Analyze** runs it
+  to measure the plan, in a transaction that is rolled back, on PostgreSQL, MySQL
+  and MariaDB. New procedure `sql-explain`, and capabilities `sqlExplain` and
+  `sqlExplainAnalyze`.
 
 ## [2.2.2] - 2026-12-20
 
