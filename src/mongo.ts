@@ -11,6 +11,7 @@ import {
   typeName,
 } from "./adapter";
 import { logStudioOperation } from "./insights";
+import { relativeDate } from "./relative-date";
 import { BsonFactory, parseShell, parseShellValue, ShellCommand, ShellParseError, shellCollection, shellStringify } from "./mongo-shell";
 import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable } from "./types";
 
@@ -351,7 +352,16 @@ export class MongoStudioAdapter {
     const path = c.databasePath;
     const value = f.value;
     const str = value === null || value === undefined ? "" : String(value);
-    const val = () => this.persist(c, this.coerce(c, value));
+    // MongoDB dates always carry a time, so `today` is local midnight as a full date
+    const relative = (v: unknown) => {
+      if (this.group(c) !== "datetime") return v;
+      try {
+        return relativeDate(v) ?? v;
+      } catch (e) {
+        throw new StudioError(`${(e as Error).message} (${c.databasePath})`);
+      }
+    };
+    const val = () => this.persist(c, this.coerce(c, relative(value)));
     switch (f.operator) {
       case "is null":
         return { [path]: null };
@@ -369,7 +379,7 @@ export class MongoStudioAdapter {
         return this.textMatch(c, likeToRegex(str), "s");
       case "in": {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
-        return { [path]: { $in: list.map((v) => this.persist(c, this.coerce(c, v))) } };
+        return { [path]: { $in: list.map((v) => this.persist(c, this.coerce(c, relative(v)))) } };
       }
       case "=":
         return { [path]: val() };

@@ -274,6 +274,7 @@ pre, code { font-family: inherit; }
 .pill .op { color: var(--fg-2); }
 .pill .op.unset { color: var(--muted); }
 .pill input.val { width: 140px; cursor: text; font-size: 13px; outline: none; }
+.pill input.val.date { width: 230px; }
 .pill input.val::placeholder { color: var(--muted); }
 .pill .sqlv { width: 280px; }
 .pill .apply, .pill .remove { padding: 0 7px; color: var(--muted); }

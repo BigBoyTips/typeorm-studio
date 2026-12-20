@@ -72,6 +72,11 @@ edits and filters them as ObjectIds.
   **pill** with column, operator, value, ✓ and ✕. Click the join between two
   pills to switch it between AND and OR.
   - **SQL WHERE clause** pills take a raw expression.
+  - **Relative dates**: on date and datetime columns a value can be `now`,
+    `today`, `yesterday` or `tomorrow`, optionally with an offset in `min`, `h`,
+    `d`, `w`, `mo` or `y`, for example *createdAt ≥ `today-7d`* or
+    *expiresAt < `now+2h`*. Saved views and shared links that use them stay
+    current. Days start at local midnight on the machine running Studio.
 - **Search** across text columns, with matches highlighted. A slow search is
   cancelled after 5 s.
 - **Cell editors** open in a popover under the cell:
