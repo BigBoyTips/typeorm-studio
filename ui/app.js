@@ -2158,7 +2158,9 @@
         if (/decimal|numeric|money|float|double|real/.test(`${c.type} ${c.dbType || ""}`)) return (Math.random() * 1000).toFixed(2);
         return String(c.isPrimary ? Date.now() % 1e6 * 100 + i : int(0, 1000));
       }
-      if (c.group === "json") return JSON.stringify({ sample: true, n: i + 1 });
+      if (c.group === "json") return c.isArray || c.type === "array" ? JSON.stringify([words(1), words(1)]) : JSON.stringify({ sample: true, n: i + 1 });
+      // MongoDB references carry no relation metadata, and a made-up id would point nowhere: leave them unset
+      if (c.type === "objectid") return undefined;
       if (c.isArray) return [words(1), words(1)].join(",");
       const name = c.name.toLowerCase();
       const first = pick(FIRST), last = pick(LAST);
