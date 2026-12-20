@@ -1418,6 +1418,8 @@
     const { node, anchor } = floatingAnchor;
     const a = anchor.getBoundingClientRect();
     const field = anchor.closest("#rp-body"); // the editor belongs to the row preview, not to the grid
+    // menus opened from the toolbar (or the command palette) stay put while the grid scrolls
+    if (!field && !anchor.closest("#grid-wrap")) return;
     const v = (field || $("#grid-wrap")).getBoundingClientRect();
     if (!anchor.isConnected || a.bottom < v.top + (field ? 0 : 40) || a.top > v.bottom || a.right < v.left || a.left > v.right) {
       if (floatingOnClose) floatingOnClose();
