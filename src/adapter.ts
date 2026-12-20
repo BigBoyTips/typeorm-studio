@@ -15,6 +15,7 @@ import type {
   StudioTable,
 } from "./types";
 import { projectRequire } from "./project-require";
+import { relativeDate } from "./relative-date";
 
 export class StudioError extends Error {
   constructor(message: string, public query?: string) {
@@ -393,7 +394,7 @@ export class TypeormStudioAdapter {
       case "in": {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         if (!list.length) return ["1 = 0", {}];
-        return [`${ref} IN (:...${p})`, { [p]: list.map((v) => this.persist(col, this.coerce(col, v))) }];
+        return [`${ref} IN (:...${p})`, { [p]: list.map((v) => this.persist(col, this.coerce(col, this.relative(col, v)))) }];
       }
       case "=":
       case "!=":
@@ -402,10 +403,21 @@ export class TypeormStudioAdapter {
       case "<":
       case "<=": {
         const op = f.operator === "!=" ? "<>" : f.operator;
-        return [`${ref} ${op} :${p}`, { [p]: this.persist(col, this.coerce(col, value)) }];
+        return [`${ref} ${op} :${p}`, { [p]: this.persist(col, this.coerce(col, this.relative(col, value))) }];
       }
       default:
         throw new StudioError(`Unsupported operator "${(f as ColumnFilter).operator}"`);
+    }
+  }
+
+  /** A filter value such as `today-7d` on a date or datetime column, as the moment it names; other values unchanged. */
+  private relative(c: ColumnMetadata, v: unknown): unknown {
+    const { name, group } = columnType(c);
+    if (group !== "datetime") return v;
+    try {
+      return relativeDate(v, name === "date") ?? v;
+    } catch (e) {
+      throw new StudioError(`${(e as Error).message} (${c.databaseName})`);
     }
   }
 
