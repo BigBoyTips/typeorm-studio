@@ -164,6 +164,29 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await cell(0, t).textContent()).trim() === "Edited in Studio", "persisted");
   });
 
+  await step("JSON editor: Format keeps literals; a failed save puts the caret on the error", async () => {
+    await go("#table=profile&view=table");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
+    await cell(0, await colIndex("settings")).dblclick();
+    const ta = page.locator("#popover textarea");
+    await ta.waitFor();
+    await ta.fill('{"n":12345678901234567890,"tags":["a, b",{}],"e":[]}');
+    await page.locator("#popover button", { hasText: "Format" }).click();
+    const v = await ta.inputValue();
+    assert(v === '{\n  "n": 12345678901234567890,\n  "tags": [\n    "a, b",\n    {}\n  ],\n  "e": []\n}', JSON.stringify(v));
+    await ta.fill('{"a":1}');
+    await ta.press("Shift+Alt+KeyF");
+    assert((await ta.inputValue()) === '{\n  "a": 1\n}', "Shift+Alt+F formats");
+    await ta.fill('{"a": 1,\n "b" 2}');
+    await ta.press("ControlOrMeta+Enter");
+    assert(/Invalid JSON/.test(await page.textContent("#field-err")), "error shown");
+    const at = await ta.evaluate((t) => [t.selectionStart, document.activeElement === t]);
+    assert(at[0] === 14 && at[1], "caret on the error: " + at);
+    await ta.press("Escape");
+    assert(await page.locator("#save-btn").isHidden(), "nothing staged");
+    await go("#table=post&view=table&sort=views:desc"); // where the next steps start
+  });
+
   await step("Esc cancels an edit; Discard edits drops staged changes", async () => {
     const t = await colIndex("title");
     await cell(4, t).dblclick();
