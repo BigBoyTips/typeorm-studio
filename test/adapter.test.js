@@ -1086,3 +1086,16 @@ test("database objects", async (t) => {
     for (const sql of spec.drop) await ds.query(sql);
   }
 });
+
+test("table-ddl: CREATE TABLE with foreign keys in the database's dialect, nothing run", async () => {
+  const before = (await call({ procedure: "count", tables: ["Book"] })).Book;
+  const r = await call({ procedure: "table-ddl", table: "Book" });
+  const all = r.statements.join("\n");
+  assert.match(r.statements[0], /^CREATE TABLE/i);
+  assert.match(all, /authorId/);
+  assert.match(all, /REFERENCES/i, "the foreign key to Author is included");
+  assert.match(all, /ON DELETE SET NULL/i);
+  // the runner only remembered the SQL: the table is untouched and nothing new exists
+  assert.equal((await call({ procedure: "count", tables: ["Book"] })).Book, before);
+  await assert.rejects(call({ procedure: "table-ddl", table: "Nope" }), /Unknown entity/);
+});

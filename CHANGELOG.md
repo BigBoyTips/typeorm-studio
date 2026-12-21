@@ -12,6 +12,9 @@ All notable changes to this project are listed here. The format follows
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
   Read-only mode turns it off.
+- **CREATE TABLE** in the table details (table info panel and Visualizer): the
+  statement TypeORM would run for the entity, in the database's dialect, with its
+  indexes and foreign keys. Copy it, or open it in the SQL view.
 - The test suite runs on MariaDB and SQL Server in CI too, and so does the browser
   test.
 

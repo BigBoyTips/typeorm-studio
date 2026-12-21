@@ -2627,8 +2627,53 @@
       section("Columns", t.columns.length, el("ul", { class: "ep-cols" }, cols)),
       rels.length && section("Relations", rels.length, el("ul", { class: "ep-list" }, rels)),
       refs.length && section("Referenced by", refs.length, el("ul", { class: "ep-list" }, refs)),
+      !isMongo() && ddlSection(t),
     ].filter(Boolean);
     return { subtitle, sections };
+  }
+  /** "CREATE TABLE" in the table details: what TypeORM would create from the entity, loaded when opened. */
+  function ddlSection(t) {
+    const body = el("div", { class: "ep-ddl" });
+    const sec = el("details", { class: "ep-sec ep-ddl-sec" }, el("summary", {}, t.kind === "view" ? "CREATE VIEW" : "CREATE TABLE"), body);
+    let loaded = false;
+    sec.addEventListener("toggle", async () => {
+      if (!sec.open || loaded) return;
+      loaded = true;
+      body.replaceChildren(el("p", { class: "note", text: "Building…" }));
+      try {
+        const r = await call("table-ddl", { table: t.id });
+        const sql = r.statements.map((q) => prettyCreate(q) + ";").join("\n\n");
+        body.replaceChildren(
+          sql ? el("pre", { class: "ddl code", text: sql }) : null,
+          r.note ? el("p", { class: "note", text: r.note }) : null,
+          sql ? el("div", { class: "ep-ddl-actions" },
+            el("button", { class: "btn", onclick: () => navigator.clipboard.writeText(sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"), "Copy"),
+            S.caps.sqlEditor ? el("button", { class: "btn", onclick: () => openSqlWith(sql) }, ico("code"), "Open in SQL") : null) : null);
+      } catch (e) {
+        loaded = false;
+        body.replaceChildren(el("p", { class: "note error", text: e.message }));
+      }
+    });
+    return sec;
+  }
+  /** One column or constraint per line: CREATE TABLE "x" (\n  "a" int,\n  ...\n) */
+  function prettyCreate(sql) {
+    const open = sql.indexOf("(");
+    if (!/^CREATE TABLE/i.test(sql) || open < 0) return sql;
+    const parts = [];
+    let depth = 0, quote = null, start = open + 1, end = -1;
+    for (let i = open + 1; i < sql.length && end < 0; i++) {
+      const ch = sql[i];
+      if (quote) { if (ch === quote) quote = null; continue; }
+      if (ch === "'" || ch === '"' || ch === "`" ) quote = ch;
+      else if (ch === "[") quote = "]";
+      else if (ch === "(") depth++;
+      else if (ch === ")") { if (depth === 0) end = i; else depth--; }
+      else if (ch === "," && depth === 0) { parts.push(sql.slice(start, i).trim()); start = i + 1; }
+    }
+    if (end < 0) return sql;
+    parts.push(sql.slice(start, end).trim());
+    return `${sql.slice(0, open).trimEnd()} (\n  ${parts.join(",\n  ")}\n)${sql.slice(end + 1)}`;
   }
   async function loadDrift(render) {
     const panel = $("#drift-panel");
