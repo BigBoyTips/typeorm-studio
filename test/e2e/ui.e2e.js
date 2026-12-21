@@ -237,6 +237,30 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/table=post/.test(page.url()) && (await page.locator(".pill").count()) === 1, "filtered children");
   });
 
+  await step("Ctrl/Cmd+D fills the top value down the selected cells", async () => {
+    await go("#table=post&view=table&sort=views:desc");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
+    const t = await colIndex("title"), b = await colIndex("published");
+    const top = (await cell(0, t).textContent()).trim(), flag = (await cell(0, b).textContent()).trim();
+    await page.keyboard.press("Escape");
+    await cell(0, t).click();
+    await cell(3, b).click({ modifiers: ["Shift"] }); // the block from title to published, rows 0-3
+    await page.keyboard.press("ControlOrMeta+d");
+    for (let r = 1; r <= 3; r++) {
+      assert((await cell(r, t).textContent()).trim() === top, `row ${r} title`);
+      assert((await cell(r, b).textContent()).trim() === flag, `row ${r} published`);
+    }
+    // cells that already held the value aren't edits: the three titles below the first one are
+    assert((await page.locator(`#grid td.edited[data-c="${t}"]`).count()) === 3, "staged as edits");
+    assert(await page.locator("#discard-btn").isVisible(), "pending edits shown");
+    await page.click("#discard-btn");
+    assert((await page.locator("#grid td.edited").count()) === 0, "nothing staged after discard");
+    // one cell: nothing to fill, says how
+    await cell(2, t).click();
+    await page.keyboard.press("ControlOrMeta+d");
+    await page.waitForFunction(() => /Shift\+↓/.test(document.querySelector("#toast").textContent));
+  });
+
   await step("pagination: next/last/first, page input, page size, infinite scroll", async () => {
     await go("#table=post&view=table");
     await page.click("#pg-next"); await settle(400);
