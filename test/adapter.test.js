@@ -130,6 +130,26 @@ test("in / is null / search", async () => {
   assert.equal(s.filteredRowCount, 11); // Book 2, Book 20..29
 });
 
+test("is empty / is not empty: NULL or '' for text, NULL for other types", async () => {
+  const count = async (column, operator) =>
+    (await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 1, filter: g([f(column, operator, null)]) })).filteredRowCount;
+  const repo = ds.getRepository("Book");
+  const { title } = await repo.findOneByOrFail({ id: 1 });
+  await repo.update({ id: 1 }, { title: "" });
+  try {
+    assert.equal(await count("title", "is empty"), 1);
+    assert.equal(await count("title", "is not empty"), 29);
+    assert.equal(await count("title", "is null"), 0, "'' is not NULL");
+  } finally {
+    await repo.update({ id: 1 }, { title });
+  }
+  assert.equal(await count("title", "is empty"), 0);
+  // a number has no empty value: the same as IS NULL / IS NOT NULL
+  assert.equal(await count("pages", "is empty"), 0);
+  assert.equal(await count("pages", "is not empty"), 30);
+  assert.equal(await count("created", "is not empty"), 30);
+});
+
 test("rejects unknown columns and entities (no SQL injection through identifiers)", async () => {
   await assert.rejects(call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 5, sortOrder: [{ column: "id;drop", direction: "asc" }] }), /Unknown column/);
   await assert.rejects(call({ procedure: "query", table: "sqlite_master", pageIndex: 0, pageSize: 5 }), /Unknown entity/);

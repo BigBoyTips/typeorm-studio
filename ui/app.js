@@ -2151,10 +2151,10 @@
     { group: "Comparison", items: [["=", "Equal", "="], ["!=", "Not equal", "!="], [">", "Greater than", ">"], [">=", "Greater than or equal", ">="], ["<", "Less than", "<"], ["<=", "Less than or equal", "<="]] },
     { group: "Text", items: [["contains", "Contains", "ILIKE"], ["not contains", "Does not contain", "NOT ILIKE"], ["starts with", "Starts with", "x%"], ["ends with", "Ends with", "%x"], ["like", "Matches pattern", "LIKE"]] },
     { group: "List", items: [["in", "Is one of", "IN"]] },
-    { group: "Null checks", items: [["is null", "Is null", "IS"], ["is not null", "Is not null", "IS NOT"]] },
+    { group: "Null checks", items: [["is null", "Is null", "IS"], ["is not null", "Is not null", "IS NOT"], ["is empty", "Is empty", "NULL or ''"], ["is not empty", "Is not empty", "has text"]] },
   ];
   const opLabel = (op) => { for (const g of OPS) for (const [v, l] of g.items) if (v === op) return l; return op; };
-  const NO_VALUE = new Set(["is null", "is not null"]);
+  const NO_VALUE = new Set(["is null", "is not null", "is empty", "is not empty"]);
 
   /** Searchable menu (used for columns and operators). items: [{label, hint, icon, group, onSelect}] */
   function openSearchMenu(anchor, placeholder, items, { width = 320 } = {}) {

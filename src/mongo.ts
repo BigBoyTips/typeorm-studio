@@ -357,6 +357,11 @@ export class MongoStudioAdapter {
         return { [path]: null };
       case "is not null":
         return { [path]: { $ne: null } };
+      // text: missing, null or ""; other types: missing or null
+      case "is empty":
+        return this.group(c) === "string" ? { [path]: { $in: [null, ""] } } : { [path]: null };
+      case "is not empty":
+        return this.group(c) === "string" ? { [path]: { $nin: [null, ""] } } : { [path]: { $ne: null } };
       case "contains":
         return this.textMatch(c, escapeRegex(str), "i");
       case "not contains":

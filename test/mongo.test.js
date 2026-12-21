@@ -109,6 +109,24 @@ test("text operators escape regex/LIKE characters and work on embedded and numer
   assert.equal((await q({ filter: g([f("tags", "contains", "intro")]) })).filteredRowCount, 3, "matches array elements");
 });
 
+test("is empty / is not empty: missing, null or \"\" for text", { skip }, async () => {
+  const rows = (await q({ pageSize: 100 })).rows;
+  const blank = (v) => v === null || v === undefined || v === "";
+  const n = async (column, operator) => (await q({ filter: g([f(column, operator, null)]) })).filteredRowCount;
+  const zipEmpty = rows.filter((r) => blank(r["publisher.zip"])).length;
+  assert.ok(zipEmpty > 0);
+  assert.equal(await n("publisher.zip", "is empty"), zipEmpty);
+  assert.equal(await n("publisher.zip", "is not empty"), rows.length - zipEmpty);
+  const id = rows[0]._id;
+  await call({ procedure: "update", table: "Book", updates: [{ row: { _id: id }, changes: { "publisher.zip": "" } }] });
+  try {
+    assert.equal(await n("publisher.zip", "is empty"), rows.filter((r) => r._id === id || blank(r["publisher.zip"])).length, "\"\" counts as empty");
+  } finally {
+    await call({ procedure: "update", table: "Book", updates: [{ row: { _id: id }, changes: { "publisher.zip": rows[0]["publisher.zip"] ?? null } }] });
+  }
+  assert.equal(await n("pages", "is empty"), rows.filter((r) => blank(r.pages)).length);
+});
+
 test("in / is null / ObjectId equality", { skip }, async () => {
   assert.equal((await q({ filter: g([f("pages", "in", "10, 20, 30")]) })).filteredRowCount, 3);
   assert.equal((await q({ filter: g([f("meta", "is null")]) })).filteredRowCount, 29);
