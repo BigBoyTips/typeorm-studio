@@ -280,6 +280,7 @@ export type StudioRequest =
   | { procedure: "delete"; table: string; rows: Record<string, unknown>[] }
   | { procedure: "raw"; sql: string }
   | { procedure: "sql-schema" }
+  | { procedure: "table-ddl"; table: string }
   | { procedure: "sql-lint"; sql: string }
   | { procedure: "insights"; since?: number; limit?: number; includeStudio?: boolean; reset?: boolean }
   | { procedure: "schema-diff" }

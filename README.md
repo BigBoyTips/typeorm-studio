@@ -398,6 +398,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `raw` | `sql` | `{ rows, rowCount, durationMs }` |
 | `count` | `tables?` | `{ [entity]: number }` |
 | `sql-schema` | none | `{ dialect, namespace }` |
+| `table-ddl` | `table` | `{ statements[], note }`: the CREATE TABLE (with indexes and foreign keys) or CREATE VIEW that TypeORM would run for the entity. Nothing is executed. SQL databases only. |
 | `sql-lint` | `sql` | `{ diagnostics[] }` |
 | `insights` | `since?, limit?, includeStudio?, reset?` | `{ totalQueries, queries[] }` |
 | `schema-diff` | none | `{ inSync, up[], down[] }` |

@@ -699,6 +699,12 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 .ob-error .ico { flex: none; margin-top: 2px; }
 .ob-error pre { margin: 0; max-height: 200px; overflow: auto; font: 13px/1.5 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; }
 .popover .ddl { margin: 0; }
+.ep-ddl-sec > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); padding: 2px 0; }
+.ep-ddl-sec[open] > summary { margin-bottom: 8px; }
+.ep-ddl pre.ddl.code { font-size: 11.5px; line-height: 1.5; white-space: pre; overflow-x: auto; word-break: normal; max-height: 360px; }
+.ep-ddl .note { margin: 0 0 8px; }
+.ep-ddl-actions { display: flex; gap: 6px; }
+.ep-ddl-actions .btn { height: 30px; padding: 0 10px; font-size: 12px; }
 .popover .pv-foot .btn.danger { margin-left: auto; background: var(--danger); border-color: var(--danger); color: #fff; }
 .popover .pv-foot .btn.danger:hover { background: var(--danger-hover); border-color: var(--danger-hover); }
 @media (max-width: 760px) {
