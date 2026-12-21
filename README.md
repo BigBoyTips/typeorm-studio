@@ -218,8 +218,11 @@ SQL. Each entry shows the exact SQL, its parameters and how long it took.
   and functions.
 - **Live error checking**: each statement is EXPLAINed, which never executes it.
 - **Run SQL** (Ctrl/⌘+Enter) runs everything, or just the selection.
-- A history and CSV export. Opening a statement from another view keeps your
-  draft in the history.
+- A history. Opening a statement from another view keeps your draft in the
+  history.
+- Click a result column's header to sort the result (again to reverse, a third
+  time for the statement's own order; NULLs stay last). **Export** downloads the
+  result as CSV or JSON, or copies it as TSV or Markdown, in the sorted order.
 
 ### Queries
 ![Queries](docs/screenshot-insights.png)
