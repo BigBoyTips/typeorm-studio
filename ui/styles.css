@@ -391,7 +391,11 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
 .rp-rels .m-group { padding: 0 0 6px; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
 .rp-rel { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; text-align: left; cursor: pointer; }
 .rp-rel:hover { background: var(--bg-3); }
-.rp-rel .ico { margin-left: auto; color: var(--muted); }
+.rp-rel .rp-count { margin-left: auto; min-width: 2ch; padding: 1px 8px; border-radius: 999px; background: var(--bg-3); color: var(--fg-2); font-size: 12px; font-variant-numeric: tabular-nums; text-align: center; }
+.rp-rel .rp-count:empty { display: none; }
+.rp-rel .rp-count:empty + .ico, .rp-rel .ico:first-child { margin-left: auto; }
+.rp-rel .ico { color: var(--muted); }
+.rp-rel.none > span:first-child { color: var(--muted); }
 #grid tbody tr.previewed:not(.selected):not(.new) td { background: var(--bg-3); }
 @media (hover: hover) {
   #grid tbody tr:hover:not(.selected):not(.new):not(.vpad) td, .plain-grid tbody tr:hover td { background: var(--hover); }
