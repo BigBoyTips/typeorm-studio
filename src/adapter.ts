@@ -667,6 +667,41 @@ export class TypeormStudioAdapter {
   /** Turn UI input (JSON) into a value the driver/entity expects. */
   private coerce(c: ColumnMetadata, v: unknown): unknown {
     if (v === null || v === undefined) return v;
+    // native arrays (Postgres int[], text[]…): each element is coerced like a value of the column's type
+    if (c.isArray) return this.parseArray(c, v).map((x) => (x === null ? null : this.coerceValue(c, x)));
+    return this.coerceValue(c, v);
+  }
+
+  /** An array column's input: a JSON array (["a","b"]), a Postgres literal ({1,2}) or a comma list (1, 2). */
+  private parseArray(c: ColumnMetadata, v: unknown): unknown[] {
+    if (Array.isArray(v)) return v;
+    const s = String(v).trim();
+    if (s === "" || s === "{}" || s === "[]") return [];
+    if (s.startsWith("[")) {
+      let list: unknown;
+      try {
+        list = JSON.parse(s);
+      } catch {
+        throw new StudioError(`Invalid array for ${c.databaseName}: write it as JSON, like [1, 2] or ["a", "b"]`);
+      }
+      if (!Array.isArray(list)) throw new StudioError(`Invalid array for ${c.databaseName}`);
+      return list;
+    }
+    const body = s.startsWith("{") && s.endsWith("}") ? s.slice(1, -1) : s;
+    // {a,"b, c",NULL}: quoted elements may hold commas; a bare NULL is null
+    const out: unknown[] = [];
+    const re = /\s*(?:"((?:[^"\\]|\\.)*)"|([^,]*?))\s*(?:,|$)/gy;
+    let m: RegExpExecArray | null;
+    while (re.lastIndex < body.length && (m = re.exec(body))) {
+      if (m[1] !== undefined) out.push(m[1].replace(/\\(.)/g, "$1"));
+      else out.push(/^null$/i.test(m[2]) ? null : m[2]);
+      if (m[0] === "") break;
+    }
+    return out;
+  }
+
+  private coerceValue(c: ColumnMetadata, v: unknown): unknown {
+    if (v === null || v === undefined) return v;
     const { name: t, group: g } = columnType(c);
     if (typeof v === "string") {
       if (g === "numeric") {
