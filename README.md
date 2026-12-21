@@ -90,6 +90,8 @@ edits and filters them as ObjectIds.
   moves to the next cell). Typing or Enter starts an edit, Space flips true/false,
   Delete sets NULL, and Shift+arrows select a range. **Ctrl/⌘+C** and
   **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets.
+  **Ctrl/⌘+Enter** on a foreign-key or relation cell follows it, like its
+  arrow button.
 - **Rows**: click the left gutter (a checkbox appears on hover) to select a
   row; Shift+click selects a range.
 - **Fit columns**: the **Fit** button sizes every column to its header and the

@@ -34,6 +34,7 @@
     set(k, v) { try { localStorage.setItem("typeorm-studio:" + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
   };
   const uid = () => Math.random().toString(36).slice(2, 9);
+  const MOD_KEY = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
   const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
   const relText = (t) => t.relations.map((r) => `${r.name} › ${r.target}`).join(" · ");
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -951,7 +952,7 @@
     const base = { "data-r": r, "data-c": ci, style: pinSt };
     if (gc.rel) {
       return el("td", { ...base, class: [pinCls, focused && "focus", inRange && "in-range"].filter(Boolean).join(" ") },
-        dr.kind === "new" ? "" : el("div", { class: "cellwrap" }, el("span", {}), el("button", { class: "go", "data-act": "rel", title: `Show related ${gc.rel.target} rows`, "aria-label": `Show related ${gc.rel.target} rows` }, ico("arrow"))));
+        dr.kind === "new" ? "" : el("div", { class: "cellwrap" }, el("span", {}), el("button", { class: "go", "data-act": "rel", title: `Show related ${gc.rel.target} rows (${MOD_KEY}+Enter)`, "aria-label": `Show related ${gc.rel.target} rows` }, ico("arrow"))));
     }
     const c = gc.col;
     const v = cellValue(dr, c.name);
@@ -968,7 +969,7 @@
     else if (dr.kind === "new" && !set) content = unsetText(c);
     else content = format(c, v);
     if (c.fk && v !== null && v !== undefined && dr.kind === "row") {
-      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("button", { class: "go fk-go", "data-act": "fk", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}` }, ico("arrow"))));
+      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("button", { class: "go fk-go", "data-act": "fk", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v} (${MOD_KEY}+Enter)`, "aria-label": `Open referenced ${c.fk.entity}` }, ico("arrow"))));
     } else td.append(content);
     return td;
   }
@@ -1578,6 +1579,20 @@
     S.focus = { r: Math.min(rows - 1, Math.max(0, S.focus.r + dr)), c: Math.min(cols - 1, Math.max(0, S.focus.c + dc)) };
     paintFocus();
   }
+  /** Opens what a cell points to: the parent row of a foreign key, the child rows of a relation. */
+  function followCell(dr, gc) {
+    if (!dr || !gc) return;
+    if (gc.rel) {
+      if (dr.kind === "row") followRelation(gc.rel, dr.data);
+      else toast("Save the row first: a new row has no related rows yet", true);
+      return;
+    }
+    const c = gc.col;
+    if (!c || !c.fk) { toast(`${c ? c.name : "This column"} doesn't reference another table`); return; }
+    const v = cellValue(dr, c.name);
+    if (v === null || v === undefined || v === "") { toast(`${c.name} is empty: it references no ${c.fk.entity} row`); return; }
+    followFk(c, v);
+  }
   function onGridKey(e) {
     if (S.view !== "table" || !T()) return;
     const mod = e.ctrlKey || e.metaKey;
@@ -1595,6 +1610,8 @@
     if (!S.focus) return;
     const dr = rowAt(S.focus.r);
     const gc = gridColumns()[S.focus.c];
+    // Ctrl/Cmd+Enter follows the cell's reference, like its arrow button
+    if (k === "Enter" && mod) { e.preventDefault(); followCell(dr, gc); return; }
     if (k === "Enter" || k === "F2") { e.preventDefault(); beginEdit(S.focus.r, S.focus.c); return; }
     if (k === " " && !mod && gc && gc.col && gc.col.group === "boolean" && cellEditable(dr, gc)) {
       e.preventDefault();

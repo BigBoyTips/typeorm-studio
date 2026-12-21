@@ -237,6 +237,31 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/table=post/.test(page.url()) && (await page.locator(".pill").count()) === 1, "filtered children");
   });
 
+  await step("Ctrl/Cmd+Enter on a cell follows its foreign key or relation", async () => {
+    await go("#table=post&view=table");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
+    await page.keyboard.press("Escape");
+    await cell(0, await colIndex("title")).click();
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await page.waitForFunction(() => /reference another table/.test(document.querySelector("#toast").textContent));
+    assert(/table=post/.test(page.url()), "stayed");
+    const author = (await cell(0, await colIndex("authorId")).textContent()).trim();
+    await cell(0, await colIndex("authorId")).click({ position: { x: 8, y: 8 } }); // not on its arrow
+    assert(/table=post/.test(page.url()), "the click only focused the cell");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await settle(600);
+    assert(/table=user/.test(page.url()) && /of 1 rows/.test(await counter()), "followed the FK: " + page.url());
+    assert((await cell(0, await colIndex("id")).textContent()).trim() === author, "the referenced user");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
+    const postsCol = (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.textContent.trim()))).findIndex((x) => x === "posts") - 1;
+    await cell(0, postsCol).click({ position: { x: 8, y: 8 } });
+    assert(/table=user/.test(page.url()), "the click only focused the cell");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await settle(600);
+    assert(/table=post/.test(page.url()) && (await page.locator(".pill").count()) === 1, "followed the relation");
+    await go("#table=post&view=table");
+  });
+
   await step("pagination: next/last/first, page input, page size, infinite scroll", async () => {
     await go("#table=post&view=table");
     await page.click("#pg-next"); await settle(400);
