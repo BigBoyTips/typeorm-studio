@@ -1026,6 +1026,8 @@
         return;
       }
       if (e.target.closest("th.rowsel")) { if (!gridLayout.ro) toggleAll(!allRowsSelected()); return; }
+      const th = e.target.closest("thead th");
+      if (th && !e.target.closest("button, .resize") && Date.now() - resizedAt > 300) { selectColumn([...th.parentElement.children].indexOf(th) - 1, e.shiftKey); return; }
       const rs = e.target.closest("td.rowsel");
       if (rs) {
         const dr = gridLayout.drs[+rs.parentElement.dataset.r];
@@ -1273,6 +1275,16 @@
       window.addEventListener("mouseup", up);
     });
   }
+  /** A click on a header selects the column's loaded rows, for copying; Shift+click stretches it over more columns. */
+  function selectColumn(c, extend) {
+    const n = gridLayout ? gridLayout.drs.length : 0;
+    if (c < 0 || !n) return;
+    const from = extend && (S.anchor || S.focus) ? (S.anchor || S.focus).c : c;
+    S.anchor = { r: n - 1, c: from };
+    S.focus = { r: 0, c }; // the focus goes to the top row
+    paintFocus();
+    $("#grid-wrap").focus({ preventScroll: true });
+  }
   function selectionRange() {
     if (!S.focus || !S.anchor) return null;
     return { r1: Math.min(S.focus.r, S.anchor.r), r2: Math.max(S.focus.r, S.anchor.r), c1: Math.min(S.focus.c, S.anchor.c), c2: Math.max(S.focus.c, S.anchor.c) };
@@ -1310,6 +1322,7 @@
     store.set("widths", S.widths);
     layoutColumns();
   }
+  let resizedAt = 0;
   function resizeHandle(key) {
     return el("span", {
       class: "resize",
@@ -1339,6 +1352,7 @@
           window.removeEventListener("mousemove", move);
           window.removeEventListener("mouseup", up);
           if (!moved) return; // a plain click: redrawing here would swallow a double-click
+          resizedAt = Date.now(); // the click that ends a drag is not a click on the header
           store.set("widths", S.widths);
           if ((S.pinned[S.table] || []).length) layoutColumns();
         };
@@ -1585,6 +1599,8 @@
     if (document.activeElement !== $("#grid-wrap")) return;
     const k = e.key;
     if (k === " " && e.shiftKey && !mod) { e.preventDefault(); togglePanelMode("row"); return; }
+    // Ctrl+Space selects the focused column, as in spreadsheets
+    if (k === " " && e.ctrlKey && !e.shiftKey && !e.altKey && S.focus) { e.preventDefault(); selectColumn(S.focus.c, false); return; }
     const nav = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
     if (nav[k]) { e.preventDefault(); moveFocus(mod ? nav[k][0] * 99999 : nav[k][0], mod ? nav[k][1] * 99999 : nav[k][1], e.shiftKey); return; }
     if (k === "Home") { e.preventDefault(); moveFocus(mod ? -99999 : 0, -99999, e.shiftKey); return; }

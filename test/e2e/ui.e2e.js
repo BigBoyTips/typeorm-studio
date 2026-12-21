@@ -237,6 +237,38 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/table=post/.test(page.url()) && (await page.locator(".pill").count()) === 1, "filtered children");
   });
 
+  await step("click a header to select its column; Shift+click extends; Ctrl+C copies it", async () => {
+    await go("#table=post&view=table&size=10");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
+    const t = await colIndex("title"), v = await colIndex("views");
+    await page.locator("#grid thead th").nth(t + 1).locator(".name").click();
+    assert(await page.evaluate(() => document.activeElement?.id === "grid-wrap"), "grid focused");
+    await page.keyboard.press("ControlOrMeta+c");
+    let lines = (await page.evaluate(() => navigator.clipboard.readText())).split("\n");
+    assert(lines.length === 10 && lines[0] === (await cell(0, t).textContent()).trim(), "10 titles: " + lines.length);
+    assert(/of \d+ rows/.test(await counter()) && (await page.locator("#grid td.in-range").count()) >= 9, "range painted");
+    await page.locator("#grid thead th").nth(v + 1).locator(".name").click({ modifiers: ["Shift"] });
+    await page.keyboard.press("ControlOrMeta+c");
+    lines = (await page.evaluate(() => navigator.clipboard.readText())).split("\n");
+    assert(lines.length === 10 && lines[0].split("\t").length === Math.abs(v - t) + 1, "columns title..views: " + lines[0]);
+    // Ctrl+Space selects the focused cell's column
+    await page.keyboard.press("Escape");
+    await cell(3, t).click();
+    await page.keyboard.press("Control+Space");
+    await page.keyboard.press("ControlOrMeta+c");
+    assert((await page.evaluate(() => navigator.clipboard.readText())).split("\n").length === 10, "Ctrl+Space");
+    // a resize drag that ends on the header doesn't select anything
+    await page.keyboard.press("Escape");
+    const h = page.locator("#grid thead th").nth(t + 1).locator(".resize");
+    const b = await h.boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x - 40, b.y + b.height / 2, { steps: 4 });
+    await page.mouse.up();
+    assert((await page.locator("#grid td.in-range").count()) === 0, "no selection after a resize");
+    await go("#table=post&view=table");
+  });
+
   await step("pagination: next/last/first, page input, page size, infinite scroll", async () => {
     await go("#table=post&view=table");
     await page.click("#pg-next"); await settle(400);
