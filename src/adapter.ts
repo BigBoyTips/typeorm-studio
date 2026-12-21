@@ -25,8 +25,21 @@ export class StudioError extends Error {
 
 export const FILTER_OPERATORS: FilterOperator[] = [
   "=", "!=", ">", ">=", "<", "<=", "is null", "is not null",
-  "contains", "not contains", "starts with", "ends with", "like", "in",
+  "contains", "not contains", "starts with", "ends with", "like", "in", "between",
 ];
+
+/**
+ * The two ends of a `between` filter, both inclusive: `[low, high]`, or text like `10..20`
+ * (`10, 20` works too). Leave one end empty for an open range: `10..` or `..20`.
+ */
+export function rangeBounds(value: unknown): [unknown, unknown] {
+  const parts = Array.isArray(value)
+    ? value.map((v) => (v === "" || v === undefined ? null : v))
+    : String(value ?? "").split(/\.\.|,/).map((s) => (s.trim() === "" ? null : s.trim()));
+  if (parts.length !== 2) throw new StudioError(`"between" takes two values, like 10..20 (got ${JSON.stringify(value)})`);
+  if (parts[0] === null && parts[1] === null) throw new StudioError(`"between" needs at least one end, like 10.. or ..20`);
+  return [parts[0], parts[1]];
+}
 
 export const MAX_PAGE_SIZE = 1000;
 /** Joined (related-row) columns one query may show, and how many relations a path may cross. */
@@ -394,6 +407,14 @@ export class TypeormStudioAdapter {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         if (!list.length) return ["1 = 0", {}];
         return [`${ref} IN (:...${p})`, { [p]: list.map((v) => this.persist(col, this.coerce(col, v))) }];
+      }
+      case "between": {
+        const [lo, hi] = rangeBounds(value);
+        const conds: string[] = [];
+        const params: ObjectLiteral = {};
+        if (lo !== null) { conds.push(`${ref} >= :${p}_lo`); params[`${p}_lo`] = this.persist(col, this.coerce(col, lo)); }
+        if (hi !== null) { conds.push(`${ref} <= :${p}_hi`); params[`${p}_hi`] = this.persist(col, this.coerce(col, hi)); }
+        return [conds.join(" AND "), params];
       }
       case "=":
       case "!=":

@@ -130,6 +130,23 @@ test("in / is null / search", async () => {
   assert.equal(s.filteredRowCount, 11); // Book 2, Book 20..29
 });
 
+test("between: inclusive range, open ends, [low, high] arrays, and dates", async () => {
+  const count = async (value, column = "pages") =>
+    (await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 1, filter: g([f(column, "between", value)]) })).filteredRowCount;
+  assert.equal(await count("100..200"), 11); // 100, 110, … 200
+  assert.equal(await count("100, 200"), 11);
+  assert.equal(await count([100, 200]), 11);
+  assert.equal(await count("250.."), 5); // 250 … 290
+  assert.equal(await count("..20"), 3); // 0, 10, 20
+  assert.equal(await count(["", 20]), 3);
+  assert.equal(await count("200..100"), 0);
+  assert.equal(await count("2000-01-01..2999-12-31", "created"), 30);
+  assert.equal(await count("2999-01-01..", "created"), 0);
+  await assert.rejects(count(".."), /at least one end/);
+  await assert.rejects(count("1..2..3"), /two values/);
+  await assert.rejects(count([1, 2, 3]), /two values/);
+});
+
 test("rejects unknown columns and entities (no SQL injection through identifiers)", async () => {
   await assert.rejects(call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 5, sortOrder: [{ column: "id;drop", direction: "asc" }] }), /Unknown column/);
   await assert.rejects(call({ procedure: "query", table: "sqlite_master", pageIndex: 0, pageSize: 5 }), /Unknown entity/);
