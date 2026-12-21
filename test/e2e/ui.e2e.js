@@ -138,6 +138,16 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(clear === 0, `${clear} see-through pinned cells`);
     await page.locator("#grid thead th.pinned").hover();
     await page.locator('#grid thead th.pinned button[aria-label="Unpin column"]').click();
+    // a second sort column (Shift): each sorted header shows its place, the first one carries aria-sort
+    const tt = page.locator("#grid thead th", { has: page.locator('.name:text-is("title")') });
+    await tt.hover();
+    await tt.locator('button[aria-label="Sort ascending"]').click({ modifiers: ["Shift"] });
+    await settle(500);
+    const marks = await page.$$eval("#grid thead th", (ths) => ths.filter((th) => th.querySelector(".sort-mark")).map((th) => [th.querySelector(".name").textContent, th.querySelector(".sort-n")?.textContent, th.getAttribute("aria-sort")]));
+    assert(JSON.stringify(marks.sort()) === JSON.stringify([["title", "2", null], ["views", "1", "descending"]]), JSON.stringify(marks));
+    assert(/sort 2 of 2/.test(await tt.locator(".sort-mark").getAttribute("title")), "tooltip");
+    await go("#table=post&view=table&sort=views:desc");
+    assert((await page.locator("#grid thead .sort-n").count()) === 0, "one sort column: no number");
   });
 
   await step("popover editors: text, boolean, datetime, NULL; Save N rows", async () => {
