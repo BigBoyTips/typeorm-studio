@@ -354,6 +354,43 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.locator("#view-sql").isVisible(), "sql view restored");
   });
 
+  await step("Show times in UTC: grid, tooltip and editor switch zone; a value typed in UTC saves as UTC", async () => {
+    // its own page in a UTC+7 zone, so local time and UTC differ
+    const zctx = await browser.newContext({ viewport: { width: 1440, height: 860 }, timezoneId: "Asia/Bangkok" });
+    const zp = await zctx.newPage();
+    try {
+      const api = (body) => zp.evaluate(async (b) => (await (await fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) })).json()).result, body);
+      await zp.goto(BASE + "#table=post&view=table");
+      await zp.waitForSelector("#grid td[data-r]");
+      const ci = (await zp.$$eval("#grid thead th .name", (t) => t.map((x) => x.textContent))).indexOf("createdAt");
+      const cellText = async () => (await zp.locator(`#grid td[data-r="0"][data-c="${ci}"]`).textContent()).trim();
+      const iso = (await api({ procedure: "query", table: "Post", pageIndex: 0, pageSize: 1 })).rows[0].createdAt;
+      const utcText = iso.slice(0, 19).replace("T", " ");
+      assert((await cellText()) !== utcText, "local time first: " + (await cellText()));
+      await zp.click("#more-btn");
+      await zp.click("#utc-toggle");
+      await zp.waitForTimeout(300);
+      assert((await cellText()) === utcText, `${await cellText()} vs ${utcText}`);
+      const cell = zp.locator(`#grid td[data-r="0"][data-c="${ci}"]`);
+      await cell.hover();
+      assert(/\(UTC\)\n.*\(local, UTC\+07:00\)/.test(await cell.getAttribute("title")), await cell.getAttribute("title"));
+      await cell.dblclick();
+      await zp.waitForSelector('#popover input[type="datetime-local"]');
+      assert(/Editing in UTC/.test(await zp.textContent("#popover .note")), "editor note");
+      await zp.fill('#popover input[type="datetime-local"]', "2030-01-02T03:04:05");
+      await zp.keyboard.press("Enter");
+      await zp.click("#save-btn");
+      await zp.waitForTimeout(700);
+      const saved = (await api({ procedure: "query", table: "Post", pageIndex: 0, pageSize: 1 })).rows[0];
+      assert(saved.createdAt.startsWith("2030-01-02T03:04:05"), "typed in UTC, saved as UTC: " + saved.createdAt);
+      // put it back, and the setting
+      await api({ procedure: "update", table: "Post", updates: [{ row: { id: saved.id }, changes: { createdAt: iso } }] });
+      await zp.evaluate(() => localStorage.removeItem("typeorm-studio:utc"));
+    } finally {
+      await zctx.close();
+    }
+  });
+
   await step("export downloads every matching row as CSV and JSON", async () => {
     await go("#table=post&view=table&search=hamilton&size=10");
     // earlier steps delete rows, so read the count rather than assuming the seed's

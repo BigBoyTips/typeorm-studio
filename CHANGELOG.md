@@ -8,6 +8,9 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- **Show times in UTC** (in the **⋯** menu): timestamps in the grid, row panel and
+  date editor use UTC instead of local time, with the other zone in the tooltip.
+  It's remembered in the browser.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.

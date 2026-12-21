@@ -323,9 +323,25 @@
     return Number.isNaN(d.getTime()) ? null : d;
   }
   /** Local wall-clock time, sortable and readable: 2026-12-10 09:38:05 (milliseconds only when set). */
-  function localStamp(d) {
-    const ms = d.getMilliseconds();
-    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}${ms ? "." + String(ms).padStart(3, "0") : ""}`;
+  /** Times are shown (and edited) in local time, or in UTC with the "Show times in UTC" setting. */
+  let showUtc = store.get("utc", false);
+  /** `YYYY-MM-DD HH:MM:SS[.mmm]` in the zone times are shown in (`utc` forces one). */
+  function localStamp(d, utc = showUtc) {
+    const [y, mo, day, h, mi, s, ms] = utc
+      ? [d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()]
+      : [d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds()];
+    return `${y}-${pad2(mo + 1)}-${pad2(day)} ${pad2(h)}:${pad2(mi)}:${pad2(s)}${ms ? "." + String(ms).padStart(3, "0") : ""}`;
+  }
+  /** "UTC" or "local time (UTC+02:00)": the zone shown. */
+  const zoneText = () => (showUtc ? "UTC" : `local time (${tzLabel()})`);
+  /** A timestamp in both zones, the one shown first (tooltips). */
+  const bothZones = (d) => (showUtc ? `${localStamp(d, true)} (UTC)\n${localStamp(d, false)} (local, ${tzLabel()})` : `${localStamp(d, false)} (local, ${tzLabel()})\n${d.toISOString()} (UTC)`);
+  function setShowUtc(on) {
+    showUtc = on;
+    store.set("utc", on);
+    // tooltips are set once per cell: drop them so they are rebuilt in the new zone
+    document.querySelectorAll("#grid td[title]").forEach((td) => td.removeAttribute("title"));
+    if (S.view === "table" && T()) render();
   }
   function format(c, v) {
     if (v === null || v === undefined) return el("span", { class: "null", text: "NULL" });
@@ -753,7 +769,7 @@
         const sorted = si >= 0 ? S.sort[si].direction : null;
         const pinned = !!gc.pinned;
         if (gc.joined) return joinedHeader(gc, i, pinClass(i), pinStyle(i));
-        return el("th", { class: pinClass(i), style: pinStyle(i), title: `${c.propertyPath}: ${c.type}${c.dbType && c.dbType !== c.type ? ` (${c.dbType})` : ""}${c.nullable ? " (nullable)" : ""}${c.defaultValue ? ` · default ${c.defaultValue}` : ""}${c.fk ? ` · → ${c.fk.entity}.${c.fk.column}` : ""}${c.group === "datetime" && c.type !== "date" ? ` · shown in local time (${tzLabel()})` : ""}` },
+        return el("th", { class: pinClass(i), style: pinStyle(i), title: `${c.propertyPath}: ${c.type}${c.dbType && c.dbType !== c.type ? ` (${c.dbType})` : ""}${c.nullable ? " (nullable)" : ""}${c.defaultValue ? ` · default ${c.defaultValue}` : ""}${c.fk ? ` · → ${c.fk.entity}.${c.fk.column}` : ""}${c.group === "datetime" && c.type !== "date" ? ` · shown in ${zoneText()}` : ""}` },
           el("div", { class: "h" },
             c.isPrimary ? ico("key", "pk") : c.fk ? ico("key", "fk") : isRequired(c) ? el("span", { class: "req", text: "*", title: "required" }) : null,
             sorted ? ico(sorted === "asc" ? "up" : "down", "sorted") : null,
@@ -1044,7 +1060,7 @@
       if (!dr || !gc || !gc.col) return;
       const v = cellValue(dr, gc.col.name);
       const d = asDate(gc.col, v);
-      td.title = d ? `${localStamp(d)} (local, ${tzLabel()})\n${d.toISOString()} (UTC)` : asText(v, gc.col).slice(0, 400);
+      td.title = d ? bothZones(d) : asText(v, gc.col).slice(0, 400);
     });
     grid.addEventListener("dblclick", (e) => {
       const td = cellOf(e);
@@ -1206,7 +1222,7 @@
     if (dr.kind === "new" && !(c.name in dr.data)) return note(gc.joined ? "(after saving)" : unsetText(c));
     if (v === "") return note("(empty string)");
     const d = asDate(c, v);
-    if (d) return el("span", { class: "v" }, highlight(localStamp(d)), el("span", { class: "null rp-utc", text: `${d.toISOString()} (UTC)` }));
+    if (d) return el("span", { class: "v" }, highlight(localStamp(d)), el("span", { class: "null rp-utc", text: showUtc ? `${localStamp(d, false)} (local, ${tzLabel()})` : `${d.toISOString()} (UTC)` }));
     const isJson = v !== null && v !== undefined && !(typeof v === "object" && "$binary" in v) && (typeof v === "object" || c.group === "json");
     if (isJson) return el("pre", { class: "v json" }, highlight(typeof v === "string" ? prettyJson(v) : JSON.stringify(v, null, 2)));
     return el("span", { class: "v" }, format(c, v));
@@ -1438,13 +1454,13 @@
     const a = Math.abs(off);
     return `UTC${sign}${String(Math.floor(a / 60)).padStart(2, "0")}:${String(a % 60).padStart(2, "0")}`;
   }
+  /** A value for a date / datetime-local input: a timestamp in the zone times are shown in; a date as is. */
   function toLocalInput(v, withTime) {
     if (v === null || v === undefined || v === "") return "";
     const d = new Date(typeof v === "string" && v.length === 10 ? v + "T00:00:00" : v);
     if (Number.isNaN(d.getTime())) return "";
-    const p = (n) => String(n).padStart(2, "0");
-    const date = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-    return withTime ? `${date}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}` : date;
+    if (!withTime) return localStamp(d, false).slice(0, 10);
+    return localStamp(d).slice(0, 19).replace(" ", "T");
   }
 
   /** Cell editor in a popover under the cell (Prisma Studio style). Enter saves, Esc cancels. */
@@ -1505,9 +1521,10 @@
     if (c.group === "datetime") {
       const dateOnly = c.type === "date";
       input = el("input", { type: dateOnly ? "date" : "datetime-local", step: "0.001", value: toLocalInput(current, !dateOnly), "aria-label": c.name });
-      read = () => (input.value ? (dateOnly ? input.value : new Date(input.value).toISOString()) : c.nullable ? null : "");
+      // a datetime-local value has no zone: read it in the zone it was shown in
+      read = () => (input.value ? (dateOnly ? input.value : new Date(input.value + (showUtc ? "Z" : "")).toISOString()) : c.nullable ? null : "");
       pop.replaceChildren(el("div", { class: "pv-body" }, el("div", { class: "small", text: asText(current) || "NULL" }), input,
-        el("div", { class: "note", text: dateOnly ? "" : `Editing in local time (${tzLabel()})` })),
+        el("div", { class: "note", text: dateOnly ? "" : `Editing in ${zoneText()}` })),
         foot(el("button", { type: "button", onclick: () => commit(dateOnly ? toLocalInput(new Date(), false) : new Date().toISOString()) }, "Now"), el("button", { type: "button", onclick: () => commit(read()) }, el("kbd", {}, "Enter"), "Save")));
     } else {
       const numeric = c.group === "numeric";
@@ -1924,7 +1941,13 @@
       items.map(([view, icon, label]) => el("button", {
         class: "m-item" + (S.view === view ? " cur" : ""), role: "menuitem", "data-view": view, "aria-current": S.view === view ? "page" : null,
         onclick: () => { closeFloating(); setView(view); },
-      }, ico(icon), el("span", { text: label }), S.view === view ? ico("check", "m-cur-ico") : null))));
+      }, ico(icon), el("span", { text: label }), S.view === view ? ico("check", "m-cur-ico") : null)),
+      el("div", { class: "m-group", text: "Display" }),
+      el("button", {
+        class: "m-item", role: "menuitemcheckbox", "aria-checked": String(showUtc), id: "utc-toggle",
+        title: showUtc ? "Times are shown and edited in UTC" : `Times are shown and edited in local time (${tzLabel()})`,
+        onclick: () => { closeFloating(); setShowUtc(!showUtc); toast(showUtc ? "Times are shown in UTC" : `Times are shown in local time (${tzLabel()})`); },
+      }, ico("clock"), el("span", { text: "Show times in UTC" }), showUtc ? ico("check", "m-cur-ico") : null)));
     floatingOnClose = null;
     place($("#menu"), $("#more-btn"), { width: 220 });
     ($("#menu .m-item.cur") || $("#menu .m-item"))?.focus();
