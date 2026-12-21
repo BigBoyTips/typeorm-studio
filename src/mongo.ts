@@ -184,7 +184,9 @@ export class MongoStudioAdapter {
     return {
       name: c.databasePath,
       propertyPath: c.propertyPath,
-      type,
+      // A BSON date is always a point in time. "date" (from `Date` or `type: "date"`) would read as a
+      // date-only SQL column: shown as stored and edited with a day picker that drops the time.
+      type: type === "date" ? "datetime" : type,
       dbType: isOid(c) ? "objectId" : this.dbType(type),
       group: this.group(c),
       isArray: c.isArray || type === "array",
