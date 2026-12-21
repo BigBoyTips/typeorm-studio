@@ -14,6 +14,9 @@ All notable changes to this project are listed here. The format follows
   Read-only mode turns it off.
 - The test suite runs on MariaDB and SQL Server in CI too, and so does the browser
   test.
+- Merging a version bump into `main` releases it: GitHub Actions publishes the
+  package to npm with provenance, then creates the `vX.Y.Z` tag and a GitHub
+  release with that version's changelog section.
 
 ## [2.2.2] - 2026-12-20
 
