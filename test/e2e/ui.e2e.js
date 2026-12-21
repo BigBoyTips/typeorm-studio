@@ -343,8 +343,12 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
 
   await step("Queries view shows grouped statements", async () => {
     await openView("queries");
+    await settle(800);
+    // the CLI runs no app queries: the count says that Studio's are there but hidden
+    assert(/^0 app queries since .* · [\d,]+ by Studio, hidden$/.test(await page.textContent("#q-summary")), await page.textContent("#q-summary"));
     await page.check("#q-studio");
     await settle(800);
+    assert(/^[\d,]+ queries since .* \([\d,]+ by Studio\)$/.test(await page.textContent("#q-summary")), await page.textContent("#q-summary"));
     assert((await page.locator("#q-grid tbody tr").count()) >= 3, "rows");
   });
 
