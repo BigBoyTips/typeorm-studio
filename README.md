@@ -143,6 +143,9 @@ edits and filters them as ObjectIds.
 - **Duplicate rows**: copies the selected rows into draft rows. Primary keys,
   generated columns and create/update dates are left out, so the database fills
   them in when you save.
+- **Ctrl/⌘+F** (or **/** outside the grid) opens the table search, which
+  searches every row, not just the ones on screen. Press Ctrl/⌘+F again in the
+  search box for the browser's own find.
 - **Show and hide columns** from the eye menu. The choice is remembered per
   table, like pinned columns and widths.
 - **Saved views**: save the current filters, sort, search and hidden columns
