@@ -6,6 +6,7 @@ import {
   SEARCH_TIMEOUT_MESSAGE,
   SEARCH_TIMEOUT_MS,
   StudioError,
+  rangeBounds,
   stringifyDefault,
   typeGroup,
   typeName,
@@ -370,6 +371,13 @@ export class MongoStudioAdapter {
       case "in": {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         return { [path]: { $in: list.map((v) => this.persist(c, this.coerce(c, v))) } };
+      }
+      case "between": {
+        const [lo, hi] = rangeBounds(value);
+        const range: Doc = {};
+        if (lo !== null) range.$gte = this.persist(c, this.coerce(c, lo));
+        if (hi !== null) range.$lte = this.persist(c, this.coerce(c, hi));
+        return { [path]: range };
       }
       case "=":
         return { [path]: val() };

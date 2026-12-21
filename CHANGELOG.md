@@ -8,6 +8,9 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- **Is between** filter: `low..high`, both ends included, for numbers, dates and
+  text, on SQL databases and MongoDB. Leave one end out for an open range (`100..`).
+  Before, a range took two filters.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.

@@ -2150,7 +2150,7 @@
   const OPS = [
     { group: "Comparison", items: [["=", "Equal", "="], ["!=", "Not equal", "!="], [">", "Greater than", ">"], [">=", "Greater than or equal", ">="], ["<", "Less than", "<"], ["<=", "Less than or equal", "<="]] },
     { group: "Text", items: [["contains", "Contains", "ILIKE"], ["not contains", "Does not contain", "NOT ILIKE"], ["starts with", "Starts with", "x%"], ["ends with", "Ends with", "%x"], ["like", "Matches pattern", "LIKE"]] },
-    { group: "List", items: [["in", "Is one of", "IN"]] },
+    { group: "List", items: [["in", "Is one of", "IN"], ["between", "Is between", "a..b"]] },
     { group: "Null checks", items: [["is null", "Is null", "IS"], ["is not null", "Is not null", "IS NOT"]] },
   ];
   const opLabel = (op) => { for (const g of OPS) for (const [v, l] of g.items) if (v === op) return l; return op; };
@@ -2257,7 +2257,7 @@
           el("button", { class: "op" + (p.operator ? "" : " unset"), onclick: () => openOperatorMenu(p) }, p.operator ? opLabel(p.operator) : "Select operator…"),
           p.operator && NO_VALUE.has(p.operator) ? null : el("input", {
             class: "val", type: c && c.group === "datetime" ? "text" : "text", value: p.value ?? "",
-            placeholder: p.operator === "in" ? "a, b, c" : c && c.group === "datetime" ? "2026-01-31T00:00:00Z" : c && c.group === "boolean" ? "true / false" : "Empty",
+            placeholder: p.operator === "in" ? "a, b, c" : p.operator === "between" ? (c && c.group === "datetime" ? "2026-01-01..2026-01-31" : "10..20  (or 10..  ..20)") : c && c.group === "datetime" ? "2026-01-31T00:00:00Z" : c && c.group === "boolean" ? "true / false" : "Empty",
             "aria-label": `Value for ${p.column}`,
             oninput: (e) => { p.value = e.target.value; p.dirty = true; e.target.closest(".pill").classList.add("dirty"); },
             onkeydown: (e) => { if (e.key === "Enter") applyPills(); },
@@ -2287,7 +2287,7 @@
       if (p.kind !== "ColumnFilter" || !p.operator) return false;
       if (NO_VALUE.has(p.operator) || String(p.value ?? "").trim() !== "") return true;
       const c = columnByName(p.column);
-      return !!c && c.group === "string" && !["in", "like"].includes(p.operator);
+      return !!c && c.group === "string" && !["in", "like", "between"].includes(p.operator);
     };
     const ready = S.pills.filter(complete);
     S.filter = {

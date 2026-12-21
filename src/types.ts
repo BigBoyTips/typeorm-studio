@@ -96,7 +96,8 @@ export type FilterOperator =
   | "starts with"
   | "ends with"
   | "like"
-  | "in";
+  | "in"
+  | "between";
 
 export interface ColumnFilter {
   kind: "ColumnFilter";
