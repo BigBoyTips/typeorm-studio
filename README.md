@@ -45,7 +45,8 @@ example `db.users.find({ age: { $gt: 30 } }).sort({ name: 1 })`), and raw
 filters take a MongoDB query document instead of a SQL `WHERE` clause. The
 Queries view, the Objects view and schema drift are not available for MongoDB.
 Mark ObjectId reference fields with `@Column({ type: "objectId" })` so Studio
-edits and filters them as ObjectIds.
+edits and filters them as ObjectIds. The row preview shows when each ObjectId
+was made (the time it carries in its first 4 bytes).
 
 ## Features
 
