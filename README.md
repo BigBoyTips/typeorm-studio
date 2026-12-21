@@ -143,6 +143,10 @@ edits and filters them as ObjectIds.
 - **Duplicate rows**: copies the selected rows into draft rows. Primary keys,
   generated columns and create/update dates are left out, so the database fills
   them in when you save.
+- **Lock edits** (in the ••• menu) makes the tables read-only in your browser,
+  per database: no editing, pasting, inserting, importing or deleting until you
+  unlock. Handy on a production database. It is not a security setting: the
+  SQL view still runs what you type, and `--read-only` is the server-side lock.
 - **Show and hide columns** from the eye menu. The choice is remembered per
   table, like pinned columns and widths.
 - **Saved views**: save the current filters, sort, search and hidden columns
