@@ -220,6 +220,10 @@ SQL. Each entry shows the exact SQL, its parameters and how long it took.
 - **Run SQL** (Ctrl/⌘+Enter) runs everything, or just the selection.
 - A history and CSV export. Opening a statement from another view keeps your
   draft in the history.
+- **Files**: open a `.sql` file (`.js` for MongoDB) with the upload button or
+  by dropping it on the editor. Download the editor's text with the download
+  button or Ctrl/⌘+S; it keeps the name of the file you opened. Files over
+  5 MB are refused.
 
 ### Queries
 ![Queries](docs/screenshot-insights.png)
