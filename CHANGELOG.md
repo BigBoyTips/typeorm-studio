@@ -8,6 +8,8 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- CI rebuilds the minified editor bundle (`ui/vendor/codemirror.js`) from `ui-src/`
+  and fails if it differs from the committed file.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
