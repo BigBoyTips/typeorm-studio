@@ -182,6 +182,16 @@ test("boolean and date filters use the driver's storage format", async () => {
   assert.equal(future.filteredRowCount, 0);
 });
 
+test("boolean text in any spelling spreadsheets and databases use; anything else is an error", async () => {
+  const n = async (v) => (await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 50, filter: g([f("published", "=", v)]) })).filteredRowCount;
+  for (const v of ["TRUE", "True", " yes ", "t", "1", "on"]) assert.equal(await n(v), 15, v);
+  for (const v of ["FALSE", "No", "f", "0", "off"]) assert.equal(await n(v), 15, v);
+  await assert.rejects(n("maybe"), /"maybe" is not true or false \(published\)/);
+  const ins = await call({ procedure: "insert", table: "Book", rows: [{ title: "Bool TRUE", pages: 1, published: "TRUE" }, { title: "Bool No", pages: 1, published: "No" }] });
+  assert.deepEqual(ins.rows.map((r) => r.published), [true, false]);
+  await call({ procedure: "delete", table: "Book", rows: ins.rows.map((r) => ({ id: r.id })) });
+});
+
 test("sql-schema lists tables and columns for autocomplete", async () => {
   const r = await call({ procedure: "sql-schema" });
   assert.equal(r.dialect, DIALECT);
