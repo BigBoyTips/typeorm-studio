@@ -134,7 +134,8 @@
     const t = p.get("table");
     S.table = t ? (findTable(t, S.schema) || {}).id || null : null;
     S.page = Math.max(0, Number(p.get("page") || 1) - 1);
-    S.size = [10, 25, 50, 100, 250, 500].includes(Number(p.get("size"))) ? Number(p.get("size")) : 25;
+    // a link's size wins; otherwise the size you picked last (writeHash leaves the default out of links)
+    S.size = PAGE_SIZES.includes(Number(p.get("size"))) ? Number(p.get("size")) : PAGE_SIZES.includes(store.get("page-size", 25)) ? store.get("page-size", 25) : 25;
     S.search = p.get("search") || "";
     S.sort = (p.get("sort") || "").split(",").filter(Boolean).map((s) => {
       const [column, direction] = s.split(":");
@@ -450,6 +451,7 @@
   function setPageSize(n) {
     if (!confirmDiscard()) return;
     S.size = n;
+    store.set("page-size", n);
     S.page = 0;
     resetPending();
     writeHash();

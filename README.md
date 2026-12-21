@@ -128,7 +128,8 @@ edits and filters them as ObjectIds.
     and in exports and copies.
   - Not available for MongoDB.
 - **Pagination** (first, previous, page number, rows per page, next, last) or
-  an **infinite scroll** toggle.
+  an **infinite scroll** toggle. The rows per page you pick last apply to
+  links that don't set their own.
 - **Large tables**: the grid draws only the rows in view, so scrolling,
   selecting and moving around stay quick with thousands of rows loaded.
 - **Typed values**: booleans, JSON and column transformers appear as your
