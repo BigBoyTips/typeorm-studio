@@ -66,7 +66,10 @@ edits and filters them as ObjectIds.
   (`int4`, `varchar`, `timestamp`, `user_role_enum`…). Headers also show a key
   icon for primary and foreign keys and a red `*` for required columns. On
   hover you get **pin** (column sticks to the left) and **sort** (Shift adds a
-  second sort). Primary keys come first, then columns in alphabetical order.
+  second sort). **Right-click** a header for its menu: sort ascending or
+  descending, add it to or remove it from a multi-column sort, filter by it,
+  pin, fit its width, hide it, or copy its name (Shift+right-click keeps the
+  browser's menu). Primary keys come first, then columns in alphabetical order.
 - **Filters**: pick a column from a searchable menu, then an operator from
   grouped lists (comparison, text, list, null checks). Each filter becomes a
   **pill** with column, operator, value, ✓ and ✕. Click the join between two

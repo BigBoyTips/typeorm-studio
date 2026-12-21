@@ -413,6 +413,47 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Escape");
   });
 
+  await step("header menu (right-click): sort, add to sort, filter, hide, copy name", async () => {
+    await go("#table=post&view=table");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
+    const head = (name) => page.locator("#grid thead th", { has: page.locator(`.name:text-is("${name}")`) });
+    const act = async (name, a) => {
+      await head(name).click({ button: "right" });
+      await page.waitForSelector(`#menu [data-act="${a}"]`);
+      await page.click(`#menu [data-act="${a}"]`);
+      await settle(400);
+    };
+    await act("views", "sort-desc");
+    assert(/sort=views(%3A|:)desc/.test(page.url()), page.url());
+    const vc = await colIndex("views");
+    const vals = [];
+    for (let r = 0; r < 5; r++) vals.push(Number((await cell(r, vc).textContent()).trim()));
+    assert(vals.every((v, i) => i === 0 || vals[i - 1] >= v), "desc sort: " + vals);
+    await act("title", "sort-add");
+    assert(/sort=views(%3A|:)desc(%2C|,)title(%3A|:)asc/.test(page.url()), "added second: " + page.url());
+    await act("views", "sort-clear");
+    assert(/sort=title(%3A|:)asc/.test(page.url()) && !/views/.test(decodeURIComponent(page.url())), "removed first: " + page.url());
+    // keyboard: arrows move, Escape closes and gives focus back to the grid
+    await head("title").click({ button: "right" });
+    assert(await page.evaluate(() => document.activeElement?.dataset.act === "sort-asc"), "first item focused");
+    await page.keyboard.press("ArrowDown");
+    assert(await page.evaluate(() => document.activeElement?.dataset.act === "sort-desc"), "arrow moves");
+    await page.keyboard.press("Escape");
+    assert(await page.locator("#menu").isHidden() && await page.evaluate(() => document.activeElement?.id === "grid-wrap"), "Escape closes");
+    await act("views", "filter");
+    await page.waitForSelector('.pill .op');
+    assert(/views/.test(await page.textContent("#filter-bar")), "pill for views");
+    await page.keyboard.press("Escape");
+    await act("title", "copy-name");
+    assert((await page.evaluate(() => navigator.clipboard.readText())) === "title", "copied name");
+    await act("title", "hide");
+    assert(!(await page.$$eval("#grid thead th .name", (n) => n.map((x) => x.textContent))).includes("title"), "title hidden");
+    await page.click("#columns-btn");
+    await page.locator("#menu .m-item", { hasText: "Show all columns" }).click();
+    await page.keyboard.press("Escape");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]"); // drops the draft pill
+  });
+
   await step("saved views: save, reapply from the menu, delete", async () => {
     await go("#table=post&view=table&search=hamilton&sort=title:desc");
     const matching = await counter();
