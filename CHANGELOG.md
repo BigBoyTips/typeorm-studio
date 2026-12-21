@@ -27,6 +27,9 @@ All notable changes to this project are listed here. The format follows
 - `db-object` replies say whether running an object may change data
   (`changesData`) and whether it can be rolled back (`canRollback`).
 - New procedures `db-object-run-cancel` and `db-object-call`.
+- Merging a version bump into `main` releases it: GitHub Actions publishes the
+  package to npm with provenance, then creates the `vX.Y.Z` tag and a GitHub
+  release with that version's changelog section.
 
 ### Changed
 
