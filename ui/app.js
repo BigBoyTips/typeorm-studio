@@ -753,10 +753,10 @@
         const sorted = si >= 0 ? S.sort[si].direction : null;
         const pinned = !!gc.pinned;
         if (gc.joined) return joinedHeader(gc, i, pinClass(i), pinStyle(i));
-        return el("th", { class: pinClass(i), style: pinStyle(i), title: `${c.propertyPath}: ${c.type}${c.dbType && c.dbType !== c.type ? ` (${c.dbType})` : ""}${c.nullable ? " (nullable)" : ""}${c.defaultValue ? ` · default ${c.defaultValue}` : ""}${c.fk ? ` · → ${c.fk.entity}.${c.fk.column}` : ""}${c.group === "datetime" && c.type !== "date" ? ` · shown in local time (${tzLabel()})` : ""}` },
+        return el("th", { class: pinClass(i), style: pinStyle(i), "aria-sort": ariaSort(si), title: `${c.propertyPath}: ${c.type}${c.dbType && c.dbType !== c.type ? ` (${c.dbType})` : ""}${c.nullable ? " (nullable)" : ""}${c.defaultValue ? ` · default ${c.defaultValue}` : ""}${c.fk ? ` · → ${c.fk.entity}.${c.fk.column}` : ""}${c.group === "datetime" && c.type !== "date" ? ` · shown in local time (${tzLabel()})` : ""}` },
           el("div", { class: "h" },
             c.isPrimary ? ico("key", "pk") : c.fk ? ico("key", "fk") : isRequired(c) ? el("span", { class: "req", text: "*", title: "required" }) : null,
-            sorted ? ico(sorted === "asc" ? "up" : "down", "sorted") : null,
+            sortMark(si),
             el("span", { class: "name", text: c.name }),
             el("span", { class: "type", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }),
             el("span", { class: "hctl" + (pinned || sorted ? " on" : "") },
@@ -853,16 +853,29 @@
     });
     renderWindow(...visibleRange());
   }
+  /**
+   * A sorted column's arrow; with several sort columns also its place (1, 2…), since the
+   * order decides which one breaks ties.
+   */
+  function sortMark(si) {
+    if (si < 0) return null;
+    const asc = S.sort[si].direction === "asc";
+    const many = S.sort.length > 1;
+    const what = `Sorted ${asc ? "ascending" : "descending"}${many ? `, sort ${si + 1} of ${S.sort.length}` : ""}`;
+    return el("span", { class: "sort-mark", title: what }, ico(asc ? "up" : "down", "sorted"), many ? el("span", { class: "sort-n", text: String(si + 1) }) : null);
+  }
+  /** Screen readers: only the first sort column carries aria-sort, as the ARIA grid pattern asks. */
+  const ariaSort = (si) => (si === 0 ? (S.sort[0].direction === "asc" ? "ascending" : "descending") : undefined);
   /** Header of a joined column: the relation path, muted, then the column; sortable and pinnable, never editable. */
   function joinedHeader(gc, i, cls, style) {
     const c = gc.col;
     const si = S.sort.findIndex((s) => s.column === c.name);
     const sorted = si >= 0 ? S.sort[si].direction : null;
     const pinned = !!gc.pinned;
-    return el("th", { class: [cls, "joined"].filter(Boolean).join(" "), style, title: `${c.name}: ${c.dbType || c.type} from ${c.joined.via.join(" → ")} (LEFT JOIN, read-only)` },
+    return el("th", { class: [cls, "joined"].filter(Boolean).join(" "), style, "aria-sort": ariaSort(si), title: `${c.name}: ${c.dbType || c.type} from ${c.joined.via.join(" → ")} (LEFT JOIN, read-only)` },
       el("div", { class: "h" },
         ico("link", "jn"),
-        sorted ? ico(sorted === "asc" ? "up" : "down", "sorted") : null,
+        sortMark(si),
         el("span", { class: "name" }, el("span", { class: "via", text: c.joined.path + "." }), c.joined.column),
         el("span", { class: "type", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }),
         el("span", { class: "hctl" + (pinned || sorted ? " on" : "") },
