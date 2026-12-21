@@ -237,6 +237,33 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/table=post/.test(page.url()) && (await page.locator(".pill").count()) === 1, "filtered children");
   });
 
+  await step("table list: search Enter opens the first match; arrows move; focus stays on the list", async () => {
+    await go("#table=post&view=table");
+    await page.click("#tables-search-btn");
+    await page.keyboard.type("ta");
+    await page.keyboard.press("Enter");
+    await settle(500);
+    assert(/table=post_tags_tag/.test(page.url()), "first match opened: " + page.url());
+    await page.fill("#tables-search", "");
+    await page.keyboard.press("ArrowDown");
+    assert(await page.evaluate(() => document.activeElement?.textContent === "post"), "ArrowDown enters the list");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    assert(await page.evaluate(() => document.activeElement?.textContent === "profile"), "arrows move");
+    await page.keyboard.press("Enter");
+    await settle(500);
+    assert(/table=profile/.test(page.url()), page.url());
+    assert(await page.evaluate(() => document.activeElement?.matches("#tables a.active[aria-current=page]")), "focus stays on the opened table");
+    await page.keyboard.press("End");
+    assert(await page.evaluate(() => document.activeElement?.textContent === "user"), "End");
+    await page.keyboard.press("Home");
+    await page.keyboard.press("ArrowUp");
+    assert(await page.evaluate(() => document.activeElement?.id === "tables-search"), "ArrowUp from the top goes back to search");
+    await page.keyboard.press("Escape");
+    assert(await page.locator("#tables-search-wrap").isHidden(), "Escape closes the search");
+    await go("#table=post&view=table");
+  });
+
   await step("pagination: next/last/first, page input, page size, infinite scroll", async () => {
     await go("#table=post&view=table");
     await page.click("#pg-next"); await settle(400);
