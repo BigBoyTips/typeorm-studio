@@ -145,6 +145,10 @@ edits and filters them as ObjectIds.
   them in when you save.
 - **Show and hide columns** from the eye menu. The choice is remembered per
   table, like pinned columns and widths.
+- **Column order**: drag a column's header onto another to move it. The eye
+  menu switches between the key first then A–Z (the default) and the order the
+  entity declares, which also undoes a dragged order. The row preview, copy and
+  export follow the same order. It is remembered per table.
 - **Saved views**: save the current filters, sort, search and hidden columns
   under a name (the dialog lists what will be kept), then reapply them from the **Views** menu. The button shows the
   view you're on. Views are kept per table in the browser's local storage.

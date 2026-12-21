@@ -83,6 +83,7 @@
     pinned: store.get("pinned", {}),
     widths: store.get("widths", {}),
     hidden: store.get("hidden", {}), // entity id -> hidden grid column keys
+    colOrder: store.get("col-order", {}), // entity id -> "entity" (declared order) or column names in a custom order
     views: store.get("views", {}), // entity id -> saved views [{ name, filter, sort, search, hidden, joins }]
     joins: store.get("joins", {}), // entity id -> joined related columns, as "relation.column" paths
     focus: null, // { r, c } display-row / visible-column indexes
@@ -190,11 +191,36 @@
   }
   const schemaOf = (t) => t.schema || defaultSchemaName();
 
-  /** Prisma Studio column order: primary key(s) first, then alphabetical. */
+  /**
+   * A table's columns in the order the user chose: Prisma Studio's (primary key(s) first, then
+   * alphabetical) by default, the entity's declared order, or a custom order dragged in the grid
+   * (columns it doesn't list yet, such as new ones, follow in the default order).
+   */
   function orderedColumns(t) {
+    const pref = S.colOrder[t.id];
     const pk = t.columns.filter((c) => c.isPrimary);
-    const rest = t.columns.filter((c) => !c.isPrimary).sort((a, b) => a.name.localeCompare(b.name));
-    return [...pk, ...rest];
+    const base = pref === "entity" ? t.columns : [...pk, ...t.columns.filter((c) => !c.isPrimary).sort((a, b) => a.name.localeCompare(b.name))];
+    if (!Array.isArray(pref)) return base;
+    const at = (c) => { const i = pref.indexOf(c.name); return i < 0 ? pref.length + base.indexOf(c) : i; };
+    return [...base].sort((a, b) => at(a) - at(b));
+  }
+  function setColumnOrder(order) {
+    if (order === null) delete S.colOrder[S.table];
+    else S.colOrder[S.table] = order;
+    store.set("col-order", S.colOrder);
+    S.focus = null;
+    S.anchor = null;
+    render();
+    if (panelShown()) renderRowPanel();
+  }
+  /** Drop the dragged data column before or after another one. */
+  function moveColumn(from, to, after) {
+    if (from === to) return;
+    const names = orderedColumns(T()).map((c) => c.name).filter((n) => n !== from);
+    const i = names.indexOf(to);
+    if (i < 0) return;
+    names.splice(after ? i + 1 : i, 0, from);
+    setColumnOrder(names);
   }
   /** Back-reference columns (the "many" side of a relation), shown with an arrow like Prisma Studio. */
   function relationColumns(t) {
@@ -753,7 +779,7 @@
         const sorted = si >= 0 ? S.sort[si].direction : null;
         const pinned = !!gc.pinned;
         if (gc.joined) return joinedHeader(gc, i, pinClass(i), pinStyle(i));
-        return el("th", { class: pinClass(i), style: pinStyle(i), title: `${c.propertyPath}: ${c.type}${c.dbType && c.dbType !== c.type ? ` (${c.dbType})` : ""}${c.nullable ? " (nullable)" : ""}${c.defaultValue ? ` · default ${c.defaultValue}` : ""}${c.fk ? ` · → ${c.fk.entity}.${c.fk.column}` : ""}${c.group === "datetime" && c.type !== "date" ? ` · shown in local time (${tzLabel()})` : ""}` },
+        return el("th", { class: pinClass(i), style: pinStyle(i), ...dragColumn(c.name), title: `${c.propertyPath}: ${c.type}${c.dbType && c.dbType !== c.type ? ` (${c.dbType})` : ""}${c.nullable ? " (nullable)" : ""}${c.defaultValue ? ` · default ${c.defaultValue}` : ""}${c.fk ? ` · → ${c.fk.entity}.${c.fk.column}` : ""}${c.group === "datetime" && c.type !== "date" ? ` · shown in local time (${tzLabel()})` : ""}` },
           el("div", { class: "h" },
             c.isPrimary ? ico("key", "pk") : c.fk ? ico("key", "fk") : isRequired(c) ? el("span", { class: "req", text: "*", title: "required" }) : null,
             sorted ? ico(sorted === "asc" ? "up" : "down", "sorted") : null,
@@ -852,6 +878,36 @@
       grid.querySelectorAll(`tbody td[data-c="${i}"]`).forEach((td) => (td.style.left = left));
     });
     renderWindow(...visibleRange());
+  }
+  /** Lets a data column's header be dragged onto another one to reorder the columns. */
+  function dragColumn(name) {
+    const side = (e) => { const r = e.currentTarget.getBoundingClientRect(); return e.clientX > r.left + r.width / 2; };
+    const clear = () => document.querySelectorAll("#grid th.drop-before, #grid th.drop-after").forEach((th) => th.classList.remove("drop-before", "drop-after"));
+    return {
+      draggable: "true",
+      ondragstart: (e) => {
+        if (e.target.closest && e.target.closest(".hctl, .resize")) { e.preventDefault(); return; }
+        e.dataTransfer.setData("application/x-studio-column", name);
+        e.dataTransfer.effectAllowed = "move";
+        e.currentTarget.classList.add("dragging");
+      },
+      ondragend: (e) => { e.currentTarget.classList.remove("dragging"); clear(); },
+      ondragover: (e) => {
+        if (!e.dataTransfer.types.includes("application/x-studio-column")) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        clear();
+        e.currentTarget.classList.add(side(e) ? "drop-after" : "drop-before");
+      },
+      ondragleave: (e) => e.currentTarget.classList.remove("drop-before", "drop-after"),
+      ondrop: (e) => {
+        const from = e.dataTransfer.getData("application/x-studio-column");
+        clear();
+        if (!from) return;
+        e.preventDefault();
+        moveColumn(from, name, side(e));
+      },
+    };
   }
   /** Header of a joined column: the relation path, muted, then the column; sortable and pinnable, never editable. */
   function joinedHeader(gc, i, cls, style) {
@@ -1741,6 +1797,13 @@
           el("span", { class: "hint", text: gc.joined ? `joined · ${gc.col.dbType || gc.col.type}` : gc.col ? (gc.col.dbType || gc.col.type) : `› ${gc.rel.target}` }))),
         el("div", { class: "m-sep" }),
         el("button", { class: "m-item", disabled: !hidden.length, onclick: () => { setHidden([]); draw(); } }, ico("eye"), el("span", { text: "Show all columns" })),
+        el("div", { class: "m-sep" }),
+        el("div", { class: "m-group", text: Array.isArray(S.colOrder[S.table]) ? "Order: custom (dragged)" : "Order (or drag the headers)" }),
+        [["az", "Key first, then A–Z"], ["entity", "As declared in the entity"]].map(([v, label]) => {
+          const on = v === "entity" ? S.colOrder[S.table] === "entity" : S.colOrder[S.table] === undefined;
+          return el("button", { class: "m-item", role: "menuitemradio", "aria-checked": String(on), onclick: () => { setColumnOrder(v === "entity" ? "entity" : null); draw(); } },
+            el("span", { class: "m-radio", "aria-hidden": "true", text: on ? "●" : "○" }), el("span", { text: label }));
+        }),
         el("button", { class: "m-item", disabled: !Object.keys(S.widths[S.table] || {}).length, onclick: () => { closeFloating(); resetWidths(); } }, ico("fitcols"), el("span", { text: "Reset column widths" }))));
     };
     draw();
