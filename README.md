@@ -90,6 +90,9 @@ edits and filters them as ObjectIds.
   moves to the next cell). Typing or Enter starts an edit, Space flips true/false,
   Delete sets NULL, and Shift+arrows select a range. **Ctrl/⌘+C** and
   **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets.
+  **Ctrl/⌘+Z** undoes the last unsaved change (an edit, a paste, a Delete
+  over a range, an inserted or removed draft row), one step at a time;
+  **Ctrl/⌘+Shift+Z** or **Ctrl/⌘+Y** redoes it.
 - **Rows**: click the left gutter (a checkbox appears on hover) to select a
   row; Shift+click selects a range.
 - **Fit columns**: the **Fit** button sizes every column to its header and the
