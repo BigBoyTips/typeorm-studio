@@ -722,3 +722,11 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
   .ob-args { grid-template-columns: minmax(0, 1fr) 104px; }
   .ob-arg-name { grid-column: 1 / -1; }
 }
+
+/* values for :name placeholders in the SQL view */
+.sql-params { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
+.sql-params .sp-title { font-weight: 600; }
+.sql-params .sp-row { display: grid; grid-template-columns: minmax(70px, auto) 1fr; align-items: center; gap: 10px; }
+.sql-params .sp-row code { color: var(--accent-text); font-size: 12px; }
+.sql-params .sp-input { width: 100%; border: 1px solid var(--border-2); border-radius: 8px; padding: 7px 10px; background: var(--bg); }
+.sql-params .sp-actions { display: flex; justify-content: flex-end; gap: 8px; }

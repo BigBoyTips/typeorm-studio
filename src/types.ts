@@ -278,7 +278,7 @@ export type StudioRequest =
       updates: { row: Record<string, unknown>; changes: Record<string, unknown> }[];
     }
   | { procedure: "delete"; table: string; rows: Record<string, unknown>[] }
-  | { procedure: "raw"; sql: string }
+  | { procedure: "raw"; sql: string; params?: Record<string, unknown> }
   | { procedure: "sql-schema" }
   | { procedure: "sql-lint"; sql: string }
   | { procedure: "insights"; since?: number; limit?: number; includeStudio?: boolean; reset?: boolean }
