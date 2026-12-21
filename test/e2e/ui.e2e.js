@@ -174,8 +174,10 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.type("x");
     await page.keyboard.press("Enter");
     assert(await page.locator("#discard-btn").isVisible(), "staged");
+    assert(/^● post( · .*)? — TypeORM Studio$/.test(await page.title()), "tab title marks unsaved changes: " + (await page.title()));
     await page.click("#discard-btn");
     assert(await page.locator("#discard-btn").isHidden(), "discarded");
+    assert(/^post( · | — )/.test(await page.title()), await page.title());
   });
 
   await step("keyboard navigation, range copy and paste", async () => {
@@ -327,6 +329,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   await step("SQL view: autocomplete, lint, run, history", async () => {
     await openView("sql");
     await page.waitForSelector("#sql-editor .cm-editor");
+    assert(/^SQL( · .*)? — TypeORM Studio$/.test(await page.title()), "tab title: " + (await page.title()));
     await page.locator("#sql-editor .cm-content").click();
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.type("select * fromm post");

@@ -158,10 +158,24 @@
       if (S.filter.filters.length) p.set("filter", JSON.stringify(S.filter));
       if (joinKeys().length) p.set("join", joinKeys().join(","));
     }
+    updateTitle();
     const hash = "#" + p.toString();
     if (hash === location.hash) return;
     if (push) history.pushState(null, "", hash);
     else history.replaceState(null, "", hash);
+  }
+  /**
+   * The browser tab names what it shows ("post · blog — TypeORM Studio"), so several Studio tabs
+   * can be told apart; a dot in front means unsaved changes.
+   */
+  const VIEW_TITLES = { visualizer: "Visualizer", console: "Console", sql: "SQL", queries: "Queries", objects: "Objects" };
+  function updateTitle() {
+    if (!S.meta) return;
+    const what = S.view === "table" ? (T() ? T().tableName : "") : S.view === "objects" && S.object ? S.object.replace(/^[^:]*:/, "") : VIEW_TITLES[S.view] || "";
+    const db = String(S.meta.database || "").split(/[\\/]/).pop();
+    const title = [what, db].filter(Boolean).join(" · ");
+    const next = `${S.view === "table" && hasPending() ? "● " : ""}${title ? title + " — " : ""}TypeORM Studio`;
+    if (document.title !== next) document.title = next;
   }
   function findTable(name, schema) {
     const all = S.meta.tables;
@@ -652,6 +666,7 @@
     $("#save-btn").classList.toggle("hidden", !n);
     $("#discard-btn").classList.toggle("hidden", !n);
     $("#save-btn").textContent = `Save ${plural(n, "row")}`;
+    updateTitle();
     const s = S.selected.size;
     $("#copy-wrap").classList.toggle("hidden", !s);
     $("#delete-btn").classList.toggle("hidden", !s || ro);
