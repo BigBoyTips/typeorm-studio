@@ -5,3 +5,4 @@ export * from "./types";
 export { QueryInsights, studioContext } from "./insights";
 export type { InsightQuery, InsightsSnapshot } from "./insights";
 export { schemaDiff, migrationStatus } from "./schema";
+export { RUN_MAX_ROWS } from "./objects";
