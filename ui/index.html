@@ -14,7 +14,7 @@
       <aside id="sidebar" aria-label="Navigation">
         <div class="brand">
           <svg class="logo" viewBox="409 409 1230 1230" aria-hidden="true"><circle cx="1024" cy="1024" r="502.5" /><path class="n" d="M1024 704l105 320H919z" /><path d="M919 1024h210l-105 320z" /></svg>
-          <span class="brand-name">TypeORM Studio</span>
+          <h1 class="brand-name">TypeORM Studio</h1>
           <button class="icon-btn sm" id="more-btn" aria-label="More options" aria-haspopup="menu" title="Visualizer, Objects, Console, SQL, Queries"><span class="ico ico-more"></span></button>
           <button class="icon-btn bare" id="side-close" aria-label="Close navigation" title="Close navigation"><span class="ico ico-x"></span></button>
         </div>
@@ -189,7 +189,8 @@
             <span class="muted small" id="q-summary"></span>
             <button class="btn" id="q-reset">Reset</button>
           </header>
-          <div class="scroll"><table id="q-grid" class="plain-grid"></table><div id="q-empty" class="empty-note hidden"></div></div>
+          <div class="scroll" tabindex="0" role="region" aria-label="Queries">
+            <table id="q-grid" class="plain-grid"></table><div id="q-empty" class="empty-note hidden"></div></div>
         </section>
       </main>
 
@@ -204,7 +205,7 @@
     </div>
 
     <div id="popover" class="popover hidden" role="dialog"></div>
-    <div id="menu" class="menu hidden" role="menu"></div>
+    <div id="menu" class="menu hidden"></div>
     <div id="toast" role="status" aria-live="polite"></div>
     <script src="app.js"></script>
   </body>

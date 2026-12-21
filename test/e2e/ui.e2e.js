@@ -576,6 +576,9 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   await step("SQL view shows an empty state and errors in place", async () => {
     await go("#view=sql");
     await page.waitForSelector("#sql-editor .cm-editor");
+    // screen readers: the editor's text box is named, and the page has one top-level heading
+    assert((await page.getAttribute("#sql-editor .cm-content", "aria-label")) === "SQL query", "editor has a name");
+    assert((await page.locator("h1").count()) === 1, "one h1");
     await page.locator("#sql-editor .cm-content").click();
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.type("select * from no_such_table");
