@@ -2732,7 +2732,7 @@
     const initial = store.get(draftKey(), isMongo() ? "db.getCollectionNames()" : "SELECT 1;");
     if (window.StudioCM) {
       editor = window.StudioCM.createSqlEditor(host, {
-        doc: initial, dialect: "standard", onRun: runSql,
+        doc: initial, dialect: "standard", onRun: runSql, onFormatError: formatFailed,
         lint: S.caps.sqlLint ? (sql) => call("sql-lint", { sql }).then((r) => r.diagnostics) : null,
       });
       // the whole document goes to localStorage: once typing pauses, not on every key
@@ -2745,8 +2745,17 @@
       ta.value = initial;
       ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runSql(); } });
       host.append(ta);
+      $("#sql-format").classList.add("hidden"); // the formatter comes with the editor bundle
       editor = { getValue: () => ta.value, setValue: (v) => (ta.value = v), getSelection: () => ta.value.slice(ta.selectionStart, ta.selectionEnd), focus: () => ta.focus() };
     }
+  }
+  function formatFailed(e) {
+    toast(`Can't format this SQL: ${String(e && e.message || e).split("\n")[0]}`, true);
+  }
+  function formatSqlEditor() {
+    if (!editor || !editor.format) return;
+    try { editor.format(); } catch (e) { formatFailed(e); }
+    editor.focus();
   }
   /** What autocomplete knows: the entities' tables and columns, and the names of database objects. */
   async function editorSchema() {
@@ -3021,7 +3030,7 @@
     const [schema] = await Promise.all([O.dialect ? null : editorSchema().catch(() => null), loadCodeMirror()]);
     if (schema) O.dialect = schema;
     if (!host.isConnected) return null;
-    if (window.StudioCM) return window.StudioCM.createSqlEditor(host, { doc, dialect: O.dialect?.dialect, schema: O.dialect?.namespace, readOnly, onRun, onChange });
+    if (window.StudioCM) return window.StudioCM.createSqlEditor(host, { doc, dialect: O.dialect?.dialect, schema: O.dialect?.namespace, readOnly, onRun, onChange, onFormatError: formatFailed });
     const ta = el("textarea", { spellcheck: "false", readonly: readOnly, "aria-label": "SQL" });
     ta.value = doc;
     ta.addEventListener("input", () => onChange?.());
@@ -3477,6 +3486,7 @@
     $("#grid-wrap").addEventListener("scroll", followAnchor, { passive: true });
 
     $("#sql-run").onclick = runSql;
+    $("#sql-format").onclick = formatSqlEditor;
     $("#sql-export").onclick = exportCsv;
     $("#sql-history").onclick = openHistoryMenu;
 
@@ -3532,6 +3542,7 @@
     if (isMongo()) {
       $("#sql-empty").replaceChildren("Run a command to see its results here. ", el("kbd", {}, "Ctrl/Cmd"), " + ", el("kbd", {}, "Enter"), " runs it.");
       $("#sql-run").replaceChildren(ico("play"), " Run");
+      $("#sql-format").classList.add("hidden"); // shell commands, not SQL
     }
     readHash();
     renderSchemas();
