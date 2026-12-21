@@ -144,7 +144,10 @@
     // a shared link brings its joined columns along
     if (S.table && p.has("join")) storeJoins(S.table, p.get("join").split(",").filter(Boolean));
   }
+  /** The table last opened in the table view, per database: where a bare link opens next time. */
+  const lastTableKey = () => `last-table:${S.meta.driver}:${S.meta.database || ""}`;
   function writeHash(push = false) {
+    if (S.view === "table" && S.table) store.set(lastTableKey(), S.table);
     const p = new URLSearchParams();
     if (S.schema) p.set("schema", S.schema);
     if (S.table && S.view === "table") p.set("table", T().tableName);
@@ -3534,6 +3537,14 @@
       $("#sql-run").replaceChildren(ico("play"), " Run");
     }
     readHash();
+    if (!S.table && !location.hash.includes("table=")) {
+      // a link without a table reopens the last one, if it still exists (and is in the linked schema)
+      const last = S.tables.get(store.get(lastTableKey(), ""));
+      if (last && (!S.schema || schemaOf(last) === S.schema)) {
+        S.table = last.id;
+        S.schema = schemaOf(last);
+      }
+    }
     renderSchemas();
     if (!S.table) S.table = firstTable();
     pillsFromFilter();
