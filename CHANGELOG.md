@@ -8,6 +8,10 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- Without `-p`, the CLI moves to the next free port (up to 5564) when 5555 is
+  taken, for example by a second Studio, and says so. With `-p`, a taken port
+  stops it with a clear message instead of a raw `EADDRINUSE` error, and `-p` must
+  be a number from 0 to 65535.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
@@ -40,6 +44,11 @@ All notable changes to this project are listed here. The format follows
   that may change data asks first.
 - On PostgreSQL, a procedure's OUT and INOUT values are output parameters instead
   of a result row, and a function run reports the rows it changed.
+
+### Fixed
+
+- The CLI finds a data source exported with `module.exports = new DataSource(…)`.
+  Before, it said the file "does not export a DataSource".
 
 ## [2.2.2] - 2026-12-20
 
