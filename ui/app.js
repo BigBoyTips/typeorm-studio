@@ -2252,13 +2252,17 @@
           apply, remove));
       } else {
         const c = columnByName(p.column);
+        // the values a boolean or enum column can hold, offered as suggestions under the value box
+        const choices = !c ? [] : c.group === "boolean" ? ["true", "false"] : c.enumValues?.length ? c.enumValues.map(String) : [];
+        if (choices.length && p.operator !== "in" && !(p.operator && NO_VALUE.has(p.operator))) nodes.push(el("datalist", { id: `vals-${p.id}` }, choices.map((v) => el("option", { value: v }))));
         nodes.push(el("div", { class: "pill" + (p.dirty ? " dirty" : ""), "data-id": p.id },
           el("span", { class: "col" }, ico(T().columns.some((x) => x.name === p.column) ? "db" : "link"), p.column),
           el("button", { class: "op" + (p.operator ? "" : " unset"), onclick: () => openOperatorMenu(p) }, p.operator ? opLabel(p.operator) : "Select operator…"),
           p.operator && NO_VALUE.has(p.operator) ? null : el("input", {
             class: "val", type: c && c.group === "datetime" ? "text" : "text", value: p.value ?? "",
-            placeholder: p.operator === "in" ? "a, b, c" : c && c.group === "datetime" ? "2026-01-31T00:00:00Z" : c && c.group === "boolean" ? "true / false" : "Empty",
+            placeholder: p.operator === "in" ? (choices.length ? choices.slice(0, 3).join(", ") : "a, b, c") : c && c.group === "datetime" ? "2026-01-31T00:00:00Z" : choices.length ? choices.slice(0, 3).join(" / ") + (choices.length > 3 ? " / …" : "") : "Empty",
             "aria-label": `Value for ${p.column}`,
+            list: choices.length && p.operator !== "in" ? `vals-${p.id}` : null,
             oninput: (e) => { p.value = e.target.value; p.dirty = true; e.target.closest(".pill").classList.add("dirty"); },
             onkeydown: (e) => { if (e.key === "Enter") applyPills(); },
           }),
