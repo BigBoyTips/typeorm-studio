@@ -193,6 +193,25 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click("#discard-btn");
   });
 
+  await step("a range of cells shows count, sum, average, min and max in the footer", async () => {
+    const v = await colIndex("views");
+    await cell(0, v).click();
+    assert(await page.locator("#sel-stats").isHidden(), "one cell: no summary");
+    await page.keyboard.press("Shift+ArrowDown");
+    await page.keyboard.press("Shift+ArrowDown");
+    const nums = [];
+    for (const r of [0, 1, 2]) nums.push(Number((await cell(r, v).textContent()).replace(/[^\d.-]/g, "")));
+    const sum = nums.reduce((a, b) => a + b, 0);
+    const text = await page.textContent("#sel-stats");
+    assert(text.startsWith("3 cells · 3 values"), text);
+    assert(text.includes(`Sum ${sum.toLocaleString()}`) && text.includes(`Max ${Math.max(...nums).toLocaleString()}`), text);
+    await page.click("#sel-stats");
+    await settle(200);
+    assert((await page.evaluate(() => navigator.clipboard.readText())) === text, "copied");
+    await cell(0, v).click();
+    assert(await page.locator("#sel-stats").isHidden(), "range cleared");
+  });
+
   await step("row selection: copy as JSON, Delete N rows", async () => {
     await page.locator("#grid tbody td.rowsel").nth(0).click();
     await page.locator("#grid tbody td.rowsel").nth(2).click({ modifiers: ["Shift"] });
