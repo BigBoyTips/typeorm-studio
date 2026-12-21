@@ -413,6 +413,31 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Escape");
   });
 
+  await step("columns: drag a header to reorder, entity order, back to A–Z", async () => {
+    await go("#table=post&view=table");
+    const heads = () => page.$$eval("#grid thead th .name", (n) => n.map((x) => x.textContent));
+    const box = (n) => page.evaluate((n) => { const t = [...document.querySelectorAll("#grid thead th")].find((t) => t.querySelector(".name")?.textContent === n); const r = t.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; }, n);
+    const s = await box("createdAt"), d = await box("authorId");
+    await page.mouse.move(s.x + 20, s.y + s.h / 2);
+    await page.mouse.down();
+    await page.mouse.move(s.x + 10, s.y + s.h / 2, { steps: 3 });
+    await page.mouse.move(d.x + 8, d.y + d.h / 2, { steps: 10 });
+    await page.mouse.up();
+    await settle(200);
+    assert((await heads()).slice(0, 3).join() === "id,createdAt,authorId", (await heads()).join());
+    await page.reload();
+    await settle(900);
+    assert((await heads()).slice(0, 3).join() === "id,createdAt,authorId", "custom order survives a reload");
+    await page.click("#columns-btn");
+    await page.locator("#menu .m-item", { hasText: "As declared in the entity" }).click();
+    await page.keyboard.press("Escape");
+    assert((await heads()).slice(0, 2).join() === "id,title", (await heads()).join());
+    await page.click("#columns-btn");
+    await page.locator("#menu .m-item", { hasText: "Key first, then A–Z" }).click();
+    await page.keyboard.press("Escape");
+    assert((await heads()).slice(0, 3).join() === "id,authorId,body", (await heads()).join());
+  });
+
   await step("saved views: save, reapply from the menu, delete", async () => {
     await go("#table=post&view=table&search=hamilton&sort=title:desc");
     const matching = await counter();

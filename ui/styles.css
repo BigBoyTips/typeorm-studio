@@ -722,3 +722,10 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
   .ob-args { grid-template-columns: minmax(0, 1fr) 104px; }
   .ob-arg-name { grid-column: 1 / -1; }
 }
+
+/* reordering columns by dragging their headers */
+#grid th[draggable="true"] { cursor: grab; }
+#grid th.dragging { opacity: .45; }
+#grid th.drop-before { box-shadow: inset 3px 0 0 var(--accent); }
+#grid th.drop-after { box-shadow: inset -3px 0 0 var(--accent); }
+.m-radio { width: 16px; text-align: center; color: var(--accent-text); }
