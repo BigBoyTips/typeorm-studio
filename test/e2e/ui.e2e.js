@@ -354,6 +354,30 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.locator("#view-sql").isVisible(), "sql view restored");
   });
 
+  await step("Compact rows: 30px rows, kept after a reload, and the last row still scrolls into view", async () => {
+    await go("#table=post&view=table&size=100");
+    const h = () => page.evaluate(() => document.querySelector("#grid tbody tr:not(.vpad)").getBoundingClientRect().height);
+    assert(Math.round(await h()) === 40, "normal");
+    await page.click("#more-btn");
+    await page.click("#dense-toggle");
+    await settle(300);
+    assert(Math.round(await h()) === 30, "compact: " + (await h()));
+    await cell(0, 2).click();
+    await page.keyboard.press("ControlOrMeta+ArrowDown");
+    await settle(300);
+    const inView = await page.evaluate(() => { const r = document.querySelector("#grid td.focus").getBoundingClientRect(), w = document.querySelector("#grid-wrap").getBoundingClientRect(); return r.top >= w.top && r.bottom <= w.bottom + 1; });
+    assert(inView, "last row in view");
+    await page.reload();
+    await page.waitForSelector("#grid td[data-r]");
+    assert(Math.round(await h()) === 30, "remembered");
+    await page.click("#more-btn");
+    assert((await page.getAttribute("#dense-toggle", "aria-checked")) === "true", "checked");
+    await page.click("#dense-toggle");
+    await settle(300);
+    assert(Math.round(await h()) === 40, "back to normal");
+    await page.keyboard.press("Escape");
+  });
+
   await step("export downloads every matching row as CSV and JSON", async () => {
     await go("#table=post&view=table&search=hamilton&size=10");
     // earlier steps delete rows, so read the count rather than assuming the seed's

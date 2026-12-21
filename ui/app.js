@@ -821,6 +821,14 @@
     if (nearEnd && S.infinite && !S.loadingMore && S.rows.length < S.total) { S.loadingMore = true; load({ append: true }); }
   }
   /** Read the real row and header heights once (fonts or zoom can change them), and redo the window if they differ. */
+  /** Compact rows (30px instead of 40), remembered in the browser. */
+  function setDenseRows(on) {
+    store.set("dense", on);
+    $("#app").classList.toggle("dense", on);
+    // rows are measured once; measure again at the new height, then redraw the window of rows
+    rowMetrics.measured = false;
+    if (S.view === "table" && T()) render();
+  }
   function measureRows() {
     if (rowMetrics.measured) return;
     const tr = $("#grid tbody tr:not(.vpad)");
@@ -1924,7 +1932,16 @@
       items.map(([view, icon, label]) => el("button", {
         class: "m-item" + (S.view === view ? " cur" : ""), role: "menuitem", "data-view": view, "aria-current": S.view === view ? "page" : null,
         onclick: () => { closeFloating(); setView(view); },
-      }, ico(icon), el("span", { text: label }), S.view === view ? ico("check", "m-cur-ico") : null))));
+      }, ico(icon), el("span", { text: label }), S.view === view ? ico("check", "m-cur-ico") : null)),
+      el("div", { class: "m-group", text: "Display" }),
+      (() => {
+        const on = $("#app").classList.contains("dense");
+        return el("button", {
+          class: "m-item", role: "menuitemcheckbox", "aria-checked": String(on), id: "dense-toggle",
+          title: "Shorter rows in the table grid, to see more at once",
+          onclick: () => { closeFloating(); setDenseRows(!on); },
+        }, ico("grid"), el("span", { text: "Compact rows" }), on ? ico("check", "m-cur-ico") : null);
+      })()));
     floatingOnClose = null;
     place($("#menu"), $("#more-btn"), { width: 220 });
     ($("#menu .m-item.cur") || $("#menu .m-item"))?.focus();
@@ -3422,6 +3439,7 @@
       }
       if ($("#app").classList.contains("drawer-open")) closeDrawer();
     });
+    if (store.get("dense", false)) $("#app").classList.add("dense");
     wireSidebarResize();
     wireRowPanel();
     wireGrid();
