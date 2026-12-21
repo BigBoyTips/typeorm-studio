@@ -218,6 +218,9 @@ SQL. Each entry shows the exact SQL, its parameters and how long it took.
   and functions.
 - **Live error checking**: each statement is EXPLAINed, which never executes it.
 - **Run SQL** (Ctrl/⌘+Enter) runs everything, or just the selection.
+- **Format** (Shift+Alt+F) lays the script, or just the selection, out on
+  several lines in your database's dialect. Keyword case and comments are kept,
+  Ctrl/⌘+Z undoes it, and SQL it can't parse is left as it is.
 - A history and CSV export. Opening a statement from another view keeps your
   draft in the history.
 
@@ -370,8 +373,10 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
   it. Check it with `npm audit signatures`. A version without the badge was
   published by hand.
 - **Reviewable code**: the package ships compiled TypeScript and the UI's own
-  source. Only the editor bundle (`ui/vendor/codemirror.js`) is minified. Its
-  source is `ui-src/`, and `npm run build:ui` in the repository rebuilds it.
+  source. Only the editor bundle (`ui/vendor/codemirror.js`, CodeMirror and
+  `sql-formatter`) is minified. Its source is `ui-src/`, and `npm run build:ui` in
+  the repository rebuilds it. Both are dev dependencies, so nothing more is
+  installed with the package.
 - **No outgoing network calls and no environment variables**: the package
   only opens the local server Studio runs on, and the only file it loads from
   a path you give it is the data source passed with `-d`. `ts-node` and `tsx`

@@ -19,7 +19,7 @@ const walk = (name, from) => {
   const pj = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
   Object.keys(pj.dependencies || {}).forEach((dep) => walk(dep, dir));
 };
-["codemirror", "@codemirror/lang-sql", "@codemirror/lint", "@lezer/highlight"].forEach((n) => walk(n, path.join(__dirname, "..")));
+["codemirror", "@codemirror/lang-sql", "@codemirror/lint", "@lezer/highlight", "sql-formatter"].forEach((n) => walk(n, path.join(__dirname, "..")));
 const out = ["Third-party code bundled in codemirror.js", "=".repeat(42), ""];
 for (const [name, dir] of [...pkgs].sort(([a], [b]) => (a < b ? -1 : 1))) {
   const pj = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
