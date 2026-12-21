@@ -218,6 +218,10 @@ SQL. Each entry shows the exact SQL, its parameters and how long it took.
   and functions.
 - **Live error checking**: each statement is EXPLAINed, which never executes it.
 - **Run SQL** (Ctrl/⌘+Enter) runs everything, or just the selection.
+- **Parameters**: write `:name` in a query (`WHERE views > :min`) and Run asks
+  for the values, remembered by name. They are bound by the driver, never pasted
+  into the SQL. A number goes as a number, `NULL` as NULL, anything else as text.
+  `::casts`, strings and comments are left alone.
 - A history and CSV export. Opening a statement from another view keeps your
   draft in the history.
 
@@ -395,7 +399,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `insert` | `table, rows[]` | `{ rows }` |
 | `update` | `table, updates[{ row (pk), changes }]` | `{ rows }` |
 | `delete` | `table, rows[] (pk)` | `{ affected }` |
-| `raw` | `sql` | `{ rows, rowCount, durationMs }` |
+| `raw` | `sql`, `params?` (values for `:name` placeholders, bound by the driver) | `{ rows, rowCount, durationMs }` |
 | `count` | `tables?` | `{ [entity]: number }` |
 | `sql-schema` | none | `{ dialect, namespace }` |
 | `sql-lint` | `sql` | `{ diagnostics[] }` |

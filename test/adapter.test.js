@@ -203,6 +203,49 @@ test("sql-lint reports syntax and unknown-table errors with positions, and passe
   assert.equal(await ds.getRepository("Book").count(), 30);
 });
 
+test("namedParameters finds :name outside strings, comments and casts", () => {
+  const { namedParameters, bindNamedParameters } = require("../dist/adapter");
+  const names = (sql) => namedParameters(sql).map((p) => p.name);
+  assert.deepEqual(names("select * from t where a = :a and b > :b_2 or c = :a"), ["a", "b_2", "a"]);
+  assert.deepEqual(names("select ':no', \"x:no\", `y:no`, [z:no] -- :no\n/* :no */ from t where d = :yes"), ["yes"]);
+  assert.deepEqual(names("select x::text, arr[1:n], '10:30', $$ :no $$, $tag$ :no $tag$ from t where y := 1"), []);
+  assert.deepEqual(names("select 'it''s :no' , :ok"), ["ok"]);
+  assert.deepEqual(bindNamedParameters("select :a, :b, :a", { a: 1, b: "x" }, "postgres"), ["select $1, $2, $3", [1, "x", 1]]);
+  assert.deepEqual(bindNamedParameters("select :a, :b", { a: 1, b: 2 }, "mysql"), ["select ?, ?", [1, 2]]);
+  assert.deepEqual(bindNamedParameters("select :a, :b", { a: 1, b: 2 }, "mssql"), ["select @0, @1", [1, 2]]);
+  assert.deepEqual(bindNamedParameters("select x::int", {}, "postgres"), ["select x::int", []]);
+  assert.throws(() => bindNamedParameters("select :a, :b, :c", { b: 1 }, "postgres"), /No value for :a, :c/);
+});
+
+test("raw SQL with params binds :name values through the driver", async () => {
+  const sql = "SELECT COUNT(*) AS n FROM book WHERE pages >= :min AND pages <= :max AND title <> :title";
+  const r = await call({ procedure: "raw", sql, params: { min: 100, max: 200, title: "Book 15" } });
+  assert.equal(Number(r.rows[0].n), 10); // 100..200 is 11 books, minus Book 15
+  // a value is data, never SQL: a quote can't end the string
+  const evil = await call({ procedure: "raw", sql: "SELECT COUNT(*) AS n FROM book WHERE title = :t", params: { t: "x' OR '1'='1" } });
+  assert.equal(Number(evil.rows[0].n), 0);
+  // the same name twice, and NULL
+  const twice = await call({ procedure: "raw", sql: "SELECT COUNT(*) AS n FROM book WHERE pages = :p OR pages = :p + 10", params: { p: 0 } });
+  assert.equal(Number(twice.rows[0].n), 2);
+  const nul = await call({ procedure: "raw", sql: "SELECT COUNT(*) AS n FROM book WHERE pages = :p", params: { p: null } });
+  assert.equal(Number(nul.rows[0].n), 0);
+  await assert.rejects(call({ procedure: "raw", sql, params: { min: 1 } }), /No value for :max, :title/);
+  // without params the SQL goes as written (a ':word' in it is the database's business)
+  const plain = await call({ procedure: "raw", sql: "SELECT COUNT(*) AS n FROM book WHERE title = 'a:b'" });
+  assert.equal(Number(plain.rows[0].n), 0);
+});
+
+test("sql-lint: :name placeholders are no error; real mistakes beside them still are (Postgres, SQLite)", async () => {
+  const ok = await call({ procedure: "sql-lint", sql: "SELECT title FROM book WHERE pages >= :min AND title <> :t ORDER BY pages LIMIT :n" });
+  assert.deepEqual(ok.diagnostics, []);
+  assert.deepEqual((await call({ procedure: "sql-lint", sql: "SELECT :a" })).diagnostics, []);
+  const bad = await call({ procedure: "sql-lint", sql: "SELECT nope FROM book WHERE pages >= :min" });
+  if (DB === "postgres" || DB === "sqlite") {
+    assert.equal(bad.diagnostics.length, 1);
+    assert.match(bad.diagnostics[0].message, /nope/);
+  } else assert.deepEqual(bad.diagnostics, [], "MySQL/MariaDB/SQL Server check it when it runs");
+});
+
 test("splitStatements ignores semicolons in strings and comments", () => {
   const parts = splitStatements("select ';' as a; -- x;y\nselect 2; /* ; */ select 3");
   assert.deepEqual(parts.map((p) => p.text), ["select ';' as a", "-- x;y\nselect 2", "/* ; */ select 3"]);

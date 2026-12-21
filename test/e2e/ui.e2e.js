@@ -341,6 +341,28 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/rows/.test(await page.textContent("#sql-status")), await page.textContent("#sql-status"));
   });
 
+  await step("SQL view: :name placeholders ask for values, bind them, and remember them", async () => {
+    await page.locator("#sql-editor .cm-content").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText("select title from post where views >= :min and title <> :skip order by views limit :n");
+    await page.click("#sql-run");
+    await page.waitForSelector(".sql-params");
+    assert((await page.$$eval(".sql-params code", (c) => c.map((x) => x.textContent).join(","))) === ":min,:skip,:n", "fields");
+    await page.fill('.sql-params [data-name="min"]', "100");
+    await page.fill('.sql-params [data-name="skip"]', "x' or '1'='1");
+    await page.fill('.sql-params [data-name="n"]', "2");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => /3 parameters/.test(document.querySelector("#sql-status").textContent), null, { timeout: 5000 });
+    assert((await page.locator("#sql-grid tbody tr").count()) === 2, "LIMIT :n bound as a number");
+    await settle(900); // the live check runs after a pause
+    assert(!(await page.locator("#sql-editor .cm-lint-marker-error").count()), "placeholders are not lint errors");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await page.waitForSelector(".sql-params");
+    assert((await page.inputValue('.sql-params [data-name="n"]')) === "2", "remembered");
+    await page.keyboard.press("Escape");
+    assert(!(await page.locator(".sql-params").count()), "Esc closes");
+  });
+
   await step("Queries view shows grouped statements", async () => {
     await openView("queries");
     await page.check("#q-studio");
