@@ -218,6 +218,9 @@ SQL. Each entry shows the exact SQL, its parameters and how long it took.
   and functions.
 - **Live error checking**: each statement is EXPLAINed, which never executes it.
 - **Run SQL** (Ctrl/⌘+Enter) runs everything, or just the selection.
+- **Chart**: a result with numeric columns can be drawn instead of listed:
+  columns against a text column, a line against dates or numbers (dots when
+  they repeat), up to three numeric columns on one axis. **Table** goes back.
 - A history and CSV export. Opening a statement from another view keeps your
   draft in the history.
 

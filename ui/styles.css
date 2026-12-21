@@ -572,6 +572,20 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 #sql-editor .cm-editor.cm-focused { outline: none; }
 .sql-result { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .sql-status { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
+/* chart of a SQL result: categorical slots 1-3 (validated all-pairs in both modes), stepped for each surface */
+:root { --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; }
+:root[data-theme="dark"] { --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; }
+.sql-chart { padding: 12px 16px 8px; }
+.sql-chart .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 8px; font-size: 12px; color: var(--fg-2); }
+.sql-chart .legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sql-chart .legend i { width: 10px; height: 10px; border-radius: 3px; }
+.sql-chart .note { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+.sql-chart svg { display: block; overflow: visible; }
+.sql-chart .grid line { stroke: var(--border); }
+.sql-chart .axis text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.sql-chart .axis .base { stroke: var(--border-2); }
+.sql-chart .hit { fill: transparent; }
+.sql-chart .hit:hover + .dot, .sql-chart .c-bar:hover { opacity: .85; }
 .sql-grid-wrap { flex: 1; overflow: auto; margin: 0 12px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); box-shadow: var(--shadow-sm); }
 .plain-grid { border-collapse: separate; border-spacing: 0; min-width: 100%; background: var(--bg); }
 .plain-grid th { position: sticky; top: 0; z-index: 1; background: var(--bg-3); text-align: left; font: 600 13px var(--sans); color: var(--fg-2); border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 10px 8px; white-space: nowrap; }
