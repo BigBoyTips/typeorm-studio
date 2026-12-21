@@ -218,6 +218,8 @@ SQL. Each entry shows the exact SQL, its parameters and how long it took.
   and functions.
 - **Live error checking**: each statement is EXPLAINed, which never executes it.
 - **Run SQL** (Ctrl/⌘+Enter) runs everything, or just the selection.
+  **Shift+Ctrl/⌘+Enter** runs the statement under the cursor and selects it,
+  so in a file of several statements you can run one without selecting it.
 - A history and CSV export. Opening a statement from another view keeps your
   draft in the history.
 
