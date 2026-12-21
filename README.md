@@ -51,7 +51,9 @@ edits and filters them as ObjectIds.
 
 ### Tables (the Prisma Studio grid)
 - **Sidebar**: a schema picker (each schema with its number of tables) and a
-  searchable table list. You can collapse and resize it. The **⋯** button at the top switches between the Studio views
+  searchable table list. **Right-click** a table for Open, Open in new tab,
+  Query in SQL (its first 100 rows, written for your database), Show in
+  Visualizer and Copy name. You can collapse and resize it. The **⋯** button at the top switches between the Studio views
   (Tables, Visualizer, Objects, Console, SQL, Queries). The sun or moon button at the
   bottom switches between the light and dark theme.
 - **Toolbar**: sidebar toggle, row search that expands in place, filter menu,
