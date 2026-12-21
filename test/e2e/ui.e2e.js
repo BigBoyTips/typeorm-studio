@@ -354,6 +354,15 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.locator("#view-sql").isVisible(), "sql view restored");
   });
 
+  await step("a link without a table reopens the last table", async () => {
+    await go("#table=tag&view=table");
+    await page.goto("about:blank");
+    await go("");
+    assert(/[#&]table=tag(&|$)/.test(page.url()), page.url());
+    assert(/of \d+ rows?/.test(await counter()), "tag loaded: " + (await counter()));
+    await go("#table=post&view=table");
+  });
+
   await step("export downloads every matching row as CSV and JSON", async () => {
     await go("#table=post&view=table&search=hamilton&size=10");
     // earlier steps delete rows, so read the count rather than assuming the seed's
