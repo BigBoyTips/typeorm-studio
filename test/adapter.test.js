@@ -329,6 +329,43 @@ test("HTTP: only same-origin JSON requests reach the API; foreign Host headers a
     const vendor = await req({ method: "GET", path: "/vendor/codemirror.js" });
     assert.equal(vendor.status, 200);
   } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test("HTTP: large API replies are gzipped when the client accepts it; small ones and other clients get plain JSON", async () => {
+  const { startStudio } = require("../dist");
+  const zlib = require("zlib");
+  const http = require("http");
+  const server = await startStudio(ds, { port: 0, host: "127.0.0.1" });
+  const { port } = server.address();
+  const post = (body, headers = {}) =>
+    new Promise((resolve, reject) => {
+      const r = http.request({ host: "127.0.0.1", port, method: "POST", path: "/api", headers: { "content-type": "application/json", ...headers } }, (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve({ headers: res.headers, raw: Buffer.concat(chunks) }));
+      });
+      r.on("error", reject);
+      r.end(JSON.stringify(body));
+    });
+  const text = "typeorm studio ".repeat(2000); // 30 000 characters
+  const big = { procedure: "raw", sql: `SELECT '${text}' AS s` };
+  try {
+    const packed = await post(big, { "accept-encoding": "gzip, deflate, br" });
+    assert.equal(packed.headers["content-encoding"], "gzip");
+    assert.match(packed.headers.vary, /accept-encoding/i);
+    assert.ok(packed.raw.length < text.length / 10, `${packed.raw.length} bytes`);
+    const r = JSON.parse(zlib.gunzipSync(packed.raw).toString());
+    assert.equal(r.ok, true, JSON.stringify(r.error));
+    assert.equal(JSON.stringify(r).includes(text), true);
+    const plain = await post(big);
+    assert.equal(plain.headers["content-encoding"], undefined);
+    assert.equal(JSON.parse(plain.raw.toString()).ok, true);
+    const small = await post({ procedure: "count" }, { "accept-encoding": "gzip" });
+    assert.equal(small.headers["content-encoding"], undefined);
+    assert.equal(JSON.parse(small.raw.toString()).ok, true);
+  } finally {
     server.close();
   }
 });
