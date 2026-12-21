@@ -2764,6 +2764,7 @@
   }
   async function openSqlWith(sql) {
     if (!leaveObjects()) return;
+    sqlFileName = null;
     // the editor's text is replaced: keep it in the history
     const draft = String(store.get(draftKey(), "")).trim();
     const kept = store.get(historyKey(), []);
@@ -2774,6 +2775,53 @@
     await ensureEditor();
     editor.setValue(sql);
     store.set(draftKey(), sql);
+  }
+  /* ---------- SQL files: open, drop, download ---------- */
+  const FILE_MAX = 5 * 1024 * 1024;
+  let sqlFileName = null; // the file last opened, so a download keeps its name
+  const sqlFileExt = () => (isMongo() ? ".js" : ".sql");
+  function pickSqlFile() {
+    const f = $("#sql-file");
+    f.accept = isMongo() ? ".js,.txt,.json,text/javascript,text/plain" : ".sql,.txt,.ddl,application/sql,text/plain";
+    f.value = "";
+    f.click();
+  }
+  async function openSqlFile(file) {
+    if (!file) return;
+    if (file.size > FILE_MAX) { toast(`${file.name} is larger than 5 MB; open it with a database tool instead`, true); return; }
+    const text = await file.text();
+    if (text.includes("\u0000")) { toast(`${file.name} is not a text file`, true); return; }
+    await openSqlWith(text);
+    sqlFileName = file.name;
+    toast(`Opened ${file.name}`);
+  }
+  function saveSqlFile() {
+    if (!editor) return;
+    const name = sqlFileName || (isMongo() ? "query.js" : "query.sql");
+    download(/\.\w+$/.test(name) ? name : name + sqlFileExt(), editor.getValue(), isMongo() ? "text/javascript" : "application/sql");
+    toast(`Downloaded ${name}`);
+  }
+  function wireSqlFiles() {
+    $("#sql-open").onclick = pickSqlFile;
+    $("#sql-save").onclick = saveSqlFile;
+    $("#sql-file").addEventListener("change", (e) => openSqlFile(e.target.files[0]));
+    const view = $("#view-sql");
+    const hasFile = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+    // capture: the editor would otherwise take the drop
+    view.addEventListener("dragover", (e) => { if (!hasFile(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; view.classList.add("dropping"); }, true);
+    view.addEventListener("dragleave", (e) => { if (!view.contains(e.relatedTarget)) view.classList.remove("dropping"); });
+    view.addEventListener("drop", (e) => {
+      view.classList.remove("dropping");
+      if (!hasFile(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openSqlFile(e.dataTransfer.files[0]);
+    }, true);
+    document.addEventListener("keydown", (e) => {
+      if (S.view !== "sql" || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "s") return;
+      e.preventDefault(); // not the browser's "Save page"
+      saveSqlFile();
+    });
   }
   function renderHistory() {
     const h = store.get(historyKey(), []);
@@ -3479,6 +3527,7 @@
     $("#sql-run").onclick = runSql;
     $("#sql-export").onclick = exportCsv;
     $("#sql-history").onclick = openHistoryMenu;
+    wireSqlFiles();
 
     $("#console-clear").onclick = () => { S.log = []; renderConsole(); };
     $("#q-reset").onclick = () => loadInsights(true);
