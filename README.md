@@ -71,6 +71,8 @@ edits and filters them as ObjectIds.
   grouped lists (comparison, text, list, null checks). Each filter becomes a
   **pill** with column, operator, value, ✓ and ✕. Click the join between two
   pills to switch it between AND and OR.
+  - **Is empty** / **Is not empty** treat NULL and `''` alike for text (on
+    MongoDB also a missing field). For other types they mean Is null / Is not null.
   - **SQL WHERE clause** pills take a raw expression.
 - **Search** across text columns, with matches highlighted. A slow search is
   cancelled after 5 s.

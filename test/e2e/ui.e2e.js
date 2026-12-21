@@ -107,6 +107,29 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/of 56 rows/.test(await counter()), await counter());
   });
 
+  await step("filter: Is empty / Is not empty need no value and split the rows", async () => {
+    const pick = async (op) => {
+      await page.click("#filter-btn");
+      await page.keyboard.type("body");
+      await page.keyboard.press("Enter");
+      await page.keyboard.type(op);
+      await page.keyboard.press("Enter");
+      await settle(500);
+      return Number(/of (\d+) rows/.exec(await counter())[1]);
+    };
+    const total = Number(/of (\d+) rows/.exec(await counter())[1]);
+    const empty = await pick("is empty");
+    assert(!(await page.locator(".pill .val").count()), "no value box");
+    assert(empty > 0 && empty < total, `empty ${empty} of ${total}`);
+    await page.locator(".pill .remove").click();
+    await settle(400);
+    const filled = await pick("is not empty");
+    assert(empty + filled === total, `${empty} + ${filled} = ${total}`);
+    await page.locator(".pill .remove").click();
+    await settle(400);
+    assert(new RegExp(`of ${total} rows`).test(await counter()), await counter());
+  });
+
   await step("filter: SQL WHERE clause pill", async () => {
     await page.click("#filter-btn");
     await page.keyboard.type("sql where");

@@ -8,6 +8,9 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- **Is empty** / **Is not empty** filters: NULL or `''` for text columns (and a
+  missing field on MongoDB), with no value to type. Before, that took two filters
+  joined with OR.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
