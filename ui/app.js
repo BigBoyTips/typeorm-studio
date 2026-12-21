@@ -1724,13 +1724,22 @@
   function openColumnsMenu() {
     const all = allGridColumns();
     const m = $("#menu");
+    const label = (gc) => (gc.col ? gc.col.name : gc.rel.name);
+    // wide tables get a filter box; it survives redraws (and keeps focus) because only the list is rebuilt
+    const find = all.length > 8 ? el("input", { type: "text", id: "columns-find", placeholder: "Find a column", "aria-label": "Find a column", autocomplete: "off", spellcheck: "false" }) : null;
+    const listBox = el("div", { class: "m-list" });
+    const head = el("div", { class: "m-group" });
+    const actions = el("div", { class: "m-list" });
+    const matches = () => {
+      const q = find ? find.value.trim().toLowerCase() : "";
+      return q ? all.filter((gc) => label(gc).toLowerCase().includes(q)) : all;
+    };
     const draw = () => {
       const hidden = hiddenKeys().filter((k) => all.some((c) => c.key === k));
-      m.replaceChildren(el("div", { class: "m-items" },
-        el("div", { class: "m-group", text: hidden.length ? `${hidden.length} of ${all.length} columns hidden` : "Columns" }),
-        canJoin() && joinableRelations(T()).length ? el("button", { class: "m-item", onclick: () => openJoinMenu() }, ico("link"), el("span", { text: "Join related columns…" }), el("span", { class: "hint", text: joinKeys().length ? `${joinKeys().length} joined` : "LEFT JOIN" })) : null,
-        canJoin() && joinableRelations(T()).length ? el("div", { class: "m-sep" }) : null,
-        all.map((gc) => el("label", { class: "m-item m-check" },
+      const shown = matches();
+      const filtered = shown.length < all.length;
+      head.textContent = hidden.length ? `${hidden.length} of ${all.length} columns hidden` : "Columns";
+      listBox.replaceChildren(...(shown.length ? shown.map((gc) => el("label", { class: "m-item m-check" },
           el("input", { type: "checkbox", checked: !hidden.includes(gc.key), "aria-label": `Show ${gc.col ? gc.col.name : gc.rel.name}`, onchange: (e) => {
             const next = e.target.checked ? hidden.filter((k) => k !== gc.key) : [...hidden, gc.key];
             if (next.length >= all.length) { e.target.checked = true; toast("At least one column has to stay visible", true); return; }
@@ -1738,14 +1747,34 @@
             draw();
           } }),
           el("span", { text: gc.col ? gc.col.name : gc.rel.name }),
-          el("span", { class: "hint", text: gc.joined ? `joined · ${gc.col.dbType || gc.col.type}` : gc.col ? (gc.col.dbType || gc.col.type) : `› ${gc.rel.target}` }))),
-        el("div", { class: "m-sep" }),
+          el("span", { class: "hint", text: gc.joined ? `joined · ${gc.col.dbType || gc.col.type}` : gc.col ? (gc.col.dbType || gc.col.type) : `› ${gc.rel.target}` })))
+        : [el("div", { class: "m-empty", text: "No column matches" })]));
+      actions.replaceChildren(
+        filtered && shown.length ? el("button", { class: "m-item", id: "columns-only", onclick: () => { setHidden(all.filter((gc) => !shown.includes(gc)).map((gc) => gc.key)); draw(); find.focus(); } }, ico("eye"), el("span", { text: `Show only ${shown.length === 1 ? "this column" : `these ${shown.length} columns`}` })) : null,
         el("button", { class: "m-item", disabled: !hidden.length, onclick: () => { setHidden([]); draw(); } }, ico("eye"), el("span", { text: "Show all columns" })),
-        el("button", { class: "m-item", disabled: !Object.keys(S.widths[S.table] || {}).length, onclick: () => { closeFloating(); resetWidths(); } }, ico("fitcols"), el("span", { text: "Reset column widths" }))));
+        el("button", { class: "m-item", disabled: !Object.keys(S.widths[S.table] || {}).length, onclick: () => { closeFloating(); resetWidths(); } }, ico("fitcols"), el("span", { text: "Reset column widths" })));
     };
+    if (find) {
+      find.addEventListener("input", draw);
+      find.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape" || !find.value) return;
+        e.preventDefault();
+        e.stopPropagation(); // first Escape clears the box, the next closes the menu
+        find.value = "";
+        draw();
+      });
+    }
+    m.replaceChildren(find ? el("div", { class: "m-search" }, ico("search"), find) : "", el("div", { class: "m-items" },
+      head,
+      canJoin() && joinableRelations(T()).length ? el("button", { class: "m-item", onclick: () => openJoinMenu() }, ico("link"), el("span", { text: "Join related columns…" }), el("span", { class: "hint", text: joinKeys().length ? `${joinKeys().length} joined` : "LEFT JOIN" })) : null,
+      canJoin() && joinableRelations(T()).length ? el("div", { class: "m-sep" }) : null,
+      listBox,
+      el("div", { class: "m-sep" }),
+      actions));
     draw();
     floatingOnClose = null;
     place(m, $("#columns-btn"), { width: 320 });
+    if (find) find.focus();
   }
 
   /**
