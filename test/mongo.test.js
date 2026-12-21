@@ -23,6 +23,7 @@ const Book = new EntitySchema({
     tags: { type: "array", nullable: true },
     meta: { type: "json", nullable: true },
     created: { type: Date, createDate: true },
+    due: { type: "date", nullable: true },
     updated: { type: Date, updateDate: true },
   },
   embeddeds: { publisher: { schema: AddressSchema } },
@@ -71,6 +72,11 @@ test("introspect: ObjectId key, dotted embedded paths, Mongo capabilities", { sk
   assert.equal(id.isManaged, true);
   assert.ok(book.columns.some((c) => c.name === "publisher.city"));
   assert.equal(book.columns.find((c) => c.name === "kind").group, "enum");
+  // BSON dates are timestamps: the UI shows them in local time and edits date and time
+  for (const name of ["created", "due"]) {
+    const c = book.columns.find((x) => x.name === name);
+    assert.deepEqual([c.type, c.group, c.dbType], ["datetime", "datetime", "date"], name);
+  }
   assert.deepEqual(book.relations, []);
   assert.equal(r.capabilities.queryLanguage, "mongodb");
   assert.equal(r.capabilities.insights, false);
@@ -154,6 +160,8 @@ test("insert (defaults + managed dates), update through the entity, delete", { s
   assert.equal(up.rows[0]["publisher.zip"], "00100");
   assert.equal(up.rows[0]["publisher.city"], "Rome", "sibling embedded field kept");
   assert.equal(up.rows[0].meta, null);
+  const due = await call({ procedure: "update", table: "Book", updates: [{ row: { _id: id }, changes: { due: "2026-05-01T10:30:15.250Z" } }] });
+  assert.equal(new Date(due.rows[0].due).toISOString(), "2026-05-01T10:30:15.250Z", "time of day kept");
   assert.ok(up.rows[0].updated > row.updated, "updateDate bumped");
 
   await assert.rejects(call({ procedure: "update", table: "Book", updates: [{ row: { _id: id }, changes: { pages: "x" } }] }), /not a number/);
