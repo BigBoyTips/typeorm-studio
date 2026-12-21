@@ -4,6 +4,10 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  glob: '>=14.0.6'
+  minimatch: '>=11.0.8'
+
 importers:
 
   .:
