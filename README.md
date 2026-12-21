@@ -258,8 +258,8 @@ every start and keeps other programs and users on your machine out of Studio.
 
 | Flag | |
 |---|---|
-| `-d, --dataSource <path>` | File that exports a `DataSource` (default or named export), as with the TypeORM CLI |
-| `-p, --port <n>` | Port (default `5555`) |
+| `-d, --dataSource <path>` | File that exports a `DataSource` (default, named or `module.exports = …`), as with the TypeORM CLI |
+| `-p, --port <n>` | Port. Without it, Studio uses `5555` or, if that is taken (say, by another Studio), the next free port up to `5564`, and says so. A port you give is used as is, or Studio stops with a clear message. `0` picks any free port. |
 | `--host <host>` | Bind address (default `127.0.0.1`). Studio warns when this is not a loopback address. |
 | `--allowed-host <name>` | Also answer to this host name (repeatable, or comma-separated). `localhost`, `*.localhost` and IP addresses always work; `.example.com` also allows its subdomains. See [Security](#security). |
 | `--read-only` | Disable edits, SQL filters, the SQL view, and creating, editing, dropping and running database objects |
