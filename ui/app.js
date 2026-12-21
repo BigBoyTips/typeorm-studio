@@ -327,12 +327,14 @@
     const ms = d.getMilliseconds();
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}${ms ? "." + String(ms).padStart(3, "0") : ""}`;
   }
+  /** A boolean cell's value is true: a real true or 1, or text the server reads as true (TRUE, yes, on…, staged by a paste or import). */
+  const isTrue = (v) => v === true || v === 1 || (typeof v === "string" && /^\s*(true|t|1|yes|y|on)\s*$/i.test(v));
   function format(c, v) {
     if (v === null || v === undefined) return el("span", { class: "null", text: "NULL" });
     const d = asDate(c, v);
     if (d) return el("span", {}, highlight(localStamp(d)));
     if (v && typeof v === "object" && "$binary" in v) return el("span", { class: "null", text: `<binary ${atob(v.$binary).length} bytes>` });
-    if ((c && c.group === "boolean") || typeof v === "boolean") return String(v === true || v === 1 || v === "1" || v === "true" || v === "t");
+    if ((c && c.group === "boolean") || typeof v === "boolean") return String(isTrue(v));
     const text = typeof v === "object" ? JSON.stringify(v) : String(v);
     return el("span", {}, highlight(text));
   }
@@ -1599,7 +1601,7 @@
     if (k === " " && !mod && gc && gc.col && gc.col.group === "boolean" && cellEditable(dr, gc)) {
       e.preventDefault();
       const cur = cellValue(dr, gc.col.name);
-      setCell(dr, gc.col.name, !(cur === true || cur === 1));
+      setCell(dr, gc.col.name, !isTrue(cur));
       render();
       return;
     }
