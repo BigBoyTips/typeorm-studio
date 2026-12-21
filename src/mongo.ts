@@ -48,14 +48,16 @@ interface MongoLib {
 
 /** Cursor-returning reads, write methods and scalar reads the console understands. */
 const CURSOR_METHODS = new Set(["find", "aggregate"]);
-const CHAIN_METHODS = new Set(["sort", "skip", "limit", "project", "projection", "maxTimeMS", "toArray", "pretty", "batchSize", "hint", "collation", "comment"]);
+const CHAIN_METHODS = new Set(["sort", "skip", "limit", "project", "projection", "maxTimeMS", "toArray", "pretty", "batchSize", "hint", "collation", "comment", "explain"]);
 const COLLECTION_METHODS = new Set([
   "find", "findOne", "aggregate", "countDocuments", "estimatedDocumentCount", "distinct",
   "insertOne", "insertMany", "updateOne", "updateMany", "replaceOne", "deleteOne", "deleteMany",
   "findOneAndUpdate", "findOneAndReplace", "findOneAndDelete", "bulkWrite",
   "createIndex", "dropIndex", "indexes", "listIndexes", "drop", "rename",
 ]);
-const DB_METHODS = new Set(["runCommand", "getCollectionNames", "stats", "createCollection", "adminCommand"]);
+const DB_METHODS = new Set(["runCommand", "getCollectionNames", "getCollectionInfos", "getName", "stats", "createCollection", "adminCommand"]);
+/** mongosh spellings that are other names for supported calls. */
+const COLLECTION_ALIASES: Record<string, string> = { count: "countDocuments", getIndexes: "indexes" };
 const MAX_RAW_ROWS = 1000;
 /** Server-side JavaScript is never accepted in filter-bar queries. */
 const FORBIDDEN_OPERATORS = new Set(["$where", "$function", "$accumulator"]);
@@ -548,7 +550,7 @@ export class MongoStudioAdapter {
   /* ---------- query console (mongosh subset) ---------- */
 
   private parse(text: string): ShellCommand[] {
-    const commands = parseShell(text, this.bson);
+    const commands = parseShell(text, this.bson).map((c) => this.normalize(c));
     for (const c of commands) {
       if (c.collection === null && !DB_METHODS.has(c.method)) {
         throw new ShellParseError(`Unsupported database method db.${c.method}() (try ${[...DB_METHODS].join(", ")})`, c.from, c.to);
@@ -556,13 +558,30 @@ export class MongoStudioAdapter {
       if (c.collection !== null && !COLLECTION_METHODS.has(c.method)) {
         throw new ShellParseError(`Unsupported collection method .${c.method}()`, c.from, c.to);
       }
-      for (const link of c.chain) {
+      c.chain.forEach((link, i) => {
         if (!CURSOR_METHODS.has(c.method) || !CHAIN_METHODS.has(link.name)) {
           throw new ShellParseError(`.${link.name}() can't follow .${c.method}()`, link.from, link.from + link.name.length);
         }
-      }
+        if (link.name === "explain" && i !== c.chain.length - 1) {
+          throw new ShellParseError(".explain() must come last", link.from, link.from + link.name.length);
+        }
+      });
     }
     return commands;
+  }
+
+  /**
+   * mongosh forms with another name here: count() and getIndexes() on a collection, and
+   * find(filter).count(), which counts the whole match like mongosh (skip and limit don't apply).
+   */
+  private normalize(c: ShellCommand): ShellCommand {
+    if (c.collection === null) return c;
+    if (COLLECTION_ALIASES[c.method]) return { ...c, method: COLLECTION_ALIASES[c.method] };
+    const last = c.chain[c.chain.length - 1];
+    if (c.method === "find" && last && last.name === "count") {
+      return { ...c, method: "countDocuments", args: [c.args[0] ?? {}], chain: [] };
+    }
+    return c;
   }
 
   async raw(sql: string) {
@@ -597,6 +616,12 @@ export class MongoStudioAdapter {
           const rows = list.map((x) => ({ name: x.name })).sort((a, b) => a.name.localeCompare(b.name));
           return { rows, rowCount: rows.length };
         }
+        case "getCollectionInfos": {
+          const rows = (await db.listCollections((c.args[0] as Doc) ?? {}).toArray()) as Doc[];
+          return { rows, rowCount: rows.length };
+        }
+        case "getName":
+          return { rows: [{ name: (db as unknown as { databaseName: string }).databaseName }], rowCount: 0 };
         case "stats":
           return { rows: [await db.command({ dbStats: 1 })], rowCount: 0 };
         case "createCollection":
@@ -620,6 +645,11 @@ export class MongoStudioAdapter {
       let limited = false;
       for (const link of c.chain) {
         if (link.name === "toArray" || link.name === "pretty") continue;
+        if (link.name === "explain") {
+          // the query plan instead of the documents (verbosity as in mongosh, default queryPlanner)
+          const plan = await (cursor as unknown as { explain(v?: unknown): Promise<Doc> }).explain(link.args[0] ?? "queryPlanner");
+          return { rows: [plan], rowCount: 0 };
+        }
         const name = link.name === "projection" ? "project" : link.name;
         if (name === "limit") limited = true;
         const fn = (cursor as unknown as Record<string, (...a: unknown[]) => Cursor>)[name];

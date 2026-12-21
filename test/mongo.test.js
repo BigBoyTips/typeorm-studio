@@ -182,6 +182,28 @@ test("query console runs mongosh-style commands", { skip }, async () => {
   assert.equal((await ro({ procedure: "raw", sql: "db.book.deleteMany({})" })).ok, false);
 });
 
+test("query console: mongosh aliases, explain() and database helpers", { skip }, async () => {
+  const raw = (sql) => call({ procedure: "raw", sql });
+  assert.deepEqual((await raw("db.book.count({ published: true })")).rows, [{ count: 15 }]);
+  // like mongosh, cursor.count() counts the whole match: skip and limit don't apply
+  assert.deepEqual((await raw("db.book.find({ published: true }).limit(2).count()")).rows, [{ count: 15 }]);
+  assert.deepEqual((await raw("db.book.find().count()")).rows, [{ count: 30 }]);
+  const ix = await raw("db.book.getIndexes()");
+  assert.ok(ix.rows.some((r) => r.name === "_id_"), JSON.stringify(ix.rows));
+  const plan = await raw("db.book.find({ pages: { $gt: 100 } }).sort({ pages: 1 }).explain()");
+  assert.equal(plan.rows.length, 1);
+  assert.ok(plan.rows[0].queryPlanner, Object.keys(plan.rows[0]).join(","));
+  const aggPlan = await raw(`db.book.aggregate([{ $match: { published: true } }]).explain("queryPlanner")`);
+  assert.equal(aggPlan.rows.length, 1);
+  await assert.rejects(raw("db.book.find().explain().limit(1)"), /explain\(\) must come last/);
+  await assert.rejects(raw("db.book.aggregate([]).count()"), /can't follow/);
+  const name = (await raw("db.getName()")).rows[0].name;
+  assert.ok(typeof name === "string" && name.length > 0);
+  const infos = await raw(`db.getCollectionInfos({ name: "book" })`);
+  assert.deepEqual(infos.rows.map((r) => r.name), ["book"]);
+  assert.deepEqual((await call({ procedure: "sql-lint", sql: "db.book.find().count();\ndb.book.getIndexes()" })).diagnostics, []);
+});
+
 test("lint reports parse errors with positions without contacting the server", { skip }, async () => {
   assert.deepEqual((await call({ procedure: "sql-lint", sql: "db.book.find({ a: 1 })" })).diagnostics, []);
   const sql = "db.book.find({ a: 1 });\ndb.book.find({ a: })";
