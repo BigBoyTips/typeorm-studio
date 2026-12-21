@@ -88,7 +88,8 @@ edits and filters them as ObjectIds.
 - **Spreadsheet keys**: arrow keys, Home/End and PageUp/PageDown move
   between cells. Tab moves out of the grid (inside an open editor it saves and
   moves to the next cell). Typing or Enter starts an edit, Space flips true/false,
-  Delete sets NULL, and Shift+arrows select a range. **Ctrl/⌘+C** and
+  Delete sets NULL, and Shift with any of those keys selects a range;
+  **Ctrl/⌘+A** selects every loaded cell. **Ctrl/⌘+C** and
   **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets.
 - **Rows**: click the left gutter (a checkbox appears on hover) to select a
   row; Shift+click selects a range.
