@@ -722,3 +722,7 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
   .ob-args { grid-template-columns: minmax(0, 1fr) 104px; }
   .ob-arg-name { grid-column: 1 / -1; }
 }
+
+/* summary of a selected range of cells, in the pager bar */
+.sel-stats { padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-3); color: var(--fg-2); font: 12px var(--sans); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46vw; cursor: copy; }
+.sel-stats:hover { border-color: var(--border-2); color: var(--fg); }

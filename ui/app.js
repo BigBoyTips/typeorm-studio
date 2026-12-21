@@ -990,7 +990,38 @@
       if (f) focused = td;
     });
     focused?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    renderSelectionSummary();
     renderRowPanel();
+  }
+  /**
+   * Like a spreadsheet's status bar: for a range of cells (Shift+arrows or Shift+click), how many
+   * cells and values it holds and, over its numbers, the sum, average, min and max.
+   * Click it to copy the figures.
+   */
+  function renderSelectionSummary() {
+    const out = $("#sel-stats");
+    if (!out) return;
+    const range = selectionRange();
+    if (!range || (range.r1 === range.r2 && range.c1 === range.c2)) { out.classList.add("hidden"); out.textContent = ""; return; }
+    let cells = 0, values = 0;
+    const nums = [];
+    forEachCellInSelection((dr, gc) => {
+      cells++;
+      const v = cellValue(dr, gc.col.name);
+      if (v === null || v === undefined || v === "") return;
+      values++;
+      const numeric = gc.col.group === "numeric" || typeof v === "number";
+      const n = typeof v === "number" ? v : numeric && /^\s*-?\d+(\.\d+)?(e[+-]?\d+)?\s*$/i.test(String(v)) ? Number(v) : NaN;
+      if (numeric && Number.isFinite(n)) nums.push(n);
+    });
+    const fmt = (n) => n.toLocaleString(undefined, { maximumFractionDigits: 6 });
+    const parts = [plural(cells, "cell"), plural(values, "value")];
+    if (nums.length) {
+      const sum = nums.reduce((a, b) => a + b, 0);
+      parts.push(`Sum ${fmt(sum)}`, `Avg ${fmt(sum / nums.length)}`, `Min ${fmt(Math.min(...nums))}`, `Max ${fmt(Math.max(...nums))}`);
+    }
+    out.textContent = parts.join(" · ");
+    out.classList.remove("hidden");
   }
   function revealRow(r) {
     const wrap = $("#grid-wrap");
@@ -3460,6 +3491,7 @@
     $("#views-btn").onclick = () => T() && openViewsMenu();
     $("#columns-btn").onclick = () => T() && openColumnsMenu();
     $("#export-btn").onclick = () => T() && openExportMenu();
+    $("#sel-stats").onclick = () => navigator.clipboard.writeText($("#sel-stats").textContent).then(() => toast("Copied the selection summary"), () => toast("Clipboard is not available here", true));
     $("#import-btn").onclick = () => T() && pickImportFile();
     $("#import-file").addEventListener("change", onImportFile);
     $("#refresh-btn").onclick = () => T() && confirmDiscard() && (resetPending(), load());

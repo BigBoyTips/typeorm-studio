@@ -8,6 +8,9 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- Select a range of cells and the footer sums it up, like a spreadsheet's status
+  bar: how many cells and values, and over the numbers the sum, average, min and
+  max. Click it to copy.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
