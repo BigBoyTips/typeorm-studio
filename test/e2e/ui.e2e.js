@@ -237,6 +237,38 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/table=post/.test(page.url()) && (await page.locator(".pill").count()) === 1, "filtered children");
   });
 
+  await step("table menu (right-click in the sidebar): query in SQL, Visualizer, new tab, copy name", async () => {
+    await go("#table=post&view=table");
+    const pick = async (name, act) => {
+      await page.locator("#tables a", { hasText: new RegExp(`^${name}$`) }).click({ button: "right" });
+      await page.waitForSelector(`#menu [data-act="${act}"]`);
+      assert(await page.evaluate(() => document.activeElement?.closest("#menu") !== null), "menu has focus");
+      await page.click(`#menu [data-act="${act}"]`);
+      await settle(500);
+    };
+    await pick("profile", "sql");
+    await page.waitForFunction(() => /FROM profile\s+LIMIT 100;/.test(document.querySelector("#sql-editor .cm-content")?.innerText || ""));
+    await page.locator("#sql-editor .cm-content").click();
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await page.waitForFunction(() => /rows? ·/.test(document.querySelector("#sql-status").textContent));
+    await pick("tag", "viz");
+    await page.waitForSelector('#erd-panel:not(.hidden)');
+    assert(/tag/.test(await page.textContent("#erd-panel")) && /view=visualizer/.test(page.url()), "tag selected in the diagram");
+    const [popup] = await Promise.all([page.context().waitForEvent("page"), pick("user", "new-tab")]);
+    await popup.waitForLoadState();
+    assert(/table=user/.test(popup.url()) && /view=table/.test(popup.url()), popup.url());
+    await popup.close();
+    await pick("post_tags_tag", "copy-name");
+    assert((await page.evaluate(() => navigator.clipboard.readText())) === "post_tags_tag", "copied");
+    // keyboard: the context-menu key opens it on the focused table; Escape returns focus there
+    await page.locator("#tables a", { hasText: /^post$/ }).focus();
+    await page.keyboard.press("Shift+F10");
+    await page.waitForSelector('#menu [data-act="open"]');
+    await page.keyboard.press("Escape");
+    assert(await page.evaluate(() => document.activeElement?.textContent === "post"), "focus back on the table");
+    await go("#table=post&view=table");
+  });
+
   await step("pagination: next/last/first, page input, page size, infinite scroll", async () => {
     await go("#table=post&view=table");
     await page.click("#pg-next"); await settle(400);
