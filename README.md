@@ -144,7 +144,8 @@ edits and filters them as ObjectIds.
   generated columns and create/update dates are left out, so the database fills
   them in when you save.
 - **Show and hide columns** from the eye menu. The choice is remembered per
-  table, like pinned columns and widths.
+  table, like pinned columns and widths. On wide tables, type to find a
+  column, then **Show only these columns** to hide the rest.
 - **Saved views**: save the current filters, sort, search and hidden columns
   under a name (the dialog lists what will be kept), then reapply them from the **Views** menu. The button shows the
   view you're on. Views are kept per table in the browser's local storage.
