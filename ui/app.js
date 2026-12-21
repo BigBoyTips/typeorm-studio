@@ -740,8 +740,8 @@
     const grid = $("#grid");
     grid.style.width = sum + "px";
 
-    const head = el("tr", {},
-      el("th", { class: "rowsel" }),
+    const head = el("tr", { "aria-rowindex": "1" },
+      el("th", { class: "rowsel", "aria-label": "Row selection" }),
       cols.map((gc, i) => {
         if (gc.rel) {
           return el("th", { class: pinClass(i), style: pinStyle(i), title: `${gc.rel.kind} → ${gc.rel.target}` },
@@ -770,6 +770,13 @@
     const pad = () => el("tr", { class: "vpad", "aria-hidden": "true" }, el("td", { colspan: String(cols.length + 1) }));
     grid.replaceChildren(el("colgroup", {}, widths.map((w) => el("col", { style: { width: w + "px" } }))), el("thead", {}, head), el("tbody", {}, pad(), pad()));
     grid.classList.toggle("selectable", !ro);
+    // Screen readers: only the rows in view exist, so the grid states how many there are and each
+    // row its position; the focused cell is announced through aria-activedescendant (paintFocus).
+    grid.setAttribute("role", "grid");
+    grid.setAttribute("aria-multiselectable", "true");
+    grid.setAttribute("aria-label", T() ? T().tableName : "Rows");
+    grid.setAttribute("aria-rowcount", String(S.total >= 0 ? S.total + S.newRows.length + 1 : -1));
+    grid.setAttribute("aria-colcount", String(cols.length + 1));
     syncHeadCheck();
     renderWindow(...visibleRange(view), true);
     measureRows();
@@ -808,6 +815,7 @@
     const setPad = (tr, h) => { tr.hidden = h <= 0; tr.firstElementChild.style.height = h + "px"; };
     setPad(top, start * rowMetrics.rowH);
     setPad(bottom, (L.drs.length - end) * rowMetrics.rowH);
+    syncActiveCell();
   }
   /** Scrolling: swap rows in and out (browsers send at most one scroll event per frame). */
   function onGridScroll() {
@@ -880,7 +888,7 @@
   const isPreviewed = (r) => panelShown() && panel.mode === "row" && panel.table === S.table && panel.r === r;
   function buildRow(dr, r, range) {
     const { cols } = gridLayout;
-    const tr = el("tr", { "data-r": r }, el("td", { class: "rowsel" }), cols.map((gc, ci) => dataCell(dr, r, gc, ci, range, pinClass(ci), pinStyle(ci))));
+    const tr = el("tr", { "data-r": r, "aria-rowindex": String((S.infinite ? 0 : S.page * S.size) + r + 2) }, el("td", { class: "rowsel" }), cols.map((gc, ci) => dataCell(dr, r, gc, ci, range, pinClass(ci), pinStyle(ci))));
     syncRowState(tr, dr, r);
     return tr;
   }
@@ -889,6 +897,7 @@
     const selected = dr.kind === "row" && S.selected.has(dr.ri);
     // zebra stripes by row number: with rows coming and going, :nth-child would flicker
     tr.className = [dr.kind === "new" ? "new" : selected ? "selected" : "", r % 2 ? "alt" : "", isPreviewed(r) ? "previewed" : ""].filter(Boolean).join(" ");
+    if (selected) tr.setAttribute("aria-selected", "true"); else tr.removeAttribute("aria-selected");
     const rs = tr.firstElementChild;
     rs.title = dr.kind === "new" ? "Remove this new row" : selected ? "Deselect row" : "Select row (Shift: range)";
     const want = dr.kind === "new" ? "−" : selected ? "check" : "";
@@ -948,7 +957,7 @@
     const focused = S.focus && S.focus.r === r && S.focus.c === ci;
     const inRange = range && !focused && r >= range.r1 && r <= range.r2 && ci >= range.c1 && ci <= range.c2;
     // no handlers here: wireGrid listens once on the grid and reads data-r / data-c / data-act
-    const base = { "data-r": r, "data-c": ci, style: pinSt };
+    const base = { "data-r": r, "data-c": ci, style: pinSt, id: focused ? "grid-active-cell" : undefined, "aria-selected": focused || inRange ? "true" : undefined };
     if (gc.rel) {
       return el("td", { ...base, class: [pinCls, focused && "focus", inRange && "in-range"].filter(Boolean).join(" ") },
         dr.kind === "new" ? "" : el("div", { class: "cellwrap" }, el("span", {}), el("button", { class: "go", "data-act": "rel", title: `Show related ${gc.rel.target} rows`, "aria-label": `Show related ${gc.rel.target} rows` }, ico("arrow"))));
@@ -985,12 +994,23 @@
       const r = +td.dataset.r, c = +td.dataset.c;
       const f = !!S.focus && S.focus.r === r && S.focus.c === c;
       const inRange = !!range && !f && r >= range.r1 && r <= range.r2 && c >= range.c1 && c <= range.c2;
-      if (td.classList.contains("focus") !== f) td.classList.toggle("focus", f);
+      if (td.classList.contains("focus") !== f) {
+        td.classList.toggle("focus", f);
+        if (f) td.id = "grid-active-cell"; else td.removeAttribute("id");
+      }
       if (td.classList.contains("in-range") !== inRange) td.classList.toggle("in-range", inRange);
+      if (f || inRange) td.setAttribute("aria-selected", "true"); else td.removeAttribute("aria-selected");
       if (f) focused = td;
     });
+    syncActiveCell();
     focused?.scrollIntoView({ block: "nearest", inline: "nearest" });
     renderRowPanel();
+  }
+  /** The grid's focus holder points screen readers at the focused cell, when it is drawn. */
+  function syncActiveCell() {
+    const wrap = $("#grid-wrap");
+    if (document.getElementById("grid-active-cell")) wrap.setAttribute("aria-activedescendant", "grid-active-cell");
+    else wrap.removeAttribute("aria-activedescendant");
   }
   function revealRow(r) {
     const wrap = $("#grid-wrap");
