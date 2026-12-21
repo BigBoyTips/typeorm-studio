@@ -254,6 +254,24 @@ export class TypeormStudioAdapter {
     };
   }
 
+  /**
+   * A column as something SQL Server can compare and sort. Its legacy text, ntext and xml types (also what
+   * simple-array and simple-json become there) refuse =, <, IN and ORDER BY; nvarchar(max) takes them all.
+   * Everything else is returned as it is.
+   */
+  private comparable({ col, ref }: ColumnRef): string {
+    if (this.dataSource.options.type !== "mssql") return ref;
+    let t: string;
+    try {
+      t = String(this.dataSource.driver.normalizeType(col)).toLowerCase();
+    } catch {
+      return ref;
+    }
+    if (t === "text" || t === "ntext" || t === "xml") return `CAST(${ref} AS NVARCHAR(MAX))`;
+    if (t === "image") return `CAST(${ref} AS VARBINARY(MAX))`;
+    return ref;
+  }
+
   /** Short database type name (Postgres udt-style abbreviations, like Prisma Studio shows). */
   private dbType(c: ColumnMetadata): string {
     let t: string;
@@ -362,7 +380,8 @@ export class TypeormStudioAdapter {
   }
 
   /** Compile one column filter to a parameterised SQL fragment. Column names are validated against metadata. */
-  private condition({ col, ref }: ColumnRef, f: ColumnFilter, counter: { n: number }): [string, ObjectLiteral] {
+  private condition(cr: ColumnRef, f: ColumnFilter, counter: { n: number }): [string, ObjectLiteral] {
+    const { col, ref } = cr;
     const p = `p${counter.n++}`;
     const value = f.value;
     const str = value === null || value === undefined ? "" : String(value);
@@ -393,7 +412,7 @@ export class TypeormStudioAdapter {
       case "in": {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         if (!list.length) return ["1 = 0", {}];
-        return [`${ref} IN (:...${p})`, { [p]: list.map((v) => this.persist(col, this.coerce(col, v))) }];
+        return [`${this.comparable(cr)} IN (:...${p})`, { [p]: list.map((v) => this.persist(col, this.coerce(col, v))) }];
       }
       case "=":
       case "!=":
@@ -402,7 +421,7 @@ export class TypeormStudioAdapter {
       case "<":
       case "<=": {
         const op = f.operator === "!=" ? "<>" : f.operator;
-        return [`${ref} ${op} :${p}`, { [p]: this.persist(col, this.coerce(col, value)) }];
+        return [`${this.comparable(cr)} ${op} :${p}`, { [p]: this.persist(col, this.coerce(col, value)) }];
       }
       default:
         throw new StudioError(`Unsupported operator "${(f as ColumnFilter).operator}"`);
@@ -475,7 +494,7 @@ export class TypeormStudioAdapter {
       if (d.search) this.applySearch(m, qb, d.search, counter, plan, searchJoined);
     };
     const order = (plan: JoinPlan) => {
-      const terms = (d.sortOrder ?? []).map((s) => ({ ref: plan.resolve(s.column).ref, dir: s.direction === "desc" ? ("DESC" as const) : ("ASC" as const) }));
+      const terms = (d.sortOrder ?? []).map((s) => ({ ref: this.comparable(plan.resolve(s.column)), dir: s.direction === "desc" ? ("DESC" as const) : ("ASC" as const) }));
       // Stable pagination: primary keys break ties (and are the order when there is no sort),
       // so rows with equal sort values are never repeated or skipped between pages.
       const sorted = new Set((d.sortOrder ?? []).map((x) => x.column));
