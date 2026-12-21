@@ -722,3 +722,9 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
   .ob-args { grid-template-columns: minmax(0, 1fr) 104px; }
   .ob-arg-name { grid-column: 1 / -1; }
 }
+
+/* auto-refresh: the toolbar button shows the interval while it runs */
+.auto-refresh.on { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, var(--border-2)); background: var(--accent-soft); }
+.auto-refresh .tb-label { font-variant-numeric: tabular-nums; }
+/* while it runs, the interval stays visible even where toolbar labels are hidden */
+.auto-refresh.on .tb-label { display: inline !important; }
