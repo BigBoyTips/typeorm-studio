@@ -78,7 +78,9 @@ edits and filters them as ObjectIds.
   - text: Enter saves, Shift+Enter adds a new line;
   - number: a single-line field that says as you type when the value isn't a
     number (or isn't a whole number, for integer columns);
-  - JSON: checked as you type;
+  - JSON: checked as you type; **Format** (Shift+Alt+F) indents it without
+    rewriting numbers or escapes, and a save that fails puts the caret where
+    the JSON goes wrong;
   - true/false and enum: a pick list;
   - dates: a picker that edits in local time, with **Now**.
   - Every editor has **Esc** to cancel and **Set NULL** for nullable columns.
