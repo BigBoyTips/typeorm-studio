@@ -1053,6 +1053,15 @@
       if (dr && gc && cellEditable(dr, gc)) beginEdit(r, c);
     });
     $("#grid-wrap").addEventListener("scroll", onGridScroll, { passive: true });
+    $("#grid").addEventListener("contextmenu", (e) => {
+      const th = e.target.closest("thead th");
+      if (!th || !gridLayout || e.shiftKey) return; // Shift+right-click keeps the browser's own menu
+      const i = [...th.parentElement.children].indexOf(th) - 1;
+      const gc = gridLayout.cols[i];
+      if (!gc) return;
+      e.preventDefault();
+      openHeaderMenu(gc, th);
+    });
   }
 
   /* ---------- row preview (right-hand panel) ---------- */
@@ -2126,6 +2135,59 @@
   }
 
   /* ---------- sort / relations ---------- */
+  /** Sets one column's place in the sort: dir "asc", "desc" or null (out of the sort). */
+  function setSort(col, dir, additive) {
+    if (!confirmDiscard()) return;
+    const i = S.sort.findIndex((s) => s.column === col);
+    if (additive) {
+      const rest = S.sort.filter((s) => s.column !== col);
+      if (dir) rest.splice(i < 0 ? rest.length : i, 0, { column: col, direction: dir });
+      S.sort = rest;
+    } else S.sort = dir ? [{ column: col, direction: dir }] : [];
+    S.page = 0;
+    resetPending();
+    writeHash();
+    load({ keepCount: true });
+  }
+  /** Right-click on a column header: sort, filter, pin, fit, hide, copy the name. */
+  function openHeaderMenu(gc, th) {
+    const c = gc.col;
+    const name = gc.rel ? gc.rel.name : c.name;
+    const si = c ? S.sort.findIndex((s) => s.column === c.name) : -1;
+    const dir = si >= 0 ? S.sort[si].direction : null;
+    const others = S.sort.some((s) => !c || s.column !== c.name);
+    const item = (icon, label, fn, extra = {}) => el("button", { class: "m-item", role: "menuitem", ...extra, onclick: () => { closeFloating(); fn(); } }, ico(icon), label);
+    const items = [el("div", { class: "m-group", text: gc.joined ? `${c.joined.path}.${c.joined.column}` : name })];
+    if (c) {
+      items.push(
+        item("up", "Sort ascending", () => setSort(c.name, "asc"), { class: "m-item" + (dir === "asc" && S.sort.length === 1 ? " cur" : ""), "data-act": "sort-asc" }),
+        item("down", "Sort descending", () => setSort(c.name, "desc"), { class: "m-item" + (dir === "desc" && S.sort.length === 1 ? " cur" : ""), "data-act": "sort-desc" }));
+      if (others) items.push(item("plus", dir ? `Switch to ${dir === "asc" ? "descending" : "ascending"}, keep other sorts` : "Add to sort, ascending", () => setSort(c.name, dir === "asc" ? "desc" : "asc", true), { "data-act": "sort-add" }));
+      if (dir) items.push(item("x", "Remove from sort", () => setSort(c.name, null, true), { "data-act": "sort-clear" }));
+      items.push(el("div", { class: "m-sep" }),
+        item("filter", "Filter by this column…", () => addPill({ kind: "ColumnFilter", id: uid(), column: c.name, operator: null, value: "", after: "and" }), { "data-act": "filter" }));
+    }
+    items.push(el("div", { class: "m-sep" }),
+      item("pin", gc.pinned ? "Unpin column" : "Pin column", () => togglePin(gc.key), { "data-act": "pin" }),
+      item("fit", "Fit width to values", () => fitColumns(gc.key), { "data-act": "fit" }),
+      gc.joined
+        ? item("x", "Remove joined column", () => setJoins(joinKeys().filter((k) => k !== c.name)), { "data-act": "unjoin" })
+        : item("eye", "Hide column", () => setHidden([...hiddenKeys(), gc.key]), { "data-act": "hide" }),
+      item("copy", "Copy name", () => navigator.clipboard.writeText(gc.joined ? c.name : name).then(() => toast(`Copied “${gc.joined ? c.name : name}”`), () => toast("Clipboard is not available here", true)), { "data-act": "copy-name" }));
+    const m = $("#menu");
+    const list = el("div", { class: "m-items", role: "menu", "aria-label": `Column ${name}` }, items);
+    list.addEventListener("keydown", (e) => {
+      const all = [...list.querySelectorAll(".m-item")];
+      const i = all.indexOf(document.activeElement);
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); all[(i + (e.key === "ArrowDown" ? 1 : all.length - 1)) % all.length].focus(); }
+      else if (e.key === "Home" || e.key === "End") { e.preventDefault(); all[e.key === "Home" ? 0 : all.length - 1].focus(); }
+      else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); closeFloating(); $("#grid-wrap").focus({ preventScroll: true }); }
+    });
+    m.replaceChildren(list);
+    floatingOnClose = null;
+    place(m, th, { width: 260 });
+    m.querySelector(".m-item")?.focus();
+  }
   function toggleSort(col, additive) {
     if (!confirmDiscard()) return;
     const i = S.sort.findIndex((s) => s.column === col);
