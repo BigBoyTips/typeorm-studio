@@ -951,7 +951,7 @@
     const base = { "data-r": r, "data-c": ci, style: pinSt };
     if (gc.rel) {
       return el("td", { ...base, class: [pinCls, focused && "focus", inRange && "in-range"].filter(Boolean).join(" ") },
-        dr.kind === "new" ? "" : el("div", { class: "cellwrap" }, el("span", {}), el("button", { class: "go", "data-act": "rel", title: `Show related ${gc.rel.target} rows`, "aria-label": `Show related ${gc.rel.target} rows` }, ico("arrow"))));
+        dr.kind === "new" ? "" : el("div", { class: "cellwrap" }, el("span", {}), el("a", { class: "go", "data-act": "rel", href: relationLink(gc.rel, dr.data), title: `Show related ${gc.rel.target} rows (Ctrl/Cmd+click: new tab)`, "aria-label": `Show related ${gc.rel.target} rows` }, ico("arrow"))));
     }
     const c = gc.col;
     const v = cellValue(dr, c.name);
@@ -968,7 +968,7 @@
     else if (dr.kind === "new" && !set) content = unsetText(c);
     else content = format(c, v);
     if (c.fk && v !== null && v !== undefined && dr.kind === "row") {
-      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("button", { class: "go fk-go", "data-act": "fk", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}` }, ico("arrow"))));
+      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("a", { class: "go fk-go", "data-act": "fk", href: fkLink(c, v), title: `Open ${c.fk.entity} where ${c.fk.column} = ${v} (Ctrl/Cmd+click: new tab)`, "aria-label": `Open referenced ${c.fk.entity}` }, ico("arrow"))));
     } else td.append(content);
     return td;
   }
@@ -1009,7 +1009,7 @@
     const at = (td) => ({ r: +td.dataset.r, c: +td.dataset.c, dr: gridLayout.drs[+td.dataset.r], gc: gridLayout.cols[+td.dataset.c] });
     grid.addEventListener("mousedown", (e) => {
       const td = cellOf(e);
-      if (!td || !gridLayout || e.target.closest("button")) return;
+      if (!td || !gridLayout || e.target.closest("button, a")) return;
       const { r, c } = at(td);
       if (e.shiftKey && S.focus) { S.anchor ||= { ...S.focus }; S.focus = { r, c }; }
       else { S.focus = { r, c }; S.anchor = null; }
@@ -1018,8 +1018,10 @@
     });
     grid.addEventListener("click", (e) => {
       if (!gridLayout) return;
-      const btn = e.target.closest("button[data-act]");
+      const btn = e.target.closest("[data-act]");
       if (btn) {
+        if (newTabClick(e)) return; // the link's own href, in a new tab or window
+        e.preventDefault();
         const { dr, gc } = at(btn.closest("td[data-r]"));
         if (btn.dataset.act === "rel") followRelation(gc.rel, dr.data);
         else followFk(gc.col, cellValue(dr, gc.col.name));
@@ -1048,7 +1050,7 @@
     });
     grid.addEventListener("dblclick", (e) => {
       const td = cellOf(e);
-      if (!td || !gridLayout || e.target.closest("button")) return;
+      if (!td || !gridLayout || e.target.closest("button, a")) return;
       const { r, c, dr, gc } = at(td);
       if (dr && gc && cellEditable(dr, gc)) beginEdit(r, c);
     });
@@ -1101,7 +1103,7 @@
   /** Clicking a row opens its preview, after a moment in which a second click can start editing the cell instead. */
   function previewOnClick(e) {
     clearTimeout(panel.clickTimer);
-    if (panel.open || e.detail > 1 || e.shiftKey || e.ctrlKey || e.metaKey || e.target.closest("button")) return;
+    if (panel.open || e.detail > 1 || e.shiftKey || e.ctrlKey || e.metaKey || e.target.closest("button, a")) return;
     // where the panel is about to appear, wait out a slow double-click: its second click would land on the panel
     const covered = isNarrow() ? e.clientY > window.innerHeight * 0.55 : e.clientX > window.innerWidth - Math.min(store.get("panel-w", 0) || 360, window.innerWidth / 2);
     panel.clickTimer = setTimeout(() => { if (!panel.open && !floatingAnchor && S.view === "table" && S.focus) togglePanelMode("row"); }, covered ? 480 : 250);
@@ -1163,7 +1165,7 @@
     body.replaceChildren(
       el("dl", { class: "rp-fields" }, cols.filter((gc) => gc.col).map((gc) => panelField(dr, gc))),
       links.length ? el("div", { class: "rp-rels" }, el("div", { class: "m-group", text: "Related rows" }),
-        links.map((gc) => el("button", { class: "rp-rel", title: `Show related ${gc.rel.target} rows`, onclick: () => followRelation(gc.rel, dr.data) }, el("span", { text: gc.rel.name }), el("span", { class: "muted small", text: gc.rel.target }), ico("arrow")))) : "");
+        links.map((gc) => el("a", { class: "rp-rel", href: relationLink(gc.rel, dr.data), title: `Show related ${gc.rel.target} rows (Ctrl/Cmd+click: new tab)`, onclick: (e) => { if (newTabClick(e)) return; e.preventDefault(); followRelation(gc.rel, dr.data); } }, el("span", { text: gc.rel.name }), el("span", { class: "muted small", text: gc.rel.target }), ico("arrow")))) : "");
     body.scrollTop = sameRow ? top : 0;
   }
   /** The panel in "table" mode: what the diagram shows for a table, beside its rows. */
@@ -1197,7 +1199,7 @@
           ? el("div", { class: "rp-val rp-edit", role: "button", tabindex: "0", title: "Click to edit", "aria-label": `Edit ${c.name}` }, panelValue(dr, gc, v))
           : el("div", { class: "rp-val" }, panelValue(dr, gc, v)),
         c.fk && v !== null && v !== undefined && dr.kind === "row"
-          ? el("button", { class: "icon-btn sm", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: () => followFk(c, v) }, ico("arrow")) : null));
+          ? el("a", { class: "icon-btn sm", href: fkLink(c, v), title: `Open ${c.fk.entity} where ${c.fk.column} = ${v} (Ctrl/Cmd+click: new tab)`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: (e) => { if (newTabClick(e)) return; e.preventDefault(); followFk(c, v); } }, ico("arrow")) : null));
   }
   /** A value in full: text keeps its line breaks, JSON is indented, timestamps also show UTC. */
   function panelValue(dr, gc, v) {
@@ -2141,10 +2143,28 @@
   }
   const eqFilter = (pairs) => ({ kind: "FilterGroup", id: "root", after: "and", filters: pairs.map(([column, value]) => ({ kind: "ColumnFilter", id: uid(), column, operator: "=", value, after: "and" })) });
   const followFk = (c, value) => openTable(c.fk.entity, { filter: eqFilter([[c.fk.column, value]]) });
+  const relationTarget = (r, row) => r.junction
+    ? [r.junction.entity, eqFilter(r.junction.ownerColumns.map((p) => [p.column, row[p.referencedColumn]]))]
+    : [r.target, eqFilter(r.inverseJoinColumns.map((p) => [p.column, row[p.referencedColumn]]))];
   function followRelation(r, row) {
-    if (r.junction) openTable(r.junction.entity, { filter: eqFilter(r.junction.ownerColumns.map((p) => [p.column, row[p.referencedColumn]])) });
-    else openTable(r.target, { filter: eqFilter(r.inverseJoinColumns.map((p) => [p.column, row[p.referencedColumn]])) });
+    const [id, filter] = relationTarget(r, row);
+    openTable(id, { filter });
   }
+  /** The link a table view with this filter has (as writeHash writes it), for opening it in a new tab. */
+  function tableLink(id, filter) {
+    const t = S.tables.get(id);
+    if (!t) return "#";
+    const p = new URLSearchParams();
+    p.set("schema", schemaOf(t));
+    p.set("table", t.tableName);
+    p.set("view", "table");
+    p.set("filter", JSON.stringify(filter));
+    return "#" + p.toString();
+  }
+  const fkLink = (c, value) => tableLink(c.fk.entity, eqFilter([[c.fk.column, value]]));
+  const relationLink = (r, row) => tableLink(...relationTarget(r, row));
+  /** Ctrl/Cmd, Shift or a middle click on a link: the browser opens it elsewhere, Studio stays. */
+  const newTabClick = (e) => e.ctrlKey || e.metaKey || e.shiftKey || e.button === 1;
 
   /* ---------- filters: column menu + pills ---------- */
   const OPS = [
