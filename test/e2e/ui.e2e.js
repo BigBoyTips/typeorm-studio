@@ -62,6 +62,24 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/table=user/.test(page.url()), page.url());
   });
 
+  await step("sidebar: pin tables to the top, kept after a reload, then unpin", async () => {
+    const names = () => page.$$eval("#tables .t-name", (a) => a.map((x) => x.textContent).join(","));
+    const before = await names();
+    await page.hover('#tables .t-row:has(.t-name:text-is("user"))');
+    await page.click('#tables .t-pin[data-id="User"]');
+    await page.click('#tables .t-pin[data-id="Tag"]');
+    assert((await names()).startsWith("tag,user,"), await names());
+    assert((await page.locator("#tables .t-split").count()) === 1, "separator");
+    assert((await page.getAttribute('#tables .t-pin[data-id="Tag"]', "aria-pressed")) === "true", "pressed");
+    await page.reload();
+    await page.waitForSelector("#tables .t-name");
+    assert((await names()).startsWith("tag,user,"), "after reload: " + (await names()));
+    await page.click('#tables .t-pin[data-id="Tag"]');
+    await page.click('#tables .t-pin[data-id="User"]');
+    assert((await names()) === before, await names());
+    assert((await page.locator("#tables .t-split").count()) === 0, "no separator");
+  });
+
   await step("search expands, highlights matches and clears", async () => {
     await go("#table=post&view=table");
     await page.click("#search-btn");
