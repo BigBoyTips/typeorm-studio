@@ -15,6 +15,15 @@ All notable changes to this project are listed here. The format follows
 - The test suite runs on MariaDB and SQL Server in CI too, and so does the browser
   test.
 
+### Fixed
+
+- The CLI says which database it could not connect to (the host and port, or the
+  URL without its password) and asks whether the server is running when the
+  connection is refused. It no longer prints an empty line when both `::1` and
+  `127.0.0.1` refuse.
+- The CLI warns when no entities were loaded, naming the `entities` patterns
+  and the directory they were resolved from.
+
 ## [2.2.2] - 2026-12-20
 
 ### Fixed

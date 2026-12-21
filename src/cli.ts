@@ -82,6 +82,47 @@ async function loadDataSource(file: string): Promise<DataSource> {
   return ds as DataSource;
 }
 
+/** Where the DataSource points, for messages: host:port, a URL without its password, or a file. */
+function describeTarget(ds: DataSource): string {
+  const o = ds.options as { url?: string; host?: string; port?: number; database?: unknown };
+  if (o.url) {
+    try {
+      const u = new URL(o.url);
+      if (u.password) u.password = "***";
+      return u.toString();
+    } catch {
+      return "";
+    }
+  }
+  if (o.host) return `${o.host}${o.port ? `:${o.port}` : ""}`;
+  return typeof o.database === "string" ? o.database : "";
+}
+
+/**
+ * Connection failures: driver messages say nothing about which database, and Node's
+ * AggregateError (e.g. "localhost" refused on both ::1 and 127.0.0.1) has no message at all.
+ */
+function describeConnectError(e: unknown, ds: DataSource): string {
+  const inner = e instanceof AggregateError ? e.errors : [];
+  const messages = [...new Set(inner.map((x) => (x as Error)?.message).filter(Boolean))];
+  const message = (e as Error)?.message || messages.join("; ") || String(e);
+  const refused = (e as { code?: string })?.code === "ECONNREFUSED" || /ECONNREFUSED/.test(message);
+  const where = describeTarget(ds);
+  return `Could not connect to ${ds.options.type}${where ? ` at ${where}` : ""}: ${message}${refused ? " (is the database server running?)" : ""}`;
+}
+
+/** A DataSource without entities is almost always an `entities` glob that matched nothing. */
+function warnIfNoEntities(ds: DataSource) {
+  if (ds.entityMetadatas.length) return;
+  const option = ds.options.entities;
+  const globs = (Array.isArray(option) ? option : option ? Object.values(option) : []).filter((x): x is string => typeof x === "string");
+  console.warn(
+    globs.length
+      ? `Warning: no entities were loaded. The entities pattern${globs.length > 1 ? "s" : ""} ${globs.map((g) => JSON.stringify(g)).join(", ")} matched no files; relative patterns are resolved from the current directory (${process.cwd()}).`
+      : "Warning: no entities were loaded. Add your entity classes to the DataSource's entities option.",
+  );
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.dataSource) {
@@ -89,7 +130,14 @@ async function main() {
     process.exit(1);
   }
   const ds = await loadDataSource(args.dataSource);
-  if (!ds.isInitialized) await ds.initialize();
+  if (!ds.isInitialized) {
+    try {
+      await ds.initialize();
+    } catch (e) {
+      throw new Error(describeConnectError(e, ds));
+    }
+  }
+  warnIfNoEntities(ds);
   const token = args.token ? createStudioToken() : undefined;
   const server = await startStudio(ds, { port: args.port, host: args.host, readOnly: args.readOnly, allowedHosts: args.allowedHosts, token });
   if (!["127.0.0.1", "localhost", "::1"].includes(args.host)) {
