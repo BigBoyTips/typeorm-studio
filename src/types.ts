@@ -238,12 +238,21 @@ export interface DbObjectParameter {
 export type DbObjectArgument = { value: string | null } | { useDefault: true };
 
 export interface DbObjectRunResult {
-  /** Every result set, in order. */
+  /** Every result set, in order, each with at most `RUN_MAX_ROWS` rows. */
   sets: Record<string, unknown>[][];
+  /** Per result set: whether it had more rows than it holds. */
+  truncated: boolean[];
   /** Output parameters, and a T-SQL procedure's return code. */
   out: { name: string; value: unknown }[];
-  /** Rows changed by the last statement, if the database says so. */
+  /**
+   * Rows changed, if the database says so: by the last statement on MySQL, MariaDB and SQL
+   * Server, by the whole call (triggers included) on PostgreSQL.
+   */
   affected: number | null;
+  /** What the routine reported as it ran: PostgreSQL notices, T-SQL PRINT and RAISERROR messages. */
+  messages: string[];
+  /** Whether its changes were rolled back, as asked with `rollback`. */
+  rolledBack: boolean;
   durationMs: number;
 }
 
@@ -260,6 +269,13 @@ export interface DbObjectDetails extends DbObject {
   edit: DbObjectEdit | null;
   /** A statement to fill in that runs a procedure or function. */
   callSql: string | null;
+  /**
+   * Whether running it may change data. False only where the database enforces it: PostgreSQL
+   * functions that are immutable or stable, and SQL Server functions.
+   */
+  changesData: boolean;
+  /** Whether it can run in a transaction that is rolled back afterwards (`rollback`). */
+  canRollback: boolean;
   /** The statement that drops it, to show before confirming. */
   dropSql: string;
   /** Whether `cascade` (also drop what depends on it) is available. */
@@ -298,6 +314,18 @@ export type StudioRequest =
   | {
       /** Run a procedure or function, with one argument per entry of its `parameters`. */
       procedure: "db-object-run";
+      type: DbObjectType;
+      id: string;
+      args: DbObjectArgument[];
+      /** Run it in a transaction and roll that back, where `canRollback` says it can. */
+      rollback?: boolean;
+      /** Any id the caller picks, to stop the run with `db-object-run-cancel`. */
+      runId?: string;
+    }
+  | { procedure: "db-object-run-cancel"; runId: string }
+  | {
+      /** The statement that runs a procedure or function with these arguments, for the SQL view. */
+      procedure: "db-object-call";
       type: DbObjectType;
       id: string;
       args: DbObjectArgument[];
