@@ -8,6 +8,9 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- `--open` (`-o`) opens Studio in your browser once it is up, with the access
+  token in the link. `$BROWSER` names another program, or `none` to skip it.
+  `--version` (`-v`) prints the version.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
