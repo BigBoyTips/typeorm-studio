@@ -70,7 +70,8 @@ edits and filters them as ObjectIds.
 - **Filters**: pick a column from a searchable menu, then an operator from
   grouped lists (comparison, text, list, null checks). Each filter becomes a
   **pill** with column, operator, value, ✓ and ✕. Click the join between two
-  pills to switch it between AND and OR.
+  pills to switch it between AND and OR. With two or more filters, **Clear all**
+  at the end of the bar removes them all.
   - **SQL WHERE clause** pills take a raw expression.
 - **Search** across text columns, with matches highlighted. A slow search is
   cancelled after 5 s.
