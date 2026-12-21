@@ -1938,9 +1938,21 @@
     m.replaceChildren(el("div", { class: "m-items" },
       el("div", { class: "m-group", text: `Export ${what}` }),
       el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable("csv"); } }, ico("download"), el("span", { text: "CSV" }), el("span", { class: "hint", text: `${T().tableName}.csv` })),
-      el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable("json"); } }, ico("download"), el("span", { text: "JSON" }), el("span", { class: "hint", text: `${T().tableName}.json` }))));
+      el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable("json"); } }, ico("download"), el("span", { text: "JSON" }), el("span", { class: "hint", text: `${T().tableName}.json` })),
+      S.caps.sqlEditor && !isMongo() ? el("div", { class: "m-sep" }) : null,
+      S.caps.sqlEditor && !isMongo() ? el("button", { class: "m-item", id: "open-view-sql", title: "The SELECT this page runs, with its values written in", onclick: () => { closeFloating(); openViewSql(); } }, ico("code"), el("span", { text: "Open this page's query in SQL" })) : null));
     floatingOnClose = null;
     place(m, $("#export-btn"), { width: 300 });
+  }
+  /** The table view's query (this page) in the SQL view, to change and run by hand. */
+  async function openViewSql() {
+    try {
+      const joins = joinKeys();
+      const r = await call("view-sql", { table: S.table, pageIndex: S.infinite ? 0 : S.page, pageSize: S.infinite ? Math.max(S.size, S.rows.length) : S.size, sortOrder: S.sort, filter: S.filter, search: S.search || undefined, joins: joins.length ? joins : undefined });
+      await openSqlWith(r.sql + ";");
+    } catch (e) {
+      toast(e.message, true);
+    }
   }
   function pickImportFile() {
     if (isReadOnly()) return;
