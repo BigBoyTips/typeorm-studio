@@ -15,6 +15,10 @@ const UI_DIR = path.resolve(__dirname, "..", "ui");
 const MAX_BODY = 10 * 1024 * 1024;
 /** How much of an oversized body is read and dropped before the connection is cut. */
 const MAX_DRAIN = 10 * MAX_BODY;
+/** API replies at least this big are gzipped for clients that accept it. */
+const API_GZIP_MIN = 16 * 1024;
+const gzip = (s: string) => new Promise<Buffer>((resolve, reject) => zlib.gzip(s, (e, b) => (e ? reject(e) : resolve(b))));
+const acceptsGzip = (req: http.IncomingMessage) => /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -350,7 +354,19 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
       } catch (e) {
         payload = JSON.stringify({ ok: false, error: { name: "EncodeError", message: `The result can't be sent as JSON: ${(e as Error).message}` } });
       }
-      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", ...NOSNIFF });
+      const headers: Record<string, string> = { "content-type": "application/json", "cache-control": "no-store", vary: "accept-encoding", ...NOSNIFF };
+      // a page of rows, an export or a large SQL result can run to megabytes: worth packing when the
+      // studio is reached over a network or a tunnel. Small replies (most of them) go as they are.
+      if (Buffer.byteLength(payload) >= API_GZIP_MIN && acceptsGzip(req)) {
+        const packed = await gzip(payload).catch(() => null);
+        if (packed) {
+          headers["content-encoding"] = "gzip";
+          res.writeHead(200, headers);
+          res.end(packed);
+          return;
+        }
+      }
+      res.writeHead(200, headers);
       res.end(payload);
       return;
     }
@@ -382,9 +398,9 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
         res.writeHead(304, headers).end();
         return;
       }
-      const gzip = asset.gzip && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
-      const body = gzip ? asset.gzip! : asset.raw;
-      if (gzip) headers["content-encoding"] = "gzip";
+      const packed = asset.gzip && acceptsGzip(req);
+      const body = packed ? asset.gzip! : asset.raw;
+      if (packed) headers["content-encoding"] = "gzip";
       headers["content-length"] = body.length;
       res.writeHead(200, headers);
       res.end(req.method === "HEAD" ? undefined : body);
