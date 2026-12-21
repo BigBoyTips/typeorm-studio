@@ -151,6 +151,9 @@ edits and filters them as ObjectIds.
 - **Export** every row that matches the current filters, search and sort (not
   just the page you see) as CSV or JSON, with all columns. One export stops at
   100,000 rows and says so.
+- **Open this page's query in SQL** (in the Export menu, SQL databases) puts the
+  SELECT behind the page you see, with your filters, search, sort, joined
+  columns and page written in as values, into the SQL view to edit or run.
 - **Import** a CSV, TSV (header row first) or JSON (array of objects) file.
   Headers are matched to columns by database name or property path, and Studio
   lists any it ignores. Rows are added as **draft rows**, so you can review and
@@ -392,6 +395,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `introspect` | none | `{ driver, database, tables[], filterOperators[], capabilities }` |
 | `query` | `table, pageIndex, pageSize, sortOrder?, filter?, search?, joins?, count?` | `{ rows, filteredRowCount, sql, durationMs }` |
 | `export` | `table, sortOrder?, filter?, search?, joins?, limit?` | `{ columns, rows, total, truncated }` (at most 100,000 rows) |
+| `view-sql` | same as `query` | `{ sql }`: the page's SELECT with its values written in; nothing is run (SQL databases) |
 | `insert` | `table, rows[]` | `{ rows }` |
 | `update` | `table, updates[{ row (pk), changes }]` | `{ rows }` |
 | `delete` | `table, rows[] (pk)` | `{ affected }` |

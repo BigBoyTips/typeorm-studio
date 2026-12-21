@@ -130,6 +130,27 @@ test("in / is null / search", async () => {
   assert.equal(s.filteredRowCount, 11); // Book 2, Book 20..29
 });
 
+test("view-sql writes the table view's query with its values in, and it returns the same rows", async () => {
+  const views = [
+    { table: "Book", pageIndex: 1, pageSize: 5, filter: g([f("published", "=", true), f("pages", ">=", 100)]), sortOrder: [{ column: "pages", direction: "desc" }] },
+    { table: "Author", pageIndex: 0, pageSize: 10, filter: g([f("name", "contains", "_%")]) },
+    { table: "Author", pageIndex: 0, pageSize: 10, filter: g([f("name", "=", "O'Brien \\ ? $1 @0", "or"), f("kind", "=", "bot")]) },
+    { table: "Book", pageIndex: 0, pageSize: 50, search: "book 2" },
+    { table: "Book", pageIndex: 0, pageSize: 50, filter: g([f("id", "in", "1, 2, 3")]) },
+    { table: "Book", pageIndex: 0, pageSize: 4, joins: ["author.name"], sortOrder: [{ column: "author.name", direction: "desc" }, { column: "title", direction: "asc" }] },
+  ];
+  for (const v of views) {
+    const want = await call({ procedure: "query", ...v });
+    const { sql } = await call({ procedure: "view-sql", ...v });
+    assert.ok(!/\$\d|@\d\b|\?/.test(sql.replace(/'(?:[^']|'')*'/g, "''")), "no placeholders left: " + sql);
+    const got = await call({ procedure: "raw", sql });
+    assert.deepEqual(got.rows.map((r) => Number(r.id)), want.rows.map((r) => Number(r.id)), `${JSON.stringify(v)}\n${sql}`);
+  }
+  // nothing runs: the Console entry has no statements
+  const r = await createStudioDispatcher(ds)({ procedure: "view-sql", table: "Book", pageIndex: 0, pageSize: 5 });
+  assert.equal(r.queries.length, 0);
+});
+
 test("rejects unknown columns and entities (no SQL injection through identifiers)", async () => {
   await assert.rejects(call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 5, sortOrder: [{ column: "id;drop", direction: "asc" }] }), /Unknown column/);
   await assert.rejects(call({ procedure: "query", table: "sqlite_master", pageIndex: 0, pageSize: 5 }), /Unknown entity/);
