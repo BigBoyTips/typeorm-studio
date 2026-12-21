@@ -368,6 +368,8 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
 .rp-body:focus-visible { outline-offset: -2px; }
 .rp-body[tabindex="-1"] { outline: none; }
 .rp-fields { margin: 0; }
+.rp-find { position: sticky; top: -8px; z-index: 1; width: 100%; margin: 0 0 4px; box-shadow: 0 -8px 0 var(--bg), 0 4px 0 var(--bg); }
+.rp-none { margin: 8px 2px; }
 .rp-field { padding: 7px 0; }
 .rp-field dt { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; padding: 0 2px; font-size: 12px; }
 .rp-field dt .n { font-weight: 600; color: var(--fg-2); overflow-wrap: anywhere; }
