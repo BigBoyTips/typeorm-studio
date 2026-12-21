@@ -341,6 +341,25 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/rows/.test(await page.textContent("#sql-status")), await page.textContent("#sql-status"));
   });
 
+  await step("SQL editor: Ctrl+F opens find & replace in the app's colours, light and dark", async () => {
+    await page.locator("#sql-editor .cm-content").click();
+    await page.keyboard.press("ControlOrMeta+f");
+    await page.waitForSelector("#sql-editor .cm-search");
+    const colours = () => page.evaluate(() => {
+      const bg = (n) => getComputedStyle(n).backgroundColor;
+      return { panel: bg(document.querySelector("#sql-editor .cm-panels")), field: bg(document.querySelector("#sql-editor .cm-search .cm-textfield")), page: bg(document.querySelector(".sql-top")) };
+    });
+    let c = await colours();
+    assert(c.panel === c.page, "light: " + JSON.stringify(c));
+    const theme = await page.evaluate(() => document.documentElement.getAttribute("data-theme"));
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    c = await colours();
+    assert(c.panel === c.page && c.panel !== "rgb(245, 245, 245)", "dark: " + JSON.stringify(c));
+    await page.evaluate((t) => (t ? document.documentElement.setAttribute("data-theme", t) : document.documentElement.removeAttribute("data-theme")), theme);
+    await page.keyboard.press("Escape");
+    assert(!(await page.locator("#sql-editor .cm-search").count()), "Escape closes the panel");
+  });
+
   await step("Queries view shows grouped statements", async () => {
     await openView("queries");
     await page.check("#q-studio");

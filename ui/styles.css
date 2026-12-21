@@ -722,3 +722,24 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
   .ob-args { grid-template-columns: minmax(0, 1fr) 104px; }
   .ob-arg-name { grid-column: 1 / -1; }
 }
+
+/* ---------- CodeMirror's find & replace panel (Ctrl/Cmd+F in an editor) ----------
+   Its stock look is a light grey strip with browser-default controls, also in the dark theme. ":root" outranks
+   the editor's own generated rules, whatever order they load in. */
+:root .cm-editor .cm-panels { background: var(--bg); color: var(--fg); }
+:root .cm-editor .cm-panels-bottom { border-top: 1px solid var(--border); }
+:root .cm-editor .cm-panels-top { border-bottom: 1px solid var(--border); }
+:root .cm-editor .cm-search { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 36px 8px 10px; font-size: 13px; font-family: var(--sans); }
+:root .cm-editor .cm-search br { flex-basis: 100%; content: ""; }
+:root .cm-editor .cm-search .cm-textfield { height: 28px; width: 220px; margin: 0; padding: 0 8px; border: 1px solid var(--border-2); border-radius: 6px; background: var(--bg-2); color: var(--fg); font: inherit; }
+:root .cm-editor .cm-search .cm-textfield:focus { outline: none; border-color: var(--focus); box-shadow: var(--focus-ring); }
+:root .cm-editor .cm-search .cm-button { height: 28px; margin: 0; padding: 0 10px; border: 1px solid var(--border-2); border-radius: 6px; background: var(--bg); background-image: none; color: var(--fg); font: inherit; font-weight: 600; text-transform: capitalize; cursor: pointer; }
+:root .cm-editor .cm-search .cm-button:hover { background: var(--bg-3); border-color: var(--fg); }
+:root .cm-editor .cm-search .cm-button:active { background: var(--bg-3); }
+:root .cm-editor .cm-search label { display: inline-flex; align-items: center; gap: 4px; margin: 0; color: var(--fg-2); font-size: 12px; cursor: pointer; }
+:root .cm-editor .cm-search input[type="checkbox"] { margin: 0; accent-color: var(--accent); }
+:root .cm-editor .cm-search button[name="close"] { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; }
+:root .cm-editor .cm-search button[name="close"]:hover { background: var(--bg-3); color: var(--fg); }
+:root .cm-editor .cm-searchMatch { background: color-mix(in srgb, #f0c674 45%, transparent); outline: 1px solid color-mix(in srgb, #c99a2e 60%, transparent); border-radius: 2px; }
+:root .cm-editor .cm-searchMatch.cm-searchMatch-selected { background: color-mix(in srgb, var(--accent) 40%, transparent); outline-color: var(--accent); }
+:root .cm-editor .cm-selectionMatch { background: color-mix(in srgb, var(--accent) 14%, transparent); }
