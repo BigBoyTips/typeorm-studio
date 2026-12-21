@@ -62,6 +62,9 @@ edits and filters them as ObjectIds.
   - On the right: **Views** (saved views), **Columns**, **Export** and
     **Import**. On a narrow toolbar these shrink to icons.
   - The filter button shows how many filters are applied.
+  - **Auto** (clock button) reloads the rows every 5, 10 or 30 seconds or every
+    minute, to watch a table change. It waits while you have unsaved edits, an
+    editor or menu open, rows selected, or the tab hidden. It always starts off.
 - **Column headers** show `name type`. The type is the database's own name
   (`int4`, `varchar`, `timestamp`, `user_role_enum`…). Headers also show a key
   icon for primary and foreign keys and a red `*` for required columns. On

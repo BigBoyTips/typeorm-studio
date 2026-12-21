@@ -640,6 +640,47 @@
     else render();
   }
 
+  /* ---------- auto-refresh ---------- */
+  // Seconds between reloads of the rows; 0 is off. Not saved: Studio never starts out refreshing by itself.
+  let autoRefreshSec = 0;
+  let autoRefreshTimer = null;
+  const AUTO_REFRESH = [[0, "Off"], [5, "Every 5 seconds"], [10, "Every 10 seconds"], [30, "Every 30 seconds"], [60, "Every minute"]];
+  /** Why a reload would get in the way now, or null. Skipped ticks just wait for the next one. */
+  function autoRefreshBlocked() {
+    if (document.hidden) return "tab hidden";
+    if (S.view !== "table" || !T()) return "not on a table";
+    if (hasPending()) return "unsaved edits";
+    if (floatingAnchor) return "an editor or menu is open";
+    if (S.selected.size) return "rows selected";
+    if (S.infinite && S.rows.length > S.size) return "more rows loaded than one page"; // a reload would drop them
+    if (S.loadingMore) return "loading";
+    return null;
+  }
+  function scheduleAutoRefresh() {
+    clearTimeout(autoRefreshTimer);
+    autoRefreshTimer = autoRefreshSec ? setTimeout(async () => {
+      if (!autoRefreshBlocked()) await load().catch(() => undefined);
+      scheduleAutoRefresh();
+    }, autoRefreshSec * 1000) : null;
+  }
+  function setAutoRefresh(sec) {
+    autoRefreshSec = sec;
+    const btn = $("#auto-refresh-btn");
+    btn.classList.toggle("on", sec > 0);
+    $("#auto-refresh-label").textContent = sec ? (sec < 60 ? `${sec} s` : `${sec / 60} min`) : "Auto";
+    btn.setAttribute("aria-label", sec ? `Auto-refresh: every ${$("#auto-refresh-label").textContent}` : "Auto-refresh: off");
+    scheduleAutoRefresh();
+  }
+  function openAutoRefreshMenu() {
+    openPicker($("#auto-refresh-btn"), {
+      title: "Refresh the rows",
+      items: AUTO_REFRESH.map(([value, label]) => ({ value, label })),
+      current: autoRefreshSec,
+      onPick: setAutoRefresh,
+      minWidth: 220,
+    });
+  }
+
   function render() {
     renderToolbar();
     renderGrid();
@@ -3463,6 +3504,7 @@
     $("#import-btn").onclick = () => T() && pickImportFile();
     $("#import-file").addEventListener("change", onImportFile);
     $("#refresh-btn").onclick = () => T() && confirmDiscard() && (resetPending(), load());
+    $("#auto-refresh-btn").onclick = openAutoRefreshMenu;
 
     const goPage = (p) => { if (!confirmDiscard()) return; const pages = Math.max(1, Math.ceil(S.total / S.size)); S.page = Math.min(pages - 1, Math.max(0, p)); resetPending(); writeHash(); load({ keepCount: true }); };
     $("#pg-first").onclick = () => goPage(0);
