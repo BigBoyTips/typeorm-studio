@@ -182,6 +182,27 @@ test("boolean and date filters use the driver's storage format", async () => {
   assert.equal(future.filteredRowCount, 0);
 });
 
+test("a date on a datetime column means that whole local day", async () => {
+  const n = async (op, value) => (await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 50, filter: g([f("created", op, value)]) })).filteredRowCount;
+  const first = (await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 1, sortOrder: [{ column: "created", direction: "asc" }] })).rows[0];
+  const p = (x) => String(x).padStart(2, "0");
+  const local = (d) => `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  const created = new Date(first.created);
+  const day = local(created);
+  const total = await n("is not null");
+  const onDay = await n("=", day);
+  assert.ok(onDay >= 1, `rows created on ${day}: ${onDay}`);
+  assert.equal(await n("!=", day), total - onDay);
+  assert.equal(await n(">=", day), total, "from the start of the day");
+  assert.equal(await n("<=", day) + (await n(">", day)), total, "<= covers the day, > starts after it");
+  assert.ok((await n("<=", day)) >= onDay);
+  assert.equal(await n("<", day), 0, "nothing before the first row's day");
+  const before = new Date(created.getFullYear(), created.getMonth(), created.getDate() - 1);
+  assert.equal(await n("=", local(before)), 0);
+  // a full timestamp is still compared as a moment
+  assert.equal(await n("=", `${day}T00:00:00.000Z`) <= onDay, true);
+});
+
 test("sql-schema lists tables and columns for autocomplete", async () => {
   const r = await call({ procedure: "sql-schema" });
   assert.equal(r.dialect, DIALECT);

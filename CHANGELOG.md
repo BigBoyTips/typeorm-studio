@@ -15,6 +15,15 @@ All notable changes to this project are listed here. The format follows
 - The test suite runs on MariaDB and SQL Server in CI too, and so does the browser
   test.
 
+### Fixed
+
+- Filtering a datetime column by a plain date found nothing: `createdAt = 2026-01-31`
+  compared against midnight exactly. A date-only value now means that whole local
+  day, the way the grid shows datetimes: `=` matches any time on that day, `!=`
+  any other day, `>` starts after it, `>=` at its start, `<` before it and `<=`
+  includes it. On SQL databases and MongoDB. Full timestamps and `date` columns
+  work as before.
+
 ## [2.2.2] - 2026-12-20
 
 ### Fixed
