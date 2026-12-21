@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import "reflect-metadata";
+import * as fs from "fs";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { DataSource } from "typeorm";
@@ -52,6 +53,22 @@ function parseArgs(argv: string[]) {
   return out;
 }
 
+/**
+ * A load error in one line or two: its message, plus where it happened when Node says so. A syntax error's stack
+ * starts with "file:line" and the code frame; a missing package names the package and the file that wanted it.
+ */
+function describeLoadError(e: unknown): string {
+  if (!(e instanceof Error)) return String(e);
+  const err = e as Error & { code?: string; requireStack?: string[] };
+  if (err.code === "MODULE_NOT_FOUND" || err.code === "ERR_MODULE_NOT_FOUND") {
+    const name = /Cannot find (?:module|package) '([^']+)'/.exec(err.message)?.[1];
+    const from = err.requireStack?.[0];
+    if (name) return `it needs "${name}", which is not installed or not found${from ? ` (required from ${from})` : ""}`;
+  }
+  const at = e instanceof SyntaxError && err.stack ? /^(.+:\d+)\n/.exec(err.stack)?.[1] : undefined;
+  return at ? `${err.name}: ${err.message} (at ${at})` : `${err.name === "Error" ? "" : err.name + ": "}${err.message}`;
+}
+
 /** Same lookup rule as the TypeORM CLI: any exported DataSource instance. */
 async function loadDataSource(file: string): Promise<DataSource> {
   const full = path.resolve(process.cwd(), file);
@@ -67,14 +84,19 @@ async function loadDataSource(file: string): Promise<DataSource> {
       }
     }
   }
+  if (!fs.existsSync(full)) throw new Error(`Data source file not found: ${file} (looked for ${full})`);
   // The one dynamic load in the package: the data-source file the user passed with -d,
   // exactly as the TypeORM CLI does. Nothing else is loaded from a computed path.
   let mod: Record<string, unknown>;
   try {
-    mod = require(full);
+    try {
+      mod = require(full);
+    } catch (e) {
+      if ((e as { code?: string }).code !== "ERR_REQUIRE_ESM") throw e;
+      mod = await import(pathToFileURL(full).href);
+    }
   } catch (e) {
-    if ((e as { code?: string }).code !== "ERR_REQUIRE_ESM") throw e;
-    mod = await import(pathToFileURL(full).href);
+    throw new Error(`Could not load ${file}: ${describeLoadError(e)}`);
   }
   const candidates = [mod.default, ...Object.values(mod)];
   const ds = candidates.find((v) => v instanceof DataSource || (v && (v as DataSource).constructor?.name === "DataSource"));
