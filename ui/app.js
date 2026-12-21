@@ -100,7 +100,8 @@
   /* ================================================================ */
   // Like Prisma Studio, the Console shows data operations; the background drift check is left out.
   const LOGGED = new Set(["introspect", "query", "export", "insert", "update", "delete", "raw", "db-objects", "db-object", "db-object-save", "db-object-run", "db-object-drop"]);
-  async function call(procedure, payload = {}) {
+  /** `quiet`: a lookup Studio makes for itself (a foreign key's label), left out of the Console. */
+  async function call(procedure, payload = {}, { quiet = false } = {}) {
     let body;
     try {
       const res = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure, ...payload }) });
@@ -108,7 +109,7 @@
     } catch (e) {
       body = { ok: false, error: { name: "NetworkError", message: "Studio server is not reachable: " + e.message } };
     }
-    if (LOGGED.has(procedure)) logOp(procedure, body);
+    if (LOGGED.has(procedure) && !quiet) logOp(procedure, body);
     if (!body.ok) {
       const err = new Error(body.error.message);
       err.query = body.error.query;
@@ -1045,6 +1046,9 @@
       const v = cellValue(dr, gc.col.name);
       const d = asDate(gc.col, v);
       td.title = d ? `${localStamp(d)} (local, ${tzLabel()})\n${d.toISOString()} (UTC)` : asText(v, gc.col).slice(0, 400);
+      if (gc.col.fk && dr.kind === "row" && v !== null && v !== undefined) {
+        fkLabel(gc.col, v).then((label) => { if (label && td.isConnected) td.title = `${asText(v, gc.col)} → ${label}`; });
+      }
     });
     grid.addEventListener("dblclick", (e) => {
       const td = cellOf(e);
@@ -1209,6 +1213,11 @@
     if (d) return el("span", { class: "v" }, highlight(localStamp(d)), el("span", { class: "null rp-utc", text: `${d.toISOString()} (UTC)` }));
     const isJson = v !== null && v !== undefined && !(typeof v === "object" && "$binary" in v) && (typeof v === "object" || c.group === "json");
     if (isJson) return el("pre", { class: "v json" }, highlight(typeof v === "string" ? prettyJson(v) : JSON.stringify(v, null, 2)));
+    if (c.fk && dr.kind === "row" && v !== null && v !== undefined) {
+      const line = el("span", { class: "null rp-utc rp-fk" });
+      fkLabel(c, v).then((label) => { if (label) line.textContent = `→ ${label}`; });
+      return el("span", { class: "v" }, format(c, v), line);
+    }
     return el("span", { class: "v" }, format(c, v));
   }
   const panelFieldEl = (key) => $(`#rp-body .rp-field[data-col="${CSS.escape(key)}"] .rp-edit`);
@@ -2085,6 +2094,7 @@
   }
   async function save() {
     const t = T();
+    fkLabels.clear(); // a saved row may be one that a label shows
     const btn = $("#save-btn");
     btn.disabled = true;
     try {
@@ -2141,6 +2151,32 @@
   }
   const eqFilter = (pairs) => ({ kind: "FilterGroup", id: "root", after: "and", filters: pairs.map(([column, value]) => ({ kind: "ColumnFilter", id: uid(), column, operator: "=", value, after: "and" })) });
   const followFk = (c, value) => openTable(c.fk.entity, { filter: eqFilter([[c.fk.column, value]]) });
+  /**
+   * What a foreign key points at, in words: the referenced row's name-like field ("name", "title",
+   * "email"…, else its first other text field), e.g. "user: Donald Knuth". One quiet lookup per
+   * value, cached until the tables are loaded again; null when there is nothing to show.
+   */
+  const fkLabels = new Map();
+  // in order of preference
+  const LABEL_NAMES = [/^(display_?name|full_?name)$/i, /^name$/i, /^title$/i, /^label$/i, /^user_?name$/i, /name$/i, /^(email|slug|code)$/i];
+  function fkLabel(c, value) {
+    const t = S.tables.get(c.fk.entity);
+    if (!t || value === null || value === undefined) return Promise.resolve(null);
+    const key = `${c.fk.entity}|${c.fk.column}|${asText(value)}`;
+    if (!fkLabels.has(key)) {
+      const text = t.columns.filter((x) => x.group === "string" && !x.isPrimary && x.name !== c.fk.column);
+      const pick = LABEL_NAMES.map((re) => text.find((x) => re.test(x.name))).find(Boolean) || text[0];
+      fkLabels.set(key, !pick ? Promise.resolve(null) : call("query", { table: t.id, pageIndex: 0, pageSize: 1, count: false, filter: eqFilter([[c.fk.column, value]]) }, { quiet: true })
+        .then((r) => {
+          const row = r.rows[0];
+          if (!row) return `${t.tableName}: no row with ${c.fk.column} = ${asText(value)}`;
+          const v = row[pick.name];
+          return v === null || v === undefined || v === "" ? null : `${t.tableName}: ${asText(v).slice(0, 120)}`;
+        })
+        .catch(() => null));
+    }
+    return fkLabels.get(key);
+  }
   function followRelation(r, row) {
     if (r.junction) openTable(r.junction.entity, { filter: eqFilter(r.junction.ownerColumns.map((p) => [p.column, row[p.referencedColumn]])) });
     else openTable(r.target, { filter: eqFilter(r.inverseJoinColumns.map((p) => [p.column, row[p.referencedColumn]])) });
@@ -3441,7 +3477,7 @@
     $("#tables-search-btn").onclick = () => { const w = $("#tables-search-wrap"); w.classList.toggle("hidden"); if (!w.classList.contains("hidden")) $("#tables-search").focus(); else { $("#tables-search").value = ""; renderSidebar(); } };
     $("#tables-search").addEventListener("input", renderSidebar);
     $("#tables-search").addEventListener("keydown", (e) => { if (e.key === "Escape") { $("#tables-search").value = ""; $("#tables-search-wrap").classList.add("hidden"); renderSidebar(); } });
-    $("#tables-refresh").onclick = async () => { await bootMeta(); renderSchemas(); renderSidebar(); toast("Tables refreshed"); };
+    $("#tables-refresh").onclick = async () => { fkLabels.clear(); await bootMeta(); renderSchemas(); renderSidebar(); toast("Tables refreshed"); };
 
     $("#search-btn").onclick = () => { $("#search-field").classList.remove("hidden"); $("#search-btn").classList.add("hidden"); $("#search").focus(); };
     const runSearch = debounce(() => { if (!T() || !confirmDiscard()) return; S.search = $("#search").value; S.page = 0; resetPending(); writeHash(); load(); }, 300);

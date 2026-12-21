@@ -107,7 +107,9 @@ edits and filters them as ObjectIds.
   panel: its row count, columns with types and keys, its relations, and the
   tables that reference it. Click a related table to open it.
 - **Relations**: the **→** button in a foreign-key cell (shown when you hover
-  over or focus the row) opens the referenced row. Columns for the "many" side of a relation (for example `posts` on
+  over or focus the row) opens the referenced row. Hovering a foreign key, or
+  previewing its row, names the row it points at (`6 → user: Donald Knuth`),
+  from that row's `name`, `title` or similar text column. Columns for the "many" side of a relation (for example `posts` on
   `user`) have a **→** that opens the related rows, with the filter shown as a
   pill.
 - **Joined columns** (`post LEFT JOIN user`): **Columns → Join related
