@@ -69,8 +69,9 @@ edits and filters them as ObjectIds.
   second sort). Primary keys come first, then columns in alphabetical order.
 - **Filters**: pick a column from a searchable menu, then an operator from
   grouped lists (comparison, text, list, null checks). Each filter becomes a
-  **pill** with column, operator, value, ✓ and ✕. Click the join between two
-  pills to switch it between AND and OR.
+  **pill** with column, operator, value, ✓ and ✕. For boolean and enum
+  columns the value box suggests the values the column can hold. Click the
+  join between two pills to switch it between AND and OR.
   - **SQL WHERE clause** pills take a raw expression.
 - **Search** across text columns, with matches highlighted. A slow search is
   cancelled after 5 s.
