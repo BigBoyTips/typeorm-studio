@@ -109,6 +109,21 @@ test("text operators escape regex/LIKE characters and work on embedded and numer
   assert.equal((await q({ filter: g([f("tags", "contains", "intro")]) })).filteredRowCount, 3, "matches array elements");
 });
 
+test("a date on a date field means that whole local day", { skip }, async () => {
+  const p = (x) => String(x).padStart(2, "0");
+  const local = (d) => `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  const first = (await q({ sortOrder: [{ column: "created", direction: "asc" }] })).rows[0];
+  const created = new Date(first.created);
+  const day = local(created);
+  const count = async (op, v) => (await q({ filter: g([f("created", op, v)]) })).filteredRowCount;
+  const onDay = await count("=", day);
+  assert.ok(onDay >= 1);
+  assert.equal((await count("!=", day)) + onDay, 30);
+  assert.equal(await count(">=", day), 30);
+  assert.equal(await count("<", day), 0);
+  assert.equal(await count("=", local(new Date(created.getFullYear(), created.getMonth(), created.getDate() - 1))), 0);
+});
+
 test("in / is null / ObjectId equality", { skip }, async () => {
   assert.equal((await q({ filter: g([f("pages", "in", "10, 20, 30")]) })).filteredRowCount, 3);
   assert.equal((await q({ filter: g([f("meta", "is null")]) })).filteredRowCount, 29);

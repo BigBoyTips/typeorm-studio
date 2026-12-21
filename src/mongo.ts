@@ -9,6 +9,7 @@ import {
   stringifyDefault,
   typeGroup,
   typeName,
+  wholeDay,
 } from "./adapter";
 import { logStudioOperation } from "./insights";
 import { BsonFactory, parseShell, parseShellValue, ShellCommand, ShellParseError, shellCollection, shellStringify } from "./mongo-shell";
@@ -352,6 +353,19 @@ export class MongoStudioAdapter {
     const value = f.value;
     const str = value === null || value === undefined ? "" : String(value);
     const val = () => this.persist(c, this.coerce(c, value));
+    // MongoDB dates always carry a time: a plain date means that whole (local) day, as the grid shows it
+    const day = ["=", "!=", ">", ">=", "<", "<="].includes(f.operator) ? wholeDay({ name: "datetime", group: this.group(c) }, value) : undefined;
+    if (day) {
+      const range: Record<string, Doc> = {
+        "=": { [path]: { $gte: day.start, $lt: day.end } },
+        "!=": { $or: [{ [path]: { $lt: day.start } }, { [path]: { $gte: day.end } }] },
+        ">": { [path]: { $gte: day.end } },
+        ">=": { [path]: { $gte: day.start } },
+        "<": { [path]: { $lt: day.start } },
+        "<=": { [path]: { $lt: day.end } },
+      };
+      return range[f.operator];
+    }
     switch (f.operator) {
       case "is null":
         return { [path]: null };
