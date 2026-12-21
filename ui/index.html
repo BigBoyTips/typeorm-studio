@@ -156,8 +156,8 @@
             <div id="sql-editor"></div>
           </div>
           <div class="sql-result">
-            <div class="sql-status"><span id="sql-status" class="muted"></span><span class="spacer"></span><button class="btn" id="sql-export" disabled title="Run a query first">Export CSV</button></div>
-            <div class="sql-grid-wrap"><table id="sql-grid" class="plain-grid"></table><div id="sql-empty" class="empty-note">Run a query to see its results here. <kbd>Ctrl/Cmd</kbd> + <kbd>Enter</kbd> runs it.</div></div>
+            <div class="sql-status"><span id="sql-status" class="muted"></span><span class="spacer"></span><button class="btn hidden" id="sql-chart-btn" aria-pressed="false" title="Show the result as a chart">Chart</button><button class="btn" id="sql-export" disabled title="Run a query first">Export CSV</button></div>
+            <div class="sql-grid-wrap"><table id="sql-grid" class="plain-grid"></table><div id="sql-chart" class="sql-chart hidden"></div><div id="sql-empty" class="empty-note">Run a query to see its results here. <kbd>Ctrl/Cmd</kbd> + <kbd>Enter</kbd> runs it.</div></div>
           </div>
         </section>
 

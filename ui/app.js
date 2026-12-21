@@ -2817,6 +2817,7 @@
       empty.classList.remove("error");
       empty.classList.toggle("hidden", r.rows.length > 0);
       empty.replaceChildren(r.rowCount ? `Done. ${plural(r.rowCount, "row")} affected.` : "The statement returned no rows.");
+      syncSqlChart();
       const h = store.get(historyKey(), []).filter((q) => q !== sql);
       h.unshift(sql);
       store.set(historyKey(), h.slice(0, 50));
@@ -2824,6 +2825,8 @@
     } catch (e) {
       $("#sql-status").textContent = "";
       $("#sql-grid").replaceChildren();
+      lastResult = null;
+      syncSqlChart();
       $("#sql-export").disabled = true;
       const empty = $("#sql-empty");
       empty.classList.remove("hidden");
@@ -2832,6 +2835,119 @@
     } finally {
       $("#sql-run").disabled = false;
     }
+  }
+  /* ---------- chart of a SQL result ---------- */
+  let sqlChartOn = false;
+  const numOf = (v) => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : null);
+  const isStamp = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(v) && !Number.isNaN(Date.parse(v));
+  /**
+   * What a result can be drawn as, or null: up to 3 numeric columns (one shared y axis) against the
+   * first other column. Dates or numbers along x make lines (dots when x repeats); text makes columns (60 at most).
+   */
+  function chartPlan(rows) {
+    if (!rows || rows.length < 2 || rows.length > 2000) return null;
+    const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+    const numeric = cols.filter((c) => rows.every((r) => r[c] === null || r[c] === undefined || numOf(r[c]) !== null) && rows.some((r) => numOf(r[c]) !== null));
+    const x = cols.find((c) => !numeric.includes(c)) ?? (numeric.length > 1 ? numeric[0] : undefined);
+    if (x === undefined) return null;
+    const all = numeric.filter((c) => c !== x);
+    if (!all.length) return null;
+    const time = rows.every((r) => r[x] === null || isStamp(r[x])) && rows.some((r) => isStamp(r[x]));
+    // ordered x: a line, unless x repeats (then each row is a dot); text x: columns
+    const xs = rows.map((r) => r[x]).filter((v) => v !== null && v !== undefined).map(String);
+    const kind = time || numeric.includes(x) ? (new Set(xs).size === xs.length ? "line" : "dots") : "bar";
+    if (kind === "bar" && rows.length > 60) return null;
+    return { x, series: all.slice(0, 3), dropped: all.length - 3, kind, time };
+  }
+  function niceTicks(lo, hi, n = 5) {
+    if (lo === hi) { lo -= 1; hi += 1; }
+    const raw = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(raw)), f = raw / mag;
+    const step = (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * mag;
+    const out = [];
+    for (let v = Math.floor(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(+v.toPrecision(12));
+    if (out[out.length - 1] < hi) out.push(+(out[out.length - 1] + step).toPrecision(12));
+    return out;
+  }
+  const shortNum = (v) => Math.abs(v) >= 1e9 ? +(v / 1e9).toPrecision(3) + "B" : Math.abs(v) >= 1e6 ? +(v / 1e6).toPrecision(3) + "M" : Math.abs(v) >= 1e4 ? +(v / 1e3).toPrecision(3) + "k" : String(+v.toPrecision(6));
+  function renderSqlChart() {
+    const box = $("#sql-chart");
+    const plan = chartPlan(lastResult);
+    if (!plan) { box.replaceChildren(); return; }
+    const NS = "http://www.w3.org/2000/svg";
+    const s = (tag, attrs = {}, ...kids) => {
+      const n = document.createElementNS(NS, tag);
+      for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null) n.setAttribute(k, v);
+      for (const k of kids.flat()) if (k) n.append(k);
+      return n;
+    };
+    const tip = (text) => s("title", {}, text);
+    const W = Math.max(320, $(".sql-grid-wrap").clientWidth - 34), H = Math.max(200, Math.min(380, $(".sql-grid-wrap").clientHeight - 80));
+    const M = { l: 52, r: 16, t: 10, b: 34 };
+    const iw = W - M.l - M.r, ih = H - M.t - M.b;
+    const color = (i) => `var(--series-${i + 1})`;
+    const xLabel = (v) => (v === null || v === undefined ? "NULL" : plan.time ? localStamp(new Date(v)) : asText(v));
+    let rows = lastResult.filter((r) => plan.kind === "bar" || r[plan.x] !== null);
+    const xv = (r) => (plan.time ? Date.parse(r[plan.x]) : numOf(r[plan.x]));
+    if (plan.kind === "line") rows = [...rows].sort((a, b) => xv(a) - xv(b));
+    const vals = rows.flatMap((r) => plan.series.map((c) => numOf(r[c]))).filter((v) => v !== null);
+    const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals));
+    const [y0, y1] = [ticks[0], ticks[ticks.length - 1]];
+    const Y = (v) => M.t + ih - ((v - y0) / (y1 - y0)) * ih;
+    const g = [s("g", { class: "grid" }, ticks.map((t) => s("line", { x1: M.l, x2: M.l + iw, y1: Y(t), y2: Y(t) })))];
+    const axis = s("g", { class: "axis" }, ticks.map((t) => s("text", { x: M.l - 8, y: Y(t) + 4, "text-anchor": "end" }, shortNum(t))), s("line", { class: "base", x1: M.l, x2: M.l + iw, y1: Y(0), y2: Y(0) }));
+    const marks = [];
+    if (plan.kind === "bar") {
+      const band = iw / rows.length, n = plan.series.length;
+      const bw = Math.max(2, Math.min(40, (band * 0.72 - (n - 1) * 2) / n));
+      const every = Math.ceil(rows.length / Math.max(1, Math.floor(iw / 70)));
+      rows.forEach((r, i) => {
+        const left = M.l + i * band + (band - (bw * n + (n - 1) * 2)) / 2;
+        plan.series.forEach((c, k) => {
+          const v = numOf(r[c]);
+          if (v === null) return;
+          const x = left + k * (bw + 2), top = Y(Math.max(v, 0)), bot = Y(Math.min(v, 0)), h = Math.max(1, bot - top), rad = Math.min(4, bw / 2, h);
+          // the data end is rounded, the baseline end square
+          const d = v >= 0
+            ? `M${x},${bot}V${top + rad}Q${x},${top} ${x + rad},${top}H${x + bw - rad}Q${x + bw},${top} ${x + bw},${top + rad}V${bot}Z`
+            : `M${x},${top}V${bot - rad}Q${x},${bot} ${x + rad},${bot}H${x + bw - rad}Q${x + bw},${bot} ${x + bw},${bot - rad}V${top}Z`;
+          marks.push(s("path", { class: "c-bar", d, fill: color(k) }, tip(`${xLabel(r[plan.x])}\n${c}: ${asText(r[c])}`)));
+        });
+        if (i % every === 0) axis.append(s("text", { x: M.l + i * band + band / 2, y: H - 12, "text-anchor": "middle" }, xLabel(r[plan.x]).slice(0, 14)));
+      });
+    } else {
+      const xs = rows.map(xv);
+      const [a, b] = [Math.min(...xs), Math.max(...xs)];
+      const X = (v) => M.l + (b === a ? iw / 2 : ((v - a) / (b - a)) * iw);
+      const xt = plan.time ? [0, 1, 2, 3, 4].map((k) => a + ((b - a) * k) / 4) : niceTicks(a, b, 5).filter((t) => t >= a && t <= b);
+      const day = 864e5;
+      for (const t of xt) axis.append(s("text", { x: X(t), y: H - 12, "text-anchor": "middle" }, plan.time ? (b - a < 2 * day ? localStamp(new Date(t)).slice(11, 16) : localStamp(new Date(t)).slice(0, 10)) : shortNum(t)));
+      plan.series.forEach((c, k) => {
+        const pts = rows.map((r) => [X(xv(r)), numOf(r[c]), r]).filter((p) => p[1] !== null);
+        if (plan.kind === "line") marks.push(s("path", { d: pts.map((p, i) => `${i ? "L" : "M"}${p[0]},${Y(p[1])}`).join(""), fill: "none", stroke: color(k), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+        for (const [px, v, r] of pts) {
+          // a hit target bigger than the mark; the marker itself only when the points are few
+          marks.push(s("circle", { class: "hit", cx: px, cy: Y(v), r: 8 }, tip(`${xLabel(r[plan.x])}\n${c}: ${asText(r[c])}`)));
+          if (pts.length <= 60 || plan.kind === "dots") marks.push(s("circle", { class: "dot", cx: px, cy: Y(v), r: 4, fill: color(k), stroke: "var(--bg)", "stroke-width": 2, "pointer-events": "none" }));
+        }
+      });
+    }
+    const label = `${plan.series.join(", ")} by ${plan.x}`;
+    box.replaceChildren(
+      plan.series.length > 1 ? el("div", { class: "legend" }, plan.series.map((c, k) => el("span", {}, el("i", { style: { background: color(k) } }), c))) : el("div", { class: "legend" }, el("span", { text: label })),
+      s("svg", { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${{ bar: "Column", line: "Line", dots: "Dot" }[plan.kind]} chart of ${label}. The table view has every value.` }, g, axis, marks),
+      plan.dropped > 0 ? el("p", { class: "note", text: `Showing the first 3 numeric columns of ${plan.dropped + 3}.` }) : "");
+  }
+  /** The Chart button shows when the result can be drawn; the choice stays for the next results. */
+  function syncSqlChart() {
+    const can = !!chartPlan(lastResult);
+    const on = can && sqlChartOn;
+    $("#sql-chart-btn").classList.toggle("hidden", !can);
+    $("#sql-chart-btn").setAttribute("aria-pressed", String(on));
+    $("#sql-chart-btn").textContent = on ? "Table" : "Chart";
+    $("#sql-chart-btn").title = on ? "Show the result as a table" : "Show the result as a chart";
+    $("#sql-chart").classList.toggle("hidden", !on);
+    $("#sql-grid").classList.toggle("hidden", on);
+    if (on) renderSqlChart();
   }
   function exportCsv() {
     if (!lastResult || !lastResult.length) return;
@@ -3478,6 +3594,9 @@
 
     $("#sql-run").onclick = runSql;
     $("#sql-export").onclick = exportCsv;
+    $("#sql-chart-btn").onclick = () => { sqlChartOn = !sqlChartOn; syncSqlChart(); };
+    // the chart is drawn to the panel's size: redraw when that changes
+    new ResizeObserver(debounce(() => { if (sqlChartOn && !$("#sql-chart").classList.contains("hidden")) renderSqlChart(); }, 150)).observe($(".sql-grid-wrap"));
     $("#sql-history").onclick = openHistoryMenu;
 
     $("#console-clear").onclick = () => { S.log = []; renderConsole(); };
