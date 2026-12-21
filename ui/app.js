@@ -172,7 +172,21 @@
   /* table helpers                                                    */
   /* ================================================================ */
   const T = () => S.tables.get(S.table);
-  const isReadOnly = () => !T() || T().readOnly || S.meta.readOnly;
+  /** "Lock edits": the table view turns read-only in this browser, per database, until unlocked. */
+  const lockKey = () => `locked:${S.meta.driver}:${S.meta.database || ""}`;
+  const isLocked = () => !S.meta.readOnly && !!store.get(lockKey(), false);
+  const isReadOnly = () => !T() || T().readOnly || S.meta.readOnly || isLocked();
+  function syncConn() {
+    $("#conn").textContent = `${S.meta.driver}${S.meta.database ? " · " + S.meta.database : ""}${S.meta.readOnly ? " · read-only" : isLocked() ? " · edits locked" : ""}`;
+    $("#conn").title = $("#conn").textContent;
+  }
+  function setLocked(on) {
+    if (on && hasPending()) { toast("Save or discard your changes first", true); return; }
+    store.set(lockKey(), on);
+    syncConn();
+    if (S.view === "table" && T()) render();
+    toast(on ? "Edits locked: the tables are read-only in this browser" : "Edits unlocked");
+  }
   const pendingRows = () => S.edits.size + S.newRows.length;
   const hasPending = () => pendingRows() > 0;
   const confirmDiscard = () => !hasPending() || confirm("You have unsaved edits. Discard them?");
@@ -1924,7 +1938,11 @@
       items.map(([view, icon, label]) => el("button", {
         class: "m-item" + (S.view === view ? " cur" : ""), role: "menuitem", "data-view": view, "aria-current": S.view === view ? "page" : null,
         onclick: () => { closeFloating(); setView(view); },
-      }, ico(icon), el("span", { text: label }), S.view === view ? ico("check", "m-cur-ico") : null))));
+      }, ico(icon), el("span", { text: label }), S.view === view ? ico("check", "m-cur-ico") : null)),
+      S.meta.readOnly ? null : el("div", { class: "m-sep" }),
+      S.meta.readOnly ? null : el("label", { class: "m-item m-check", title: "Make the tables read-only in this browser, so nothing is changed by accident" },
+        el("input", { type: "checkbox", id: "lock-toggle", checked: isLocked(), onchange: (e) => { setLocked(e.target.checked); e.target.checked = isLocked(); } }),
+        el("span", { text: "Lock edits" }), el("span", { class: "hint", text: "this database" }))));
     floatingOnClose = null;
     place($("#menu"), $("#more-btn"), { width: 220 });
     ($("#menu .m-item.cur") || $("#menu .m-item"))?.focus();
@@ -2113,6 +2131,7 @@
   }
   const pkOf = (row) => Object.fromEntries(T().primaryKeys.map((k) => [k, row[k]]));
   async function deleteSelected() {
+    if (isReadOnly()) return;
     const n = S.selected.size;
     if (!n || !confirm(`Delete ${plural(n, "row")} from ${T().tableName}? This cannot be undone.`)) return;
     try {
@@ -3525,8 +3544,7 @@
       toast(`Could not load the schema: ${e.message}`, true);
       return;
     }
-    $("#conn").textContent = `${S.meta.driver}${S.meta.database ? " · " + S.meta.database : ""}${S.meta.readOnly ? " · read-only" : ""}`;
-    $("#conn").title = $("#conn").textContent;
+    syncConn();
     $("#q-reset").classList.toggle("hidden", !!S.meta.readOnly);
     $("#drift-btn").classList.toggle("hidden", S.caps.schemaDiff === false);
     if (isMongo()) {
