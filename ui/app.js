@@ -2265,6 +2265,8 @@
           apply, remove));
       }
     });
+    // with two or more filters, one click removes them all (search stays: it has its own clear button)
+    if (S.pills.length > 1) nodes.push(el("button", { class: "pill-clear", id: "filters-clear", type: "button", title: "Remove every filter", onclick: () => { S.pills = []; applyPills(); $("#filter-btn").focus(); } }, ico("x"), "Clear all"));
     bar.replaceChildren(...nodes);
     renderToolbarFilterState();
   }
