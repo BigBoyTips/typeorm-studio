@@ -1207,6 +1207,11 @@
     if (v === "") return note("(empty string)");
     const d = asDate(c, v);
     if (d) return el("span", { class: "v" }, highlight(localStamp(d)), el("span", { class: "null rp-utc", text: `${d.toISOString()} (UTC)` }));
+    // an ObjectId starts with the second it was made: show that time, as for timestamps
+    if (c.dbType === "objectId" && typeof v === "string" && /^[0-9a-f]{24}$/i.test(v)) {
+      const made = new Date(parseInt(v.slice(0, 8), 16) * 1000);
+      return el("span", { class: "v" }, highlight(v), el("span", { class: "null rp-utc", title: "The time in the ObjectId: when it was made", text: `made ${localStamp(made)} (${made.toISOString()})` }));
+    }
     const isJson = v !== null && v !== undefined && !(typeof v === "object" && "$binary" in v) && (typeof v === "object" || c.group === "json");
     if (isJson) return el("pre", { class: "v json" }, highlight(typeof v === "string" ? prettyJson(v) : JSON.stringify(v, null, 2)));
     return el("span", { class: "v" }, format(c, v));
