@@ -547,7 +547,7 @@ export class TypeormStudioAdapter {
     const scoped = (runner?: QueryRunner) => {
       const counter = { n: 0 };
       const plan = new JoinPlan(m, (n) => this.esc(n));
-      let qb = this.dataSource.createQueryBuilder().from(m.target, ALIAS);
+      let qb = this.reader().from(m.target, ALIAS);
       if (d.withDeleted === true) qb.withDeleted();
       if (runner) qb.setQueryRunner(runner);
       if (d.filter && d.filter.filters.length) qb.andWhere(new Brackets((w) => this.applyFilter(m, w, d.filter!, counter, plan)));
@@ -603,8 +603,8 @@ export class TypeormStudioAdapter {
   }
 
   /** Raw (non-hydrating) select of every column keyed by its database name. */
-  private baseSelect(m: EntityMetadata, start: SelectQueryBuilder<ObjectLiteral> = this.dataSource.createQueryBuilder(), read: (c: ColumnMetadata, ref: string) => string = (c, ref) => this.readAs(c, ref)): SelectQueryBuilder<ObjectLiteral> {
-    const qb = start.from(m.target, ALIAS);
+  private baseSelect(m: EntityMetadata, start: SelectQueryBuilder<ObjectLiteral> = this.reader(), read: (c: ColumnMetadata, ref: string) => string = (c, ref) => this.readAs(c, ref)): SelectQueryBuilder<ObjectLiteral> {
+    const qb = start.from(m.target, ALIAS).cache(false);
     m.columns.forEach((c, i) => {
       const sel = read(c, this.ref(c.databaseName));
       if (i === 0) qb.select(sel, c.databaseName);
@@ -928,7 +928,7 @@ export class TypeormStudioAdapter {
       const outerPlan = new JoinPlan(m, (n) => this.esc(n), R);
       joined = joinKeys.map((key, i) => ({ key, as: `jc${i}`, ref: outerPlan.resolve(key) }));
       let terms: { ref: string; dir: "ASC" | "DESC" }[] = [];
-      qb = this.dataSource.createQueryBuilder().from((sub) => {
+      qb = this.reader().from((sub) => {
         const plan = new JoinPlan(m, (n) => this.esc(n));
         const inner = rows(sub);
         where(inner, plan, d.search ? joinKeys.map((k) => plan.resolve(k)) : []);
@@ -965,15 +965,17 @@ export class TypeormStudioAdapter {
     const started = Date.now();
     try {
       const run = async (runner?: QueryRunner) => {
-        const counted = () => (countQb ? countQb.getRawOne<{ count: string | number }>() : Promise.resolve(undefined));
         if (runner) {
           qb.setQueryRunner(runner);
           countQb?.setQueryRunner(runner);
           // one connection: run sequentially
           const rows = await qb.getRawMany();
-          return [rows, await counted()] as const;
+          return [rows, await countQb?.getRawOne<{ count: string | number }>()] as const;
         }
-        return Promise.all([qb.getRawMany(), counted()]);
+        return Promise.all([
+          this.primary((r) => qb.setQueryRunner(r).getRawMany()),
+          countQb ? this.primary((r) => countQb.setQueryRunner(r).getRawOne<{ count: string | number }>()) : undefined,
+        ]);
       };
       const [rows, countRow] = d.search?.trim() ? await this.guarded(run) : await run();
       return {
@@ -984,6 +986,27 @@ export class TypeormStudioAdapter {
       };
     } catch (e) {
       throw new StudioError((e as Error).message, qb.getQuery());
+    }
+  }
+
+  /**
+   * A query that reads the table itself. With TypeORM's cache always on (`cache: { alwaysEnabled: true }`)
+   * it would return rows as they were before the last save, and store what Studio reads in the cache.
+   */
+  private reader(): SelectQueryBuilder<ObjectLiteral> {
+    return this.dataSource.createQueryBuilder().cache(false);
+  }
+
+  /**
+   * Run a query on the primary server. TypeORM sends reads to a replica where there are any, which can
+   * be behind: a save would show the old values, and a new row would not be there yet.
+   */
+  private async primary<T>(fn: (runner: QueryRunner) => Promise<T>): Promise<T> {
+    const runner = this.dataSource.createQueryRunner("master");
+    try {
+      return await fn(runner);
+    } finally {
+      await runner.release();
     }
   }
 
@@ -1002,7 +1025,7 @@ export class TypeormStudioAdapter {
       return e;
     };
     if (t === "postgres" || t === "cockroachdb") {
-      const runner = this.dataSource.createQueryRunner("slave");
+      const runner = this.dataSource.createQueryRunner("master");
       await runner.connect();
       try {
         await runner.startTransaction();
@@ -1019,12 +1042,17 @@ export class TypeormStudioAdapter {
       }
     }
     if (t === "mysql" || t === "mariadb" || t === "aurora-mysql") {
-      const runner = this.dataSource.createQueryRunner("slave");
+      const runner = this.dataSource.createQueryRunner("master");
       await runner.connect();
-      // MySQL knows MAX_EXECUTION_TIME (ms), MariaDB max_statement_time (s); set both, ignore the unknown one.
+      // MySQL knows max_execution_time (ms), MariaDB max_statement_time (s). The connection goes back to
+      // the application's pool, so it gets its own limit back, which need not be none.
+      const own = (await runner.query("SHOW SESSION VARIABLES WHERE Variable_name IN ('max_execution_time', 'max_statement_time')")) as Record<string, string>[];
       const set = async (on: boolean) => {
-        await runner.query(`SET SESSION MAX_EXECUTION_TIME = ${on ? SEARCH_TIMEOUT_MS : 0}`).catch(() => undefined);
-        await runner.query(`SET SESSION max_statement_time = ${on ? SEARCH_TIMEOUT_MS / 1000 : 0}`).catch(() => undefined);
+        for (const v of own) {
+          const name = v.Variable_name.toLowerCase();
+          const limit = on ? (name === "max_execution_time" ? SEARCH_TIMEOUT_MS : SEARCH_TIMEOUT_MS / 1000) : Number(v.Value) || 0;
+          await runner.query(`SET SESSION ${name} = ${limit}`).catch(() => undefined);
+        }
       };
       try {
         await set(true);
@@ -1039,7 +1067,7 @@ export class TypeormStudioAdapter {
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        fn(),
+        this.primary(fn),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new StudioError(SEARCH_TIMEOUT_MESSAGE)), SEARCH_TIMEOUT_MS);
         }),
@@ -1092,7 +1120,7 @@ export class TypeormStudioAdapter {
     await Promise.all(
       metas.map(async (m) => {
         try {
-          out[this.ids.of(m)] = await this.dataSource.createQueryBuilder().from(m.target, ALIAS).getCount();
+          out[this.ids.of(m)] = await this.primary((runner) => this.reader().setQueryRunner(runner).from(m.target, ALIAS).getCount());
         } catch {
           out[this.ids.of(m)] = -1;
         }
@@ -1352,7 +1380,7 @@ export class TypeormStudioAdapter {
       const p = `pk${i}`;
       qb.andWhere(`${this.ref(c.databaseName)} = :${p}`, { [p]: this.persist(c, this.coerce(c, pkRow[c.databaseName])) });
     });
-    return this.hydrate(m, await qb.getRawOne());
+    return this.hydrate(m, await this.primary((r) => qb.setQueryRunner(r).getRawOne()));
   }
 
   private assertWritable(m: EntityMetadata) {
@@ -1436,7 +1464,7 @@ export class TypeormStudioAdapter {
         const res = await repo.update(where, this.toEntity(m, u.changes));
         // MySQL reports 0 affected rows for no-op updates, so confirm before failing.
         // count(), not exist()/exists(): those are missing from early 0.3 releases and renamed in later ones.
-        if (res.affected === 0 && (await repo.count({ where, withDeleted: true })) === 0) {
+        if (res.affected === 0 && (await repo.count({ where, withDeleted: true, cache: false })) === 0) {
           throw new StudioError(`Row no longer exists in ${m.name}`);
         }
       }
@@ -1492,7 +1520,7 @@ export class TypeormStudioAdapter {
           qb.andWhere(`${this.ref(c.databaseName)} = :pk${i}`, { [`pk${i}`]: this.persist(c, this.coerce(c, batch[0][c.databaseName])) });
         });
       }
-      const got = await qb.getRawMany();
+      const got = await this.primary((r) => qb.setQueryRunner(r).getRawMany());
       if (m.primaryColumns.length === 1) for (const raw of got) found.set(keyOf(this.hydrate(m, raw)), raw);
       else if (got[0]) found.set(keyOf(batch[0]), got[0]);
     }
