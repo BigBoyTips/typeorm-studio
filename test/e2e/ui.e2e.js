@@ -606,6 +606,62 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.evaluate(() => { window.confirm = window.ownConfirm; });
   });
 
+  await step("a slow server: one save at a time, and edits stay with their row", async () => {
+    const api = (body) => page.evaluate((b) => fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }).then((r) => r.json()), body);
+    const rows = async () => (await api({ procedure: "query", table: "Tag", pageIndex: 0, pageSize: 250, sortOrder: [{ column: "id", direction: "asc" }] })).result.rows;
+    const before = await rows();
+    let slow = "";
+    const wait = async (route) => {
+      const { procedure, pageSize } = route.request().postDataJSON();
+      if ((slow === "save" && /^(insert|update)$/.test(procedure)) || (slow === "load" && procedure === "query" && pageSize !== 250)) await new Promise((r) => setTimeout(r, 500));
+      await route.continue();
+    };
+    await page.route("**/api", wait);
+    await go("#table=tag&view=table&sort=id:desc");
+    const label = await colIndex("label");
+    const type = async (r, text) => {
+      await cell(r, label).dblclick();
+      await page.waitForSelector("#popover textarea");
+      await page.fill("#popover textarea", text);
+      await page.keyboard.press("Enter");
+    };
+    const top = before[before.length - 1], next = before[before.length - 2];
+    slow = "save";
+    await page.click("#insert-btn");
+    await page.keyboard.press("Escape");
+    for (let i = 0; i < 3; i++) await page.keyboard.press("ControlOrMeta+s");
+    await settle(1000);
+    assert((await rows()).length === before.length + 1, "one new row, however often it is saved");
+    // typed while the save is under way: another cell, and the same one again
+    await type(1, "sent");
+    await page.keyboard.press("ControlOrMeta+s");
+    await type(2, "later");
+    await type(1, "sent, then changed");
+    await settle(1000);
+    let now = await rows();
+    assert(now.find((r) => r.id === top.id).label === "sent" && now.find((r) => r.id === next.id).label === next.label, JSON.stringify(now));
+    assert(/not saved yet/.test(await page.textContent("#toast")) && /Save 2 rows/.test(await page.textContent("#save-btn")), "still staged");
+    await page.click("#save-btn");
+    await settle(1000);
+    now = await rows();
+    assert(now.find((r) => r.id === top.id).label === "sent, then changed" && now.find((r) => r.id === next.id).label === "later", JSON.stringify(now));
+    // someone adds a row; an edit made while the rows are loading again is not the new row's
+    await api({ procedure: "insert", table: "Tag", rows: [{ label: "theirs" }] });
+    slow = "load";
+    await page.click("#refresh-btn");
+    await type(1, "mine");
+    await settle(900);
+    assert((await cell(2, label).textContent()).trim() === "mine", "moved with its row: " + (await cell(1, label).textContent()));
+    slow = "";
+    await page.click("#save-btn");
+    await settle(600);
+    now = await rows();
+    assert(now.find((r) => r.id === top.id).label === "mine" && now[now.length - 1].label === "theirs", JSON.stringify(now));
+    await page.unroute("**/api", wait);
+    await api({ procedure: "delete", table: "Tag", rows: now.slice(before.length).map(({ id }) => ({ id })) });
+    await api({ procedure: "update", table: "Tag", updates: [top, next].map((r) => ({ row: { id: r.id }, changes: { label: r.label } })) });
+  });
+
   await step("review staged changes: old → new per cell, revert one, save from the panel", async () => {
     await go("#table=post");
     const v = await colIndex("views");

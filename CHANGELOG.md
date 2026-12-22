@@ -378,6 +378,12 @@ All notable changes to this project are listed here. The format follows
   `1234567890123456800`, and saving any other part of the document, or typing such a number, stored
   the rounded one. Every digit is kept now, also in undo, copies, exports and imports. In the API
   such a document is `{"$json": "<its text>"}`, which you can also send.
+- **An edit could be saved to another row:** one made while the rows were loading again stayed at
+  its place in the list, whichever row was there afterwards. Edits, open editors and selections
+  now follow their row.
+- **While a save was running,** pressing Ctrl+S again added new rows twice, and what you typed was
+  dropped without a word. One save runs at a time, and later changes stay staged. The Back button
+  asks before it discards unsaved edits, and a lost connection says that the change may be saved.
 
 ## [2.2.2] - 2026-12-20
 
