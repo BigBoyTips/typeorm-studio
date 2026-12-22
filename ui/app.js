@@ -4204,6 +4204,10 @@
       editor.view.dom.addEventListener("keyup", debounce(saveDraft, 400));
       editor.view.dom.addEventListener("focusout", saveDraft);
       editorSchema().then((s) => editor.setSchema(s.dialect, s.namespace)).catch(() => undefined);
+      // Shift+Ctrl/Cmd+Enter: the statement under the cursor (capture phase, ahead of the editor's keymap)
+      editor.view.dom.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && e.shiftKey && (e.ctrlKey || e.metaKey) && !e.altKey) { e.preventDefault(); e.stopPropagation(); runSql({ atCursor: true }); }
+      }, true);
     } else {
       const ta = el("textarea", { spellcheck: "false", style: { width: "100%", height: "100%", border: "0", padding: "12px", background: "var(--bg)", fontFamily: "var(--sans)" } });
       ta.value = initial;
@@ -4417,7 +4421,7 @@
       store.set("sql-params", keep);
       closeFloating();
       editor.focus(); // back where the person was typing, so Ctrl/Cmd+Enter runs it again
-      runSql(values);
+      runSql({ params: values });
     };
     pop.replaceChildren(el("form", { class: "sql-params", onsubmit: (e) => { e.preventDefault(); go(); } },
       el("div", { class: "sp-title", text: names.length === 1 ? "Value for the query" : `Values for the query (${names.length})` }),
@@ -4429,21 +4433,70 @@
     place(pop, $("#sql-run"), { width: 340 });
     setTimeout(() => (inputs.find((i) => !i.value) || inputs[0]).focus(), 0);
   }
-  async function runSql(params) {
+  /**
+   * The statement around offset `at`: the text between the semicolons on either side, skipping
+   * those inside quotes, quoted names, comments and Postgres $tag$ bodies. A cursor after the last
+   * semicolon (on a blank line or a comment) means the statement before it.
+   * Returns { from, to } trimmed to the statement, or null.
+   */
+  function statementAt(text, at) {
+    const cuts = [];
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      const skipTo = (end, from) => { const j = text.indexOf(end, from); return j < 0 ? text.length : j + end.length - 1; };
+      if (c === "-" && text[i + 1] === "-") i = skipTo("\n", i + 2);
+      else if (c === "#" && /mysql|mariadb/.test(S.meta.driver)) i = skipTo("\n", i + 1);
+      else if (c === "/" && text[i + 1] === "*") i = skipTo("*/", i + 2);
+      else if (c === "'" || c === '"' || c === "`") {
+        let j = i + 1;
+        // a doubled quote is an escaped quote; MySQL also takes a backslash
+        while (j < text.length && !(text[j] === c && text[j + 1] !== c)) j += text[j] === c || (text[j] === "\\" && c !== "`" && /mysql|mariadb/.test(S.meta.driver)) ? 2 : 1;
+        i = j;
+      } else if (c === "[" && /mssql|sqlserver/.test(S.meta.driver)) i = skipTo("]", i + 1);
+      else if (c === "$") {
+        const tag = /^\$[A-Za-z_]*\$/.exec(text.slice(i, i + 64));
+        if (tag) i = skipTo(tag[0], i + tag[0].length);
+      } else if (c === ";") cuts.push(i);
+    }
+    const bounds = [-1, ...cuts, text.length];
+    const pieces = [];
+    for (let k = 0; k + 1 < bounds.length; k++) pieces.push({ from: bounds[k] + 1, to: bounds[k + 1] });
+    const meaningful = (p) => text.slice(p.from, p.to).replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, "").trim() !== "";
+    // the piece holding the cursor; a cursor right after a semicolon, with nothing more on its
+    // line, belongs to the statement that semicolon ends
+    let k = pieces.findIndex((p) => at >= p.from && at <= p.to);
+    if (k > 0 && at === pieces[k].from && /^[ \t]*(\r?\n|$)/.test(text.slice(at))) k--;
+    while (k > 0 && !meaningful(pieces[k])) k--;
+    if (k < 0 || !meaningful(pieces[k])) return null;
+    let { from, to } = pieces[k];
+    while (from < to && /\s/.test(text[from])) from++;
+    while (to > from && /\s/.test(text[to - 1])) to--;
+    return { from, to };
+  }
+  async function runSql({ atCursor = false, params = null } = {}) {
     if (!editor) return; // still loading
     const sel = editor.getSelection();
-    const sql = (sel && sel.trim()) || editor.getValue().trim();
+    let sql = (sel && sel.trim()) || editor.getValue().trim();
+    let scope = sel && sel.trim() ? " · selection" : "";
+    if (atCursor && !scope && editor.view && !isMongo()) {
+      const text = editor.getValue();
+      const range = statementAt(text, editor.view.state.selection.main.head);
+      if (!range) return;
+      sql = text.slice(range.from, range.to);
+      // show what ran: select it, as if it had been selected by hand
+      editor.view.dispatch({ selection: { anchor: range.from, head: range.to } });
+      scope = " · statement at the cursor";
+    }
     if (!sql) return;
     store.set(draftKey(), editor.getValue());
-    if (!isMongo() && (!params || typeof params !== "object" || params instanceof Event)) {
+    if (!isMongo() && !params) {
       const names = sqlParamNames(sql);
+      // the form runs this again with the values; a statement at the cursor is selected by now
       if (names.length) return openSqlParams(names);
-      params = undefined;
     }
     $("#sql-status").textContent = "Running…";
     $("#sql-run").disabled = true;
     $("#sql-results").classList.add("hidden");
-    $("#sql-grid").classList.remove("hidden");
     $("#sql-plan").classList.add("hidden");
     $("#sql-grid").classList.remove("hidden");
     try {
@@ -4464,7 +4517,7 @@
       lastResult = r.rows;
       sqlSort = null;
       renderSqlGrid();
-      $("#sql-status").textContent = `${r.rows.length ? plural(r.rows.length, "row") + (r.rows.length > 5000 ? " (showing 5,000)" : "") : "Done" + (r.rowCount ? ` · ${r.rowCount} affected` : "")} · ${r.durationMs} ms${sel && sel.trim() ? " · selection" : ""}${params ? ` · ${plural(Object.keys(params).length, "parameter")}` : ""}`;
+      $("#sql-status").textContent = `${r.rows.length ? plural(r.rows.length, "row") + (r.rows.length > 5000 ? " (showing 5,000)" : "") : "Done" + (r.rowCount ? ` · ${r.rowCount} affected` : "")} · ${r.durationMs} ms${scope}${params ? ` · ${plural(Object.keys(params).length, "parameter")}` : ""}`;
       $("#sql-export").disabled = !r.rows.length;
       $("#sql-export").title = r.rows.length ? "" : "The last statement returned no rows";
       const empty = $("#sql-empty");

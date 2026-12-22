@@ -340,6 +340,8 @@ SQL (or Query) view with one click.
   many rows it changed. A statement that fails stops the script. SQL Server
   runs the text as one batch and shows every result set. If a script leaves a
   transaction open, Studio rolls it back and says so.
+  **Shift+Ctrl/⌘+Enter** runs the statement under the cursor and selects it,
+  so in a file of several statements you can run one without selecting it.
 - **Explain** shows how the database would run each statement (or each one in
   the selection) without running it: the plan as text on PostgreSQL, MySQL and
   SQL Server, as a tree on SQLite, and as a table on MariaDB.
