@@ -2730,6 +2730,25 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.waitForSelector("#ob-edit");
     await page.waitForFunction(() => /id, title/.test(document.querySelector("#ob-code .cm-content")?.innerText || ""));
 
+    // what is typed while the server saves stays in the editor
+    const wait = async (route) => {
+      if (route.request().postDataJSON().procedure === "db-object-save") await new Promise((r) => setTimeout(r, 700));
+      await route.continue();
+    };
+    await page.route("**/api", wait);
+    await page.click("#ob-edit");
+    await page.waitForSelector("#ob-save:not([disabled])");
+    await typeSql("CREATE VIEW e2e_view AS SELECT id, 1 AS one FROM post");
+    await page.click("#ob-save");
+    await typeSql("CREATE VIEW e2e_view AS SELECT id, 2 AS two FROM post");
+    await settle(1200);
+    await page.waitForSelector("#ob-save:not([disabled])");
+    assert(/2 AS two/.test(await objectCode()), "typed during the save: " + (await objectCode()));
+    await page.unroute("**/api", wait);
+    await page.click("#ob-save");
+    await page.waitForSelector("#ob-edit");
+    await page.waitForFunction(() => /2 AS two/.test(document.querySelector("#ob-code .cm-content")?.innerText || ""));
+
     await page.click("#ob-drop");
     assert(/DROP VIEW "e2e_view";/.test(await page.textContent("#popover .ddl")), await page.textContent("#popover .ddl"));
     await page.click("#ob-drop-ok");
