@@ -479,7 +479,37 @@
       href: "#", class: S.view === "table" && t.id === S.table ? "active" : "",
       title: `${t.id} (${t.kind}${t.readOnly ? ", read-only" : ""})`,
       onclick: (e) => { e.preventDefault(); openTable(t.id); },
-    }, el("span", { class: "t-name", text: t.tableName }))) : [el("div", { class: "none", text: "No matching tables" })]));
+    }, el("span", { class: "t-name", text: t.tableName }), rowBadge(t))) : [el("div", { class: "none", text: "No matching tables" })]));
+  }
+  /* ---------- row counts in the sidebar ---------- */
+  // catalog estimates ({ rows: {entity: n}, exact }, exact on SQLite), refreshed after writes,
+  // and exact totals from unfiltered pages, which win over the estimates
+  let rowSizes = null;
+  const countedRows = new Map();
+  const compact = (n) => (n < 1000 ? String(n) : n < 1e6 ? (n / 1e3).toFixed(n < 1e4 ? 1 : 0).replace(/\.0$/, "") + "k" : (n / 1e6).toFixed(n < 1e7 ? 1 : 0).replace(/\.0$/, "") + "M");
+  function rowBadge(t) {
+    const counted = countedRows.get(t.id);
+    const n = counted ?? rowSizes?.rows[t.id];
+    if (n === undefined) return null;
+    const exact = counted !== undefined || rowSizes.exact;
+    const many = `${n.toLocaleString()} ${n === 1 ? "row" : "rows"}`;
+    return el("span", { class: "t-rows", text: (exact ? "" : "~") + compact(n), title: exact ? many : `About ${many} (the database's estimate)` });
+  }
+  async function loadRowSizes() {
+    try {
+      rowSizes = await call("row-estimates");
+      renderSidebar();
+    } catch {
+      // the badges are a nicety: leave them out
+    }
+  }
+  /** After a write the counts move: estimate again, and forget the exact totals (except the open table's, reloaded). */
+  const refreshRowSizes = debounce(() => { for (const id of [...countedRows.keys()]) if (id !== S.table) countedRows.delete(id); loadRowSizes(); }, 800);
+  /** An unfiltered page knows the exact total: show it in place of the estimate. */
+  function noteExactRows(id, n) {
+    if (countedRows.get(id) === n) return;
+    countedRows.set(id, n);
+    renderSidebar();
   }
   const isNarrow = () => window.matchMedia("(max-width: 760px)").matches;
   const closeDrawer = () => $("#app").classList.remove("drawer-open");
@@ -619,7 +649,11 @@
       if (id !== S.reqId) return;
       if (append) appendFrom = rowCount();
       S.rows = append ? S.rows.concat(r.rows) : r.rows;
-      if (r.filteredRowCount >= 0) { S.total = r.filteredRowCount; S.countKey = countKey; }
+      if (r.filteredRowCount >= 0) {
+        S.total = r.filteredRowCount;
+        S.countKey = countKey;
+        if (!S.search && !S.filter.filters.length) noteExactRows(S.table, S.total);
+      }
       if (S.loadError) { S.loadError = null; renderFilterBar(); }
       if (!S.infinite && S.page > 0 && !r.rows.length && S.total > 0) {
         S.page = Math.max(0, Math.ceil(S.total / S.size) - 1);
@@ -2298,6 +2332,7 @@
       S.savedDrafts = 0;
       resetPending();
       toast(`Saved ${plural(n, "row")}`);
+      refreshRowSizes();
       await load();
     } catch (e) {
       const kept = S.savedDrafts;
@@ -2314,6 +2349,7 @@
     try {
       const r = await call("delete", { table: S.table, rows: [...S.selected].map((ri) => pkOf(S.rows[ri])) });
       toast(`Deleted ${plural(r.affected, "row")}`);
+      refreshRowSizes();
       resetPending();
       await load();
     } catch (e) {
@@ -4307,6 +4343,7 @@
     showView();
     // surface schema drift on the Visualizer button without opening it
     if (S.caps.schemaDiff !== false) loadDrift(false).catch(() => undefined);
+    loadRowSizes();
   }
 
   boot();
