@@ -918,3 +918,10 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 .filter-bar .pill-clear { display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
 .filter-bar .pill-clear .ico { width: 12px; height: 12px; }
 .filter-bar .pill-clear:hover { background: var(--bg-3); color: var(--fg); }
+
+/* reordering columns by dragging their headers */
+#grid th[draggable="true"] { cursor: grab; }
+#grid th.dragging { opacity: .45; }
+#grid th.drop-before { box-shadow: inset 3px 0 0 var(--accent); }
+#grid th.drop-after { box-shadow: inset -3px 0 0 var(--accent); }
+.m-radio { width: 16px; text-align: center; color: var(--accent-text); }
