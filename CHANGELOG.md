@@ -463,6 +463,9 @@ All notable changes to this project are listed here. The format follows
 - **MySQL and MariaDB `SET` columns can be edited and filtered.** The editor offered one value of the set, a list of
   several was refused, and `=`, "is one of" and a click on a common value found nothing. Its values are ticked in the
   editor now, and those of a PostgreSQL enum array too.
+- **"TypeORM find() code" is right for more columns.** Filters on PostgreSQL arrays gave code that failed ("malformed
+  array literal"), and so did list columns on SQL Server. A day carries its time zone (`2026-01-05T00:00:00+07:00`), so
+  the code finds the same rows on a server in another zone.
 
 ## [2.2.2] - 2026-12-20
 

@@ -3492,6 +3492,17 @@
         if (kind === "date" && !Number.isNaN(momentOf(s).getTime())) return `new Date("${momentOf(s).toISOString()}")`;
         if (kind === "object" || kind === "number") { try { return JSON.stringify(JSON.parse(s)); } catch { /* as text */ } }
         if (kind !== "undefined") return JSON.stringify(String(v));
+        // no value on the page to go by: what the text looks like
+        if (/^(true|false)$/i.test(s)) return s.toLowerCase();
+        if (/^\d{4}-\d\d-\d\d(T[\d:.]+Z)?$/.test(s)) return `new Date("${momentOf(s).toISOString()}")`;
+        if (/^[[{]/.test(s) && typeof jsonValue(s) === "object") return JSON.stringify(jsonValue(s));
+      }
+      // an array of PostgreSQL's
+      if (c.isArray && /postgres|cockroach/.test(drv) && c.type !== "simple-array" && s.startsWith("[")) {
+        const list = jsonValue(s);
+        const kind = c.itemGroup || c.group;
+        const each = (x) => (Array.isArray(x) ? `[${x.map(each).join(", ")}]` : kind === "datetime" && c.type !== "date" && typeof x === "string" ? `new Date(${JSON.stringify(x)})` : JSON.stringify(x));
+        if (Array.isArray(list)) return each(list);
       }
       if (c.group === "numeric" && /^-?\d+(\.\d+)?$/.test(s) && !/bigint|int8|decimal|numeric|money/.test(`${c.type} ${c.dbType || ""}`)) return String(Number(s));
       if (c.group === "boolean") return String(v === true || s === "true" || s === "1");
@@ -3520,7 +3531,17 @@
       if (day) {
         const next = new Date(`${day}T12:00:00Z`);
         next.setUTCDate(next.getUTCDate() + 1);
-        const midnight = (d) => `new Date("${d}T00:00:00${showUtc ? "Z" : ""}")`;
+        // with its offset: the application may run in another zone
+        const midnight = (d) => {
+          if (showUtc) return `new Date("${d}T00:00:00Z")`;
+          const [y, m, on] = d.split("-").map(Number);
+          const at = new Date(2000, 0, 1);
+          at.setFullYear(y, m - 1, on);
+          const off = -at.getTimezoneOffset();
+          const two = (n) => String(Math.trunc(n)).padStart(2, "0");
+          const text = `${d}T${two(at.getHours())}:${two(at.getMinutes())}:00${off < 0 ? "-" : "+"}${two(Math.abs(off) / 60)}:${two(Math.abs(off) % 60)}`;
+          return `new Date("${new Date(text).getTime() === at.getTime() ? text : at.toISOString()}")`;
+        };
         return { at: midnight(day), end: midnight(next.toISOString().slice(0, 10)) };
       }
       const code = (d) => `new Date("${d.toISOString()}")`;
@@ -3621,11 +3642,11 @@
     const conj = dnf(S.filter).map((list) => list.map((f) => {
       const p = pathOf(f.column);
       // Studio casts what the database can't compare, which find() can't: PostgreSQL has no ILIKE for anything
-      // but text and no = for json, xml and most shapes, SQL Server compares nothing with text, ntext and xml,
+      // but text and no = for json, xml and most shapes, SQL Server compares nothing with text, ntext and xml (a simple-array is ntext there),
       // and in MySQL no FLOAT equals 386.56 and no JSON equals text
       const uncast = p && !/null$/.test(f.operator) && (/postgres|cockroach/.test(drv)
         ? (/contains|with$|^like$/.test(f.operator) && !isText(p.col)) || (!/empty$/.test(f.operator) && /^(json|xml|point|line|lseg|box|path|polygon|circle)$/.test(p.col.type))
-        : /mssql/.test(drv) ? /^(text|ntext|xml)$/.test(p.col.type)
+        : /mssql/.test(drv) ? /^(text|ntext|xml|simple-array|simple-json)$/.test(p.col.type)
         : /mysql|mariadb/.test(drv) && /^(float|json)$/.test(p.col.type) && /=|in$|^between$/.test(f.operator));
       const expr = p && !uncast ? operand(f, p.col) : null;
       if (expr === null) { notes.push(`Filter on ${f.column} not included`); return null; }

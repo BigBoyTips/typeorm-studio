@@ -1991,12 +1991,15 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
       await page.keyboard.press("Escape");
       return text;
     };
-    const day = 'And(MoreThanOrEqual(new Date("2026-01-05T00:00:00")), LessThan(new Date("2026-01-06T00:00:00")))';
+    // a day starts at midnight where the browser is, wherever the application runs
+    const off = await page.evaluate(() => { const m = -new Date(2026, 0, 5).getTimezoneOffset(); const two = (n) => String(Math.trunc(n)).padStart(2, "0"); return `${m < 0 ? "-" : "+"}${two(Math.abs(m) / 60)}:${two(Math.abs(m) % 60)}`; });
+    const at = (d) => `new Date("${d}T00:00:00${off}")`;
+    const day = `And(MoreThanOrEqual(${at("2026-01-05")}), LessThan(${at("2026-01-06")}))`;
     for (const [filters, want] of [
       [[["createdAt", "=", "2026-01-05"]], `createdAt: ${day}`],
       [[["createdAt", "in", "2026-01-05"]], `createdAt: ${day}`],
-      [[["createdAt", ">", "2026-01-05"]], 'createdAt: MoreThanOrEqual(new Date("2026-01-06T00:00:00"))'],
-      [[["createdAt", "!=", "2026-01-05"]], 'createdAt: Or(LessThan(new Date("2026-01-05T00:00:00")), MoreThanOrEqual(new Date("2026-01-06T00:00:00")))'],
+      [[["createdAt", ">", "2026-01-05"]], `createdAt: MoreThanOrEqual(${at("2026-01-06")})`],
+      [[["createdAt", "!=", "2026-01-05"]], `createdAt: Or(LessThan(${at("2026-01-05")}), MoreThanOrEqual(${at("2026-01-06")}))`],
       [[["views", "between", "10..20"]], "views: And(MoreThanOrEqual(10), LessThanOrEqual(20))"],
       [[["views", "between", ["10", ""]]], "views: MoreThanOrEqual(10)"],
       [[["views", "not in", "1,2"]], "views: Not(In([1, 2]))"],
@@ -2012,6 +2015,36 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await code([["createdAt", ">", "today-7d"]])).includes('// "today-7d" is written as the date it means now'), "says that a relative date is fixed");
     const comment = await code([["views", ">", "1"]], `&search=${encodeURIComponent("one\ntwo")}`);
     assert(comment.includes('// Search "one two" not included'), "a comment stays one line:\n" + comment);
+    // arrays, and what a transformer gives, are written as the entity has them
+    await page.route("**/api", async (route) => {
+      if (JSON.parse(route.request().postData() || "{}").procedure !== "introspect") return route.fallback();
+      const response = await route.fetch();
+      const json = await response.json();
+      json.result.driver = "postgres";
+      for (const c of json.result.tables.find((t) => t.id === "Post").columns) {
+        if (c.name === "title") Object.assign(c, { type: "text", isArray: true });
+        if (c.name === "views") c.hasTransformer = true;
+      }
+      await route.fulfill({ response, json });
+    });
+    try {
+      await page.reload();
+      await settle(900);
+      const none = ["id", "=", "-1"]; // no row on the page to go by
+      for (const [filters, want] of [
+        [[none, ["title", "=", '["a,b","c"]']], 'title: ["a,b","c"] }'],
+        [[none, ["title", "in", ['["a"]', "[]"]]], 'title: In([["a"], []])'],
+        [[none, ["views", "=", "true"]], "views: true }"],
+        [[none, ["views", "=", "2026-01-05T10:00:00.000Z"]], 'views: new Date("2026-01-05T10:00:00.000Z")'],
+      ]) {
+        const got = await code(filters);
+        assert(got.replace(/", "/g, '","').includes(want), `${JSON.stringify(filters)}: want ${want} in\n${got}`);
+      }
+    } finally {
+      await page.unroute("**/api");
+      await page.reload();
+      await settle(900);
+    }
   });
 
   await step("auto-refresh picks up rows added elsewhere, pauses while editing, then turns off", async () => {
