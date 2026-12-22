@@ -346,6 +346,10 @@ All notable changes to this project are listed here. The format follows
 - **Geometry columns** (MySQL, MariaDB, SQL Server, PostGIS) are shown the way TypeORM reads
   them, as `POINT(1 2)` or GeoJSON, and can be saved, filtered, sorted and copied as SQL. Before,
   they failed to save, and on MariaDB saving one could empty it without an error.
+- **Read replicas and TypeORM's query cache**: Studio read rows from a replica, or from the
+  cache when it is always on, so a save showed the old values and the next one could be
+  refused as a conflict. It now reads from the primary server and never from the cache.
+- A search on MySQL or MariaDB removed the connection's own time limit. It is put back.
 
 ## [2.2.2] - 2026-12-20
 

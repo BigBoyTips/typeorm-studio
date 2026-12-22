@@ -989,6 +989,56 @@ test("columns with insert: false or update: false say so instead of dropping the
   }
 });
 
+test("reads skip TypeORM's cache and its replicas, and a search leaves the connection's own time limit", async () => {
+  const T = new EntitySchema({ name: "StudioFresh", tableName: "studio_fresh", columns: { id: { type: Number, primary: true }, name: { type: String, length: 50, nullable: true } } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [T], synchronize: true, cache: { alwaysEnabled: true, duration: 60000, tableName: "studio_fresh_cache" } }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const ok = async (req) => { const r = await run(req); assert.ok(r.ok, r.error?.message); return r.result; };
+    await own.query("DELETE FROM studio_fresh");
+    // as TypeORM asks for them: a "slave" is a server that may be behind
+    const modes = [];
+    const { driver } = own;
+    const create = driver.createQueryRunner;
+    driver.createQueryRunner = function (mode) { modes.push(mode); return create.call(this, mode); };
+    const table = "StudioFresh";
+    const read = async (extra) => (await ok({ procedure: "query", table, pageIndex: 0, pageSize: 5, ...extra })).rows;
+    await ok({ procedure: "insert", table, rows: [{ id: 1, name: "a" }] });
+    assert.equal((await read())[0].name, "a");
+    for (const [from, to] of [["a", "b"], ["b", "c"]]) {
+      const { rows } = await ok({ procedure: "update", table, updates: [{ row: { id: 1 }, changes: { name: to }, original: { name: from } }] });
+      assert.equal(rows[0].name, to, "the saved row");
+      assert.equal((await read())[0].name, to);
+      assert.equal((await read({ search: to })).length, 1);
+    }
+    await ok({ procedure: "column-stats", table, column: "name" });
+    assert.equal((await ok({ procedure: "count" })).StudioFresh, 1);
+    assert.match((await ok({ procedure: "rows-sql", table, rows: [{ id: 1 }] })).sql, /'c'/);
+    await ok({ procedure: "delete", table, rows: [{ id: 1 }] });
+    assert.deepEqual(await read(), []);
+    assert.deepEqual([...new Set(modes)], ["master"]);
+    driver.createQueryRunner = create;
+    // save() itself looks for the new row's key first, through the cache
+    assert.ok(Number(Object.values((await own.query("SELECT COUNT(*) AS n FROM studio_fresh_cache"))[0])[0]) <= 1, "nothing Studio read is cached");
+    if (/mysql|mariadb/.test(DB)) {
+      const name = DB === "mysql" ? "max_execution_time" : "max_statement_time";
+      const one = await new DataSource({ ...CONNECTIONS[DB], entities: [T], extra: { connectionLimit: 1 } }).initialize();
+      try {
+        await one.query(`SET SESSION ${name} = 77`);
+        const r = await createStudioDispatcher(one)({ procedure: "query", table, pageIndex: 0, pageSize: 5, search: "a" });
+        assert.ok(r.ok, r.error?.message);
+        assert.equal(Number((await one.query(`SELECT @@SESSION.${name} AS v`))[0].v), 77);
+      } finally {
+        await one.destroy();
+      }
+    }
+  } finally {
+    await own.query("DROP TABLE studio_fresh");
+    await own.query(`DROP TABLE ${own.driver.escape("studio_fresh_cache")}`);
+    await own.destroy();
+  }
+});
+
 test("geometry is read, saved, filtered and copied as TypeORM reads it", { skip: !/postgres|mysql|mariadb|mssql/.test(DB) }, async (t) => {
   if (DB === "postgres") {
     const [ext] = await ds.query("SELECT 1 FROM pg_available_extensions WHERE name = 'postgis'");
