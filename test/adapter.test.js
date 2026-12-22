@@ -3203,3 +3203,22 @@ test("a MySQL SET is a list of its values: filter, edit, copy", { skip: !/mysql|
     await own.destroy();
   }
 });
+
+test("long text is read in one pass", async () => {
+  const { losesDigits, trimEndOf } = require("../dist/exact-json");
+  const { quoteNumbers, isExactMoment } = require("../dist/pg-array");
+  const { relativeDate } = require("../dist/relative-date");
+  const n = 200_000;
+  const where = (sql) => ({ kind: "FilterGroup", id: "root", after: "and", filters: [{ kind: "SqlFilter", id: "f", sql, after: "and" }] });
+  const zeros = "0".repeat(n);
+  const began = Date.now();
+  assert.equal(trimEndOf("a;;", ";"), "a");
+  assert.equal(losesDigits(`${zeros}1${zeros}1`), true);
+  losesDigits("12345678901234567" + 'E\\"\\'.repeat(n));
+  quoteNumbers('"\\'.repeat(n) + '"0');
+  assert.equal(isExactMoment(`2026-01-01 00:00:00.${"1".repeat(n)}x`), false);
+  assert.equal(relativeDate(`now${" ".repeat(n)}x`), undefined);
+  await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 1, filter: where(";".repeat(n) + "x;") }).catch(() => {});
+  await call({ procedure: "sql-lint", sql: "create ".repeat(n / 10) }).catch(() => {});
+  assert.ok(Date.now() - began < 8000, `took ${Date.now() - began} ms`);
+});

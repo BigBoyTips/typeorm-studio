@@ -549,14 +549,15 @@
    * {"$json": "<text>"}. Where it has to be parsed here, those numbers are strings marked with \u0001.
    */
   const isSentJson = (v) => !!v && typeof v === "object" && typeof v.$json === "string" && Object.keys(v).length === 1;
+  const trimZeros = (s) => { let end = s.length; while (end && s[end - 1] === "0") end--; return s.slice(0, end); };
   const sameNumber = (s) => {
     const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([-+]?\d+))?$/.exec(s);
     if (!m) return s;
-    const digits = (m[2] + (m[3] || "")).replace(/^0+/, ""), kept = digits.replace(/0+$/, "");
+    const digits = (m[2] + (m[3] || "")).replace(/^0+/, ""), kept = trimZeros(digits);
     return kept ? `${m[1]}${kept}e${Number(m[4] || 0) - (m[3] || "").length + digits.length - kept.length}` : "0";
   };
   const parseExact = (text) => JSON.parse(!/\d[\d.]{15}|\d[eE][-+]?\d{3}/.test(text) ? text
-    : text.replace(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/g, (m) => (m[0] === '"' || sameNumber(m) === sameNumber(String(Number(m))) ? m : `"\\u0001${m}"`)));
+    : text.replace(/"(?:[^"\\]|\\.)*(?:"|\\?$)|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/g, (m) => (m[0] === '"' || sameNumber(m) === sameNumber(String(Number(m))) ? m : `"\\u0001${m}"`)));
   const stringifyExact = (v, indent) => JSON.stringify(v, null, indent).replace(/"\\u0001(-?\d[\d.eE+-]*)"/g, "$1");
   /** Like jsonValue, for what stringifyExact writes out again. */
   const exactValue = (v) => { const text = isSentJson(v) ? v.$json : v; if (typeof text !== "string") return v; try { return parseExact(text); } catch { return v; } };
@@ -579,7 +580,7 @@
    * (shown as-is by Excel and Sheets), which an import takes off again: so text that has one already
    * gets another. Numbers, including negative ones, are left alone.
    */
-  const NUMBER_TEXT = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
+  const NUMBER_TEXT = /^[-+]?(\d+(?:\.\d*)?|\.\d+)([eE][-+]?\d+)?$/;
   const formulaSafe = (v) => {
     const s = cellText(v);
     return typeof v === "string" && /^'*[=+\-@\t\r]/.test(s) && !NUMBER_TEXT.test(s) ? "'" + s : s;
@@ -2486,7 +2487,7 @@
       if (c.group === "datetime") return input.validity.badInput ? `Enter the whole date${c.type === "date" ? "" : " and time"}, or clear all of it` : "";
       if (c.group === "numeric" && !c.isArray && !c.hasTransformer) {
         if (!raw) return c.nullable || dr.kind === "new" ? "" : "Enter a number";
-        if (!/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(raw)) return `“${raw}” is not a number`;
+        if (!/^[-+]?(\d+(?:\.\d*)?|\.\d+)([eE][-+]?\d+)?$/.test(raw)) return `“${raw}” is not a number`;
         if ((INT_TYPE.test(c.type) || INT_TYPE.test(c.dbType || "")) && !/^[-+]?\d+$/.test(raw)) return "Enter a whole number";
       }
       return "";
@@ -3421,7 +3422,7 @@
   /* ---------- the open table as TypeORM code ---------- */
   /** What src/relative-date.ts makes of `today-7d` or `now+2h`: { date, day }, or null. `day`: the whole one it names, as YYYY-MM-DD. */
   function relativeMoment(text) {
-    const m = /^\s*(now|today|yesterday|tomorrow)\s*(?:([+-])\s*(\d{1,6})\s*([a-z]+))?\s*$/i.exec(text);
+    const m = /^\s*(now|today|yesterday|tomorrow)(?:\s*([+-])\s*(\d{1,6})\s*([a-z]+))?\s*$/i.exec(text);
     if (!m) return null;
     const date = new Date(), base = m[1].toLowerCase();
     if (showUtc) date.setMinutes(date.getMinutes() + date.getTimezoneOffset()); // its local fields are UTC's
@@ -6289,7 +6290,7 @@
     const v = raw.trim();
     if (/\[\]$/.test(t)) return "";
     if (/^(tinyint|smallint|mediumint|int|integer|bigint|int2|int4|int8)\b/.test(t)) return /^[-+]?\d+$/.test(v) ? "" : "Enter a whole number";
-    if (/^(numeric|decimal|dec|real|float|float4|float8|double|money|smallmoney)\b/.test(t)) return /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(v) ? "" : `“${raw}” is not a number`;
+    if (/^(numeric|decimal|dec|real|float|float4|float8|double|money|smallmoney)\b/.test(t)) return /^[-+]?(\d+(?:\.\d*)?|\.\d+)([eE][-+]?\d+)?$/.test(v) ? "" : `“${raw}” is not a number`;
     if (/^(boolean|bool)$/.test(t)) return /^(true|false|t|f|yes|no|y|n|on|off|1|0)$/i.test(v) ? "" : "Enter true or false";
     if (t === "bit" || t === "bit(1)") return /^(true|false|1|0)$/i.test(v) ? "" : "Enter 1 or 0";
     if (t === "date") return /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v)) ? "" : "Enter a date as YYYY-MM-DD";

@@ -1,4 +1,4 @@
-import { ExactJson, readJson, sentJson } from "./exact-json";
+import { ExactJson, readJson, sentJson, trimEndOf } from "./exact-json";
 import { isExactMoment, jsonArrayText, parsePgArray, pgMoment, quoteNumbers } from "./pg-array";
 import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTableForeignKey, DataSource, EntityManager, EntityMetadata, ObjectLiteral, QueryRunner, SelectQueryBuilder, WhereExpressionBuilder } from "typeorm";
 import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
@@ -317,8 +317,8 @@ function arrayElement(c: ColumnMetadata, text: string): unknown {
 /** Whether a JavaScript number holds this decimal as it is written, 0.10 included. */
 function fitsNumber(text: string): boolean {
   const plain = (s: string) => {
-    const m = /^([-+]?)0*(\d*)(?:\.(\d*?)0*)?$/.exec(s.trim());
-    return m ? `${m[1] === "-" ? "-" : ""}${m[2] || "0"}.${m[3] ?? ""}` : s;
+    const m = /^([-+]?)(\d*)(?:\.(\d*))?$/.exec(s.trim());
+    return m ? `${m[1] === "-" ? "-" : ""}${m[2].replace(/^0+/, "") || "0"}.${trimEndOf(m[3] ?? "", "0")}` : s;
   };
   return plain(String(Number(text))) === plain(text);
 }
@@ -730,7 +730,7 @@ export class TypeormStudioAdapter {
         joiner === "or" ? qb.orWhere(cond as string, params) : qb.andWhere(cond as string, params);
       if (f.kind === "FilterGroup") add(new Brackets((inner) => this.applyFilter(m, inner, f, counter, plan)));
       else if (f.kind === "SqlFilter") {
-        const sql = (f as SqlFilter).sql.trim().replace(/;+\s*$/, "");
+        const sql = trimEndOf((f as SqlFilter).sql.trim(), ";");
         if (!sql) return;
         // Strict on purpose: string-escaping rules differ between databases, so any ";" is refused.
         if (sql.includes(";")) throw new StudioError("A SQL filter must be a single expression without ';'");
@@ -966,7 +966,7 @@ export class TypeormStudioAdapter {
       if (!(c.databaseName in values) || !this.exactDecimal(c) || c.isPrimary) return [];
       const v = this.persist(c, this.coerce(c, values[c.databaseName]));
       const text = typeof v === "number" || typeof v === "string" ? String(v).trim() : "";
-      if (!/^[-+]?(\d+\.?\d*|\.\d+)$/.test(text)) return [];
+      if (!/^[-+]?(\d+(\.\d*)?|\.\d+)$/.test(text)) return [];
       // earlier versions of the driver also refuse more than 64 bits, which 123.5 needs in a decimal(38, 18)
       const most = Number.MAX_SAFE_INTEGER / 10 ** Number(c.scale ?? 0);
       if (fitsNumber(text) && Math.abs(Number(text)) <= most) return [];
@@ -1099,7 +1099,7 @@ export class TypeormStudioAdapter {
       t === "postgres" || t === "cockroachdb" || t === "aurora-postgres"
         ? /("(?:[^"]|"")*"|'(?:[^']|'')*')|\$(\d+)/g
         : t === "mssql"
-          ? /(\[[^\]]*\]|'(?:[^']|'')*')|@(\d+)/g
+          ? /(\[[^\]]*(?:\]|$)|'(?:[^']|'')*')|@(\d+)/g
           : t === "oracle"
             ? /("(?:[^"]|"")*"|'(?:[^']|'')*')|:(\d+)/g
             : /(`(?:[^`]|``)*`|"(?:[^"]|"")*"|'(?:[^']|'')*')|(\?)/g;
@@ -2479,7 +2479,7 @@ export class TypeormStudioAdapter {
             const r = await session.request(tx).batch(text);
             // the first set repeats the statement, the others hold its plan
             const sets = (r.recordsets ?? []).slice(1);
-            return sets.flatMap((set) => set.map((row) => String(row.StmtText ?? "").replace(/\s+$/, ""))).join("\n");
+            return sets.flatMap((set) => set.map((row) => String(row.StmtText ?? "").trimEnd())).join("\n");
           } finally {
             await session.request(tx).batch("SET SHOWPLAN_TEXT OFF").catch(() => undefined);
           }
@@ -2527,7 +2527,10 @@ function sqlitePlanTree(rows: Record<string, unknown>[]): string {
 
 /** Whether the text creates or alters a procedure, function, trigger or event. */
 function definesRoutine(sql: string, driver: string): boolean {
-  return /\b(create|alter)\b[^;(]*?\b(proc|procedure|function|trigger|event)\b/i.test(codeOnly(sql, driver));
+  return codeOnly(sql, driver).split(/[;(]/).some((part) => {
+    const verb = /\b(create|alter)\b/i.exec(part);
+    return !!verb && /\b(proc|procedure|function|trigger|event)\b/i.test(part.slice(verb.index));
+  });
 }
 
 /** Map a database error to an editor range: by character position, line number, or the token it names. */

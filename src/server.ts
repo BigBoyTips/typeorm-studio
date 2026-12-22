@@ -365,7 +365,8 @@ function readBody(req: http.IncomingMessage): Promise<string> {
 /** What follows the last "/" of the address as the client sent it. Express leaves the mount path out of `req.url`. */
 function lastPart(req: http.IncomingMessage): string {
   const sent = ((req as { originalUrl?: unknown }).originalUrl ?? req.url ?? "/") as string;
-  return /[^/\\]*$/.exec(sent.split(/[?#]/)[0])![0];
+  const path = sent.split(/[?#]/)[0];
+  return path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
 }
 
 const needsSlash = (last: string) => last !== "" && !last.endsWith(".html");

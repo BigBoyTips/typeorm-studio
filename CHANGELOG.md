@@ -468,6 +468,9 @@ All notable changes to this project are listed here. The format follows
   the code finds the same rows on a server in another zone.
 - **An import keeps every row of the file.** A row with nothing but its id (all its other columns NULL) was left out
   without a word: "Import 8 rows" added 7.
+- **Very long text doesn't keep Studio busy.** Some patterns took minutes on a pasted number of a few thousand digits or
+  a very long statement, and Studio answered nobody meanwhile. On SQL Server, opening a procedure that starts with 28
+  comments and `CREATE/**/PROCEDURE` took seconds, and twice as long for each further comment.
 
 ## [2.2.2] - 2026-12-20
 

@@ -739,7 +739,7 @@ function mssqlType(r: Row): string {
 }
 
 /** The CREATE of a stored definition, after any leading comments, which SQL Server keeps. */
-const MSSQL_CREATE = /^((?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)*)create\s+(?:or\s+alter\s+)?/i;
+const MSSQL_CREATE = /^((?:\s|--[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*)create\s+(?:or\s+alter\s+)?/i;
 
 function mssqlReader(ds: DataSource): CatalogReader {
   const query = (sql: string, params: unknown[] = []): Promise<Row[]> => ds.query(sql, params);
