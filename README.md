@@ -218,7 +218,8 @@ edits and filters them as ObjectIds.
   generated columns and create/update dates are left out, so the database fills
   them in when you save.
 - **Show and hide columns** from the eye menu. The choice is remembered per
-  table, like pinned columns and widths.
+  table, like pinned columns and widths. On wide tables, type to find a
+  column, then **Show only these columns** to hide the rest.
 - **Column order**: drag a column's header onto another to move it. The eye
   menu switches between the key first then A–Z (the default) and the order the
   entity declares, which also undoes a dragged order. The row preview, copy and
