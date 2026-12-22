@@ -114,7 +114,7 @@ edits and filters them as ObjectIds.
     number (or isn't a whole number, for integer columns);
   - JSON: checked as you type;
   - true/false and enum: a pick list;
-  - dates: a picker that edits in local time, with **Now**;
+  - dates: a picker that edits in local time (or UTC, see below), with **Now**;
   - foreign keys: the rows of the referenced table, each with its key and name
     (its `name`, `title`, `label`, `email`… column). Type to search them, then
     pick one with the arrow keys and Enter, or click it.
@@ -205,7 +205,9 @@ edits and filters them as ObjectIds.
   selecting and moving around stay quick with thousands of rows loaded.
 - **Typed values**: booleans, JSON and column transformers appear as your
   entities see them. Timestamps are shown in your local time
-  (`2026-12-10 09:38:05`), with the UTC value in the cell's tooltip.
+  (`2026-12-10 09:38:05`), with the UTC value in the cell's tooltip. **Show
+  times in UTC** in the **⋯** menu shows and edits them in UTC instead, with
+  local time in the tooltip.
 - **Errors stay visible**: a query that fails (for example a SQL filter naming
   a column that doesn't exist) shows its message in place of the rows, with
   buttons to remove the SQL filters, clear all filters, or retry, and the
