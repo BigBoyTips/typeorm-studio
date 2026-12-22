@@ -1253,6 +1253,29 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await heads()).slice(0, 3).join() === "id,authorId,body", (await heads()).join());
   });
 
+  await step("columns menu: find a column, show only the matches", async () => {
+    await go("#table=post&view=table");
+    const heads = () => page.$$eval("#grid thead th .name", (n) => n.map((x) => x.textContent));
+    const total = (await heads()).length;
+    await page.click("#columns-btn");
+    assert((await page.locator("#columns-find").count()) === 1, "post has more than 8 columns, so the menu has a find box");
+    assert(await page.evaluate(() => document.activeElement.id === "columns-find"), "the box has focus");
+    await page.keyboard.type("ti");
+    const listed = await page.$$eval("#menu .m-check", (ls) => ls.map((l) => l.textContent));
+    assert(listed.length >= 1 && listed.length < total && listed.every((t) => /ti/i.test(t)), listed.join("|"));
+    await page.click("#columns-only");
+    assert((await heads()).length === listed.length, `${(await heads()).length} vs ${listed.length}`);
+    assert(await page.evaluate(() => document.activeElement.id === "columns-find"), "focus goes back to the box");
+    await page.keyboard.type("zzz");
+    assert((await page.locator("#menu .m-empty").count()) === 1, "no match note");
+    await page.keyboard.press("Escape");
+    assert((await page.inputValue("#columns-find")) === "", "Escape clears first");
+    assert((await page.locator("#menu .m-check").count()) === total, "every column listed again");
+    await page.locator("#menu .m-item", { hasText: "Show all columns" }).click();
+    assert((await heads()).length === total, "all back");
+    await page.keyboard.press("Escape");
+  });
+
   await step("saved views: save, reapply from the menu, delete", async () => {
     await go("#table=post&view=table&search=hamilton&sort=title:desc");
     const matching = await counter();
