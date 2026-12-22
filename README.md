@@ -72,6 +72,9 @@ edits and filters them as ObjectIds.
   **pill** with column, operator, value, ✓ and ✕. Click the join between two
   pills to switch it between AND and OR.
   - **SQL WHERE clause** pills take a raw expression.
+  - On a datetime column, a plain date such as `2026-01-31` means that whole
+    local day, as the grid shows it: *=* matches the day, *>* starts after it,
+    *<=* includes it. A full timestamp is compared as a moment.
 - **Search** across text columns, with matches highlighted. A slow search is
   cancelled after 5 s.
 - **Cell editors** open in a popover under the cell:
