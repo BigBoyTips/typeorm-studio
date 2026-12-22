@@ -28,7 +28,7 @@ import { logStudioOperation } from "./insights";
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
 import { EntityIds } from "./entity-id";
 import { endSession, mssqlSession } from "./session";
-import { mssqlTable, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
+import { intervalText, mssqlTable, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
 
@@ -418,12 +418,6 @@ export function parseBoolean(v: string, column: string): boolean {
   if (TRUE_WORDS.has(s)) return true;
   if (FALSE_WORDS.has(s)) return false;
   throw new StudioError(`"${v}" is not true or false (${column})`);
-}
-
-/** node-postgres reads an interval as an object of its parts: as text instead, the way it is typed and stored. */
-function intervalText(v: unknown): unknown {
-  const text = v && typeof v === "object" ? (v as { toPostgres?: unknown }).toPostgres : undefined;
-  return typeof text === "function" ? text.call(v) || "0" : v;
 }
 
 /** A PostgreSQL point ({x, y}) or circle ({x, y, radius}) as the text it is stored from; other values unchanged. */

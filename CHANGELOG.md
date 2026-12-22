@@ -449,6 +449,8 @@ All notable changes to this project are listed here. The format follows
   SQL of a view filtered by date found other rows than the view, on PostgreSQL, MySQL, MariaDB and SQL Server.
   "Copy as INSERT" follows the driver's `timezone` and `useUTC` options too. Filters on PostgreSQL arrays are
   written as arrays, which was an error.
+- In the SQL view, a PostgreSQL `date[]` showed the day before in time zones east of UTC, and an interval showed
+  as `{"days":17}`. They read `["2026-06-17"]` and `17 days`, as in the table.
 
 ## [2.2.2] - 2026-12-20
 

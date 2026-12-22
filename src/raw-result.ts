@@ -56,7 +56,15 @@ export function mysqlOffset(timezone: unknown): number | null {
   return m ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) : null;
 }
 
-const PG_DATE = 1082;
+/** node-postgres reads an interval as an object of its parts: as text instead, the way it is typed and stored. */
+export function intervalText(v: unknown): unknown {
+  const text = v && typeof v === "object" ? (v as { toPostgres?: unknown }).toPostgres : undefined;
+  return typeof text === "function" ? text.call(v) || "0" : v;
+}
+
+/** PostgreSQL's types that its driver reads as something else than the database shows, and the arrays of them. */
+const each = (read: Read): Read => (v) => (Array.isArray(v) ? v.map((x) => (Array.isArray(x) ? each(read)(x) : read(x))) : read(v));
+const PG_READS = new Map<number | undefined, Read>([[1082, dateOnly(null)], [1182, each(dateOnly(null))], [1186, intervalText], [1187, each(intervalText)]]);
 const MYSQL_DATE = new Set([10, 14]);
 
 type Field = { name: string; dataTypeID?: number; columnType?: number; type?: number };
@@ -129,7 +137,7 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
 
 function pgTable(r: PgResult): RawTable {
   const fields = r.fields ?? [];
-  const table = tableOf(fields.map((f) => f.name), (r.rows ?? []) as unknown[][], fields.map((f) => (f.dataTypeID === PG_DATE ? dateOnly(null) : undefined)));
+  const table = tableOf(fields.map((f) => f.name), (r.rows ?? []) as unknown[][], fields.map((f) => PG_READS.get(f.dataTypeID)));
   return fields.length ? { ...table, rowCount: table.rows.length || (r.rowCount ?? 0) } : { ...table, rows: [], rowCount: r.rowCount ?? 0 };
 }
 

@@ -2979,3 +2979,18 @@ test("the SQL of a view finds the rows the view shows, in any time zone", async 
     await own.destroy();
   }
 });
+
+test("the SQL view shows PostgreSQL's date lists and intervals as they are", { skip: DB !== "postgres" }, async () => {
+  const zone = process.env.TZ;
+  try {
+    for (const tz of ["Asia/Phnom_Penh", "America/St_Johns"]) {
+      process.env.TZ = tz;
+      const r = await call({ procedure: "raw", sql: "SELECT date '2026-06-17' AS d, ARRAY[date '2026-06-17', NULL] AS ds, interval '1 day 02:00' AS i, ARRAY[interval '17 days'] AS list, interval '0' AS none" });
+      const { rows } = r.results ? r.results[0] : r;
+      assert.deepEqual(JSON.parse(JSON.stringify(rows)), [{ d: "2026-06-17", ds: ["2026-06-17", null], i: "2 hours 1 days", list: ["17 days"], none: "0" }], tz);
+    }
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
