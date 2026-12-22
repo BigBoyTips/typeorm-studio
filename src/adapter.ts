@@ -197,6 +197,9 @@ export function typeGroup(type: string, column: ColumnMetadata): DataTypeGroup {
   if (/^(date|datetime|datetime2|datetimeoffset|timestamp|timestamptz|timestamp with(out)? time zone|smalldatetime)$/.test(type))
     return "datetime";
   if (/^(time|timetz|time with(out)? time zone)$/.test(type)) return "time";
+  // names that only contain "int": interval, point, int4range…
+  if (type === "interval" || type.startsWith("interval ")) return "string";
+  if (/point|range$/.test(type)) return "raw";
   if (/(int|integer|number|numeric|decimal|float|double|real|money|serial|dec|fixed)/.test(type)) return "numeric";
   if (/(blob|bytea|binary|varbinary|image|raw)/.test(type)) return "binary";
   if (/(char|text|string|uuid|clob|citext|nvarchar|simple-array|simple-enum|enum|set|xml|cidr|inet|macaddr)/.test(type))
@@ -244,6 +247,12 @@ export function parseBoolean(v: string, column: string): boolean {
   if (TRUE_WORDS.has(s)) return true;
   if (FALSE_WORDS.has(s)) return false;
   throw new StudioError(`"${v}" is not true or false (${column})`);
+}
+
+/** node-postgres reads an interval as an object of its parts: as text instead, the way it is typed and stored. */
+function intervalText(v: unknown): unknown {
+  const text = v && typeof v === "object" ? (v as { toPostgres?: unknown }).toPostgres : undefined;
+  return typeof text === "function" ? text.call(v) || "0" : v;
 }
 
 const columnTypes = new WeakMap<ColumnMetadata, { name: string; group: DataTypeGroup }>();
@@ -350,6 +359,8 @@ export class TypeormStudioAdapter {
    * Everything else is returned as it is.
    */
   private comparable({ col, ref }: ColumnRef): string {
+    // PostgreSQL can't compare or sort json, only jsonb
+    if (/postgres|cockroach/.test(this.dataSource.options.type) && columnType(col).name === "json" && !col.isArray) return `CAST(${ref} AS jsonb)`;
     if (this.dataSource.options.type !== "mssql") return ref;
     let t: string;
     try {
@@ -497,10 +508,10 @@ export class TypeormStudioAdapter {
   }
 
   /** Raw (non-hydrating) select of every column keyed by its database name. */
-  private baseSelect(m: EntityMetadata, start: SelectQueryBuilder<ObjectLiteral> = this.dataSource.createQueryBuilder()): SelectQueryBuilder<ObjectLiteral> {
+  private baseSelect(m: EntityMetadata, start: SelectQueryBuilder<ObjectLiteral> = this.dataSource.createQueryBuilder(), read: (c: ColumnMetadata, ref: string) => string = (c, ref) => this.exactInteger(c, ref)): SelectQueryBuilder<ObjectLiteral> {
     const qb = start.from(m.target, ALIAS);
     m.columns.forEach((c, i) => {
-      const sel = this.ref(c.databaseName);
+      const sel = read(c, this.ref(c.databaseName));
       if (i === 0) qb.select(sel, c.databaseName);
       else qb.addSelect(sel, c.databaseName);
     });
@@ -611,7 +622,9 @@ export class TypeormStudioAdapter {
           return [sql, params];
         }
         const op = f.operator === "!=" ? "<>" : f.operator;
-        return [`${this.comparable(cr)} ${op} :${p}`, { [p]: this.persist(col, this.coerce(col, this.relative(col, value))) }];
+        // MySQL compares a JSON column with text as a JSON string, which never equals an object
+        const bound = this.dataSource.options.type === "mysql" && columnType(col).name === "json" ? `CAST(:${p} AS JSON)` : `:${p}`;
+        return [`${this.comparable(cr)} ${op} ${bound}`, { [p]: this.persist(col, this.coerce(col, this.relative(col, value))) }];
       }
       default:
         throw new StudioError(`Unsupported operator "${(f as ColumnFilter).operator}"`);
@@ -909,7 +922,7 @@ export class TypeormStudioAdapter {
     for (const c of m.columns) {
       const v = raw[c.databaseName];
       try {
-        out[c.databaseName] = this.dataSource.driver.prepareHydratedValue(v, c);
+        out[c.databaseName] = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
       } catch {
         out[c.databaseName] = v;
       }
@@ -922,7 +935,7 @@ export class TypeormStudioAdapter {
     for (const j of shown) {
       const v = raw[j.as];
       try {
-        row[j.key] = v === null || v === undefined ? null : this.dataSource.driver.prepareHydratedValue(v, j.ref.col);
+        row[j.key] = v === null || v === undefined ? null : this.dataSource.driver.prepareHydratedValue(intervalText(v), j.ref.col);
       } catch {
         row[j.key] = v;
       }
@@ -1043,21 +1056,31 @@ export class TypeormStudioAdapter {
         if (Number.isNaN(d.getTime())) throw new StudioError(`"${v}" is not a valid date (${c.databaseName})`);
         return t === "date" ? v.slice(0, 10) : d;
       }
-      if (g === "json" && t !== "simple-json") {
-        // let drivers that store json as text receive text
-        return v;
-      }
+      // A string for a JSON column is JSON text. TypeORM encodes the value it is given, so it gets the
+      // value the text stands for: given the text, it would store one long quoted string.
       if (g === "json") {
         try {
           return JSON.parse(v);
         } catch {
+          if (t === "hstore") return v; // hstore's own notation: "a"=>"1"
           throw new StudioError(`Invalid JSON for ${c.databaseName}`);
         }
       }
+      // Given text, TypeORM's SQL Server driver adds the current milliseconds to it: 12:34:56 is stored
+      // as 12:34:56.203 and never found again. Given a date, it uses its time as it is.
+      if (g === "time" && this.dataSource.options.type === "mssql") {
+        const m = /^\s*(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?\s*$/.exec(v);
+        if (m) return new Date(1970, 0, 1, Number(m[1]), Number(m[2]), Number(m[3] ?? 0), Number((m[4] ?? "").padEnd(3, "0").slice(0, 3)));
+      }
+      // PostgreSQL's point and circle are read as {x, y}, and shown and edited as that
+      if (/^(point|circle)$/.test(t) && v.trim().startsWith("{")) {
+        try {
+          return JSON.parse(v);
+        } catch {
+          throw new StudioError(`"${v}" is not a ${t} (${c.databaseName})`);
+        }
+      }
       if (t === "simple-array") return v.split(",");
-    }
-    if (g === "json" && t !== "simple-json" && typeof v === "object") {
-      return this.dataSource.options.type === "postgres" ? v : JSON.stringify(v);
     }
     return v;
   }
@@ -1073,9 +1096,10 @@ export class TypeormStudioAdapter {
     }
     if (out instanceof Date && this.dataSource.options.type === "mssql") {
       // an untyped date goes to SQL Server as `datetime`, which rounds to 1/300 s: 23:59:59.999
-      // becomes the next day. The precision is left out, so nothing is rounded to the column's.
+      // becomes the next day, and which can't be compared with a `time` at all. The precision is left
+      // out, so nothing is rounded to the column's.
       const driver = this.dataSource.driver as unknown as { parametrizeValue(c: { type: unknown }, v: unknown): unknown };
-      if (/^datetime(2|offset)$/.test(columnType(c).name)) return driver.parametrizeValue({ type: c.type }, out);
+      if (/^(datetime2|datetimeoffset|time)$/.test(columnType(c).name)) return driver.parametrizeValue({ type: c.type }, out);
     }
     return out;
   }
@@ -1237,7 +1261,7 @@ export class TypeormStudioAdapter {
     const batches = m.primaryColumns.length === 1 ? [rows] : rows.map((r) => [r]);
     for (const batch of batches) {
       if (!batch.length) continue;
-      const qb = this.baseSelect(m);
+      const qb = this.baseSelect(m, undefined, (c, ref) => this.exactText(c, ref));
       if (m.primaryColumns.length === 1) {
         const c = m.primaryColumns[0];
         qb.where(`${this.ref(c.databaseName)} IN (:...pks)`, { pks: batch.map((r) => this.persist(c, this.coerce(c, r[c.databaseName]))) });
@@ -1261,6 +1285,31 @@ export class TypeormStudioAdapter {
       lines.push(`SET IDENTITY_INSERT ${target} OFF;`);
     }
     return { sql: lines.join("\n"), rows: rows.length };
+  }
+
+  /**
+   * A column read as the database's own text where the driver would change the value: JSON (parsed,
+   * so 3.10 becomes 3.1 and a JSON string loses its quotes) and SQL Server's decimals (read as
+   * JavaScript numbers, which hold about 15 digits). Key columns stay as they are: rows are matched by them.
+   */
+  private exactText(c: ColumnMetadata, ref: string): string {
+    if (c.isPrimary || c.isArray) return this.exactInteger(c, ref);
+    const t = String(this.dataSource.options.type);
+    const { name } = columnType(c);
+    if (/^jsonb?$/.test(name) && /postgres|cockroach|mysql|mariadb/.test(t)) return this.textCast(ref);
+    if (t === "mssql" && /^(decimal|numeric|dec)$/.test(name)) return `CAST(${ref} AS VARCHAR(41))`;
+    if (t === "mssql" && /money$/.test(name)) return `CONVERT(VARCHAR(41), ${ref}, 2)`;
+    return this.exactInteger(c, ref);
+  }
+
+  /**
+   * SQLite's drivers read an integer as a JavaScript number, which rounds beyond 2^53. A bigint column
+   * is read as text there, as the other databases do; smaller ones stay numbers.
+   */
+  private exactInteger(c: ColumnMetadata, ref: string): string {
+    if (!/sqlite|sqljs|capacitor|cordova|expo|nativescript|react-native/.test(String(this.dataSource.options.type))) return ref;
+    if (!/^(bigint|int8|unsigned big int)$/.test(columnType(c).name)) return ref;
+    return `CASE WHEN typeof(${ref}) = 'integer' AND ${ref} NOT BETWEEN -9007199254740991 AND 9007199254740991 THEN CAST(${ref} AS TEXT) ELSE ${ref} END`;
   }
 
   /** A value as it came from the driver, written as a SQL literal. */
@@ -1294,6 +1343,9 @@ export class TypeormStudioAdapter {
       const items = v.map((x) => (x === null ? "NULL" : this.literal(x, c)));
       return items.length ? `ARRAY[${items.join(", ")}]` : "'{}'";
     }
+    if (typeof (v as { toPostgres?: unknown }).toPostgres === "function") return str(String(intervalText(v)));
+    // a point ({x, y}) and a circle go back as the text the driver stores
+    if (typeof v === "object" && /^(point|circle)$/.test(columnType(c).name)) return str(String(this.persist(c, v)));
     if (typeof v === "object") return str(JSON.stringify(v));
     return str(String(v));
   }

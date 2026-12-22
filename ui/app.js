@@ -446,6 +446,19 @@
     const text = typeof v === "object" ? JSON.stringify(v) : String(v);
     return el("span", {}, highlight(text));
   }
+  /*
+   * In a JSON column, a string is JSON text everywhere in this file, as typed in the editor or found in a
+   * CSV file. A stored JSON string ("abc") arrives as its content (abc), so it is written out again here:
+   * otherwise it couldn't be told from the text of a number or an object, and couldn't be saved back.
+   */
+  const holdsJson = (c) => c.group === "json" && c.type !== "hstore" && c.dbType !== "hstore";
+  function jsonAsText(t, rows) {
+    const cols = t ? t.columns.filter(holdsJson).map((c) => c.name) : [];
+    for (const row of rows) for (const k of cols) if (typeof row[k] === "string") row[k] = JSON.stringify(row[k]);
+    return rows;
+  }
+  /** The value some JSON text stands for; other values, and text that isn't JSON, unchanged. */
+  const jsonValue = (v) => { if (typeof v !== "string") return v; try { return JSON.parse(v); } catch { return v; } };
   function tsvEscape(s) { return /[\t\n"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
   /** One value as spreadsheet text: NULL is empty, objects are JSON. */
   const cellText = (v) => (v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
@@ -862,6 +875,7 @@
       });
       if (id !== S.reqId) return;
       if (append) appendFrom = rowCount();
+      jsonAsText(T(), r.rows);
       S.rows = append ? S.rows.concat(r.rows) : r.rows;
       if (r.filteredRowCount >= 0) {
         S.total = r.filteredRowCount;
@@ -2091,7 +2105,10 @@
     if (dr.kind === "new") { dr.data[key] = value; return; }
     const orig = S.rows[dr.ri][key];
     const e = S.edits.get(dr.ri) || {};
-    const same = orig === null || orig === undefined ? value === null || value === undefined : value !== null && value !== undefined && asText(orig) === asText(value);
+    const c = T().columns.find((x) => x.name === key);
+    // JSON is compared by value: the editor shows it indented
+    const text = c && holdsJson(c) ? (v) => JSON.stringify(jsonValue(v)) : asText;
+    const same = orig === null || orig === undefined ? value === null || value === undefined : value !== null && value !== undefined && text(orig) === text(value);
     if (same) delete e[key]; else e[key] = value;
     if (Object.keys(e).length) S.edits.set(dr.ri, e); else S.edits.delete(dr.ri);
   }
@@ -2230,21 +2247,27 @@
         : el("textarea", { rows: c.group === "json" ? 8 : 1, spellcheck: "false", "aria-label": c.name, "aria-describedby": "field-err" });
       input.value = initialText ?? (c.group === "json" && typeof current === "string" ? prettyJson(current) : asText(current, c));
       // an emptied number means NULL when the column allows it
-      read = () => (numeric ? (input.value.trim() === "" && c.nullable ? null : input.value.trim()) : input.value);
+      read = () => (numeric || c.group === "json" ? (input.value.trim() === "" && c.nullable ? null : numeric ? input.value.trim() : input.value) : input.value);
       const auto = () => { if (!numeric && c.group !== "json") { input.style.height = "auto"; input.style.height = Math.min(300, input.scrollHeight + 2) + "px"; } };
       input.addEventListener("input", () => { auto(); if (errLine.textContent || c.group === "json" || numeric) validate(); });
       saveBtn = el("button", { type: "button", onclick: () => trySave() }, el("kbd", {}, c.group === "json" ? "Ctrl/Cmd+Enter" : "Enter"), "Save");
       if (c.fk && S.tables.get(c.fk.entity)) pick = fkPicker(c, input, current, (v) => commit(v));
       const formatBtn = c.group === "json" ? el("button", { type: "button", title: "Indent the JSON (Shift+Alt+F)", onclick: () => formatInput() }, "Format") : null;
+      // JSON stored as one quoted string, as Studio up to 2.2.2 did in json columns: offer the JSON inside
+      const inner = holdsJson(c) ? jsonValue(jsonValue(current)) : null;
+      const unwrapBtn = inner !== null && typeof inner === "object" && typeof jsonValue(current) === "string"
+        ? el("button", { type: "button", title: "The cell holds a string with JSON inside. Replace the string with that JSON.", onclick: () => { input.value = prettyJson(jsonValue(current)); validate(); input.focus(); } }, "Unwrap")
+        : null;
       pop.replaceChildren(el("div", { class: "pv-body" }, input, errLine, pick ? pick.el : null),
-        foot(saveBtn, formatBtn, numeric || c.group === "json" ? null : el("span", {}, el("kbd", {}, "Shift+Enter"), " newline")));
+        foot(saveBtn, formatBtn, unwrapBtn, numeric || c.group === "json" ? null : el("span", {}, el("kbd", {}, "Shift+Enter"), " newline")));
       setTimeout(auto, 0);
     }
     /** What is wrong with the typed value, shown under the field as you type ("" when it is fine). */
     function problem() {
       const raw = input.value.trim();
       if (c.group === "json") {
-        if (!raw) return "";
+        if (!raw) return c.nullable || dr.kind === "new" ? "" : "Enter JSON, such as {} or []";
+        if (!holdsJson(c)) return ""; // hstore has its own notation
         try { JSON.parse(raw); return ""; } catch (e) { return "Invalid JSON: " + e.message; }
       }
       if (c.group === "numeric" && !c.isArray) {
@@ -2616,7 +2639,10 @@
     const objs = selectedRowObjects();
     const cols = dataColumns().map((c) => c.name);
     let text;
-    if (format === "json") text = JSON.stringify(objs, null, 2);
+    if (format === "json") {
+      const json = T().columns.filter(holdsJson).map((c) => c.name);
+      text = JSON.stringify(objs.map((o) => ({ ...o, ...Object.fromEntries(json.filter((k) => k in o).map((k) => [k, jsonValue(o[k])])) })), null, 2);
+    }
     else if (format === "csv") text = toCsv(cols, objs);
     else if (format === "tsv") text = [cols.join("\t"), ...objs.map((o) => cols.map((c) => tsvEscape(cellText(o[c]))).join("\t"))].join("\n");
     else text = [`| ${cols.join(" | ")} |`, `| ${cols.map(() => "---").join(" | ")} |`, ...objs.map((o) => `| ${cols.map((c) => cellText(o[c]).replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`)].join("\n");
@@ -3332,6 +3358,7 @@
     try {
       const joins = joinKeys();
       const r = await call("export", { table: t.id, sortOrder: S.sort, filter: S.filter, search: S.search || undefined, joins: joins.length ? joins : undefined });
+      if (format !== "json") jsonAsText(t, r.rows);
       const cols = (visibleOnly ? visibleDataColumns() : dataColumns().map((c) => c.name)).filter((c) => r.columns.includes(c));
       const objs = r.rows.map((row) => Object.fromEntries(cols.map((c) => [c, row[c] ?? null])));
       if (format === "json") download(`${t.tableName}.json`, JSON.stringify(objs, null, 2), "application/json");
@@ -3371,6 +3398,8 @@
   /** A file value as a draft cell value; undefined leaves the column to its default. */
   function importValue(c, v, json) {
     if (v === undefined) return undefined;
+    // in a JSON file a string is the value itself, unless it holds an object or a list written out as text
+    if (json && holdsJson(c) && typeof v === "string") return typeof jsonValue(v) === "object" ? v : JSON.stringify(v);
     if (json) return v !== null && typeof v === "object" && c.group !== "json" && !c.isArray ? JSON.stringify(v) : v;
     if (v === "") return undefined;
     if (v === "NULL" && c.nullable) return null;
@@ -3615,10 +3644,12 @@
       }
       if (S.edits.size) {
         // with the values the edited cells had when loaded, so the server can refuse a save over someone else's change
+        const json = new Set(t.columns.filter(holdsJson).map((c) => c.name));
         const updates = [...S.edits.entries()].map(([ri, changes]) => ({
           row: pkOf(S.rows[ri]),
           changes,
-          original: Object.fromEntries(Object.keys(changes).map((k) => [k, S.rows[ri][k] ?? null])),
+          // as the server sent them: a JSON string by its content (see jsonAsText)
+          original: Object.fromEntries(Object.keys(changes).map((k) => [k, (json.has(k) ? jsonValue(S.rows[ri][k]) : S.rows[ri][k]) ?? null])),
         }));
         for (const [ri, changes] of S.edits) {
           if (Object.keys(changes).some((k) => binary.has(k))) undoable = false;

@@ -251,6 +251,22 @@ All notable changes to this project are listed here. The format follows
 - Screen readers and the keyboard: column comments in the row panel, the
   **Lock edits** switch, the column-order choice and the query history have valid
   roles, and the shortcuts list and SQL results can be scrolled with the keyboard.
+- **JSON columns (`json`, `jsonb`): a value edited, pasted, imported or restored by
+  Undo is stored as that value.** Studio 2.2.2 and earlier stored its text as one JSON string:
+  `{"a":1}` became `"{\"a\":1}"`, on MySQL and MariaDB also for values sent as objects.
+  `simple-json` columns were not affected. The JSON editor has an **Unwrap** button
+  for such a cell. To repair a whole column, check the rows first, then:
+  - PostgreSQL: `UPDATE t SET doc = (doc #>> '{}')::jsonb WHERE jsonb_typeof(doc) = 'string' AND doc #>> '{}' ~ '^\s*[\[{]'`
+    (for `json`, use `json_typeof` and `::json`)
+  - MySQL, MariaDB: `UPDATE t SET doc = JSON_UNQUOTE(doc) WHERE JSON_TYPE(doc) = 'STRING' AND LEFT(TRIM(JSON_UNQUOTE(doc)), 1) IN ('{', '[')`
+- JSON strings, such as `"text"`, can be edited, duplicated and exported to CSV
+  without losing their quotes, and saving JSON without changing it stages nothing.
+- Copy as SQL writes JSON exactly as stored, and decimals on SQL Server in full.
+- PostgreSQL: `json` columns can be sorted and compared; `interval`, `point` and range
+  columns can be edited (they were taken for numbers, for the "int" in their names).
+- SQL Server: a `time` is stored as typed. It got the current milliseconds, so
+  filters for it found nothing.
+- SQLite: `bigint` values beyond 2^53 are shown and saved exactly.
 
 ## [2.2.2] - 2026-12-20
 
