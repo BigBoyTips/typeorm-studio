@@ -1936,10 +1936,86 @@
       items.map(([view, icon, label]) => el("button", {
         class: "m-item" + (S.view === view ? " cur" : ""), role: "menuitem", "data-view": view, "aria-current": S.view === view ? "page" : null,
         onclick: () => { closeFloating(); setView(view); },
-      }, ico(icon), el("span", { text: label }), S.view === view ? ico("check", "m-cur-ico") : null))));
+      }, ico(icon), el("span", { text: label }), S.view === view ? ico("check", "m-cur-ico") : null)),
+      el("div", { class: "m-sep" }),
+      el("button", { class: "m-item", role: "menuitem", id: "shortcuts-item", onclick: () => openShortcuts() }, ico("info"), el("span", { text: "Keyboard shortcuts" }), el("kbd", { class: "hint", text: "?" }))));
     floatingOnClose = null;
-    place($("#menu"), $("#more-btn"), { width: 220 });
+    place($("#menu"), $("#more-btn"), { width: 240 });
     ($("#menu .m-item.cur") || $("#menu .m-item"))?.focus();
+  }
+
+  /* ---------- keyboard shortcuts ---------- */
+  const MOD = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
+  /** [section, [[keys, what]]]: keys separated by " / " are alternatives, "+" joins a chord. */
+  const SHORTCUTS = () => [
+    ["General", [
+      ["?", "Show this list"],
+      ["Esc", "Close a menu, popover or panel"],
+    ]],
+    ["Table (click a cell first)", [
+      ["Arrow keys", "Move between cells"],
+      ["Shift+Arrow keys", "Select a range of cells"],
+      [`${MOD}+Arrow keys`, "Jump to the first or last row or column"],
+      ["Home / End", "First or last cell of the row"],
+      [`${MOD}+Home / ${MOD}+End`, "First or last cell of the table"],
+      ["PageUp / PageDown", "Move 15 rows"],
+      ["Enter / F2", "Edit the cell"],
+      ["Any letter or digit", "Start editing with it"],
+      ["Space", "Switch a true/false cell"],
+      ["Delete / Backspace", "Clear the selected cells (NULL where allowed)"],
+      [`${MOD}+C / ${MOD}+V`, "Copy or paste cells as tab-separated text"],
+      ["Shift+Space", "Open or close the row preview"],
+      [`${MOD}+S`, "Save staged edits"],
+      ["Esc", "Leave the cell"],
+    ]],
+    ["Editing a cell", [
+      ["Enter", "Save the value"],
+      ["Shift+Enter", "New line"],
+      [`${MOD}+Enter`, "Save a JSON value"],
+      ["Tab / Shift+Tab", "Save and edit the next or previous cell"],
+      ["Esc", "Cancel"],
+    ]],
+    [isMongo() ? "Query" : "SQL", [
+      [`${MOD}+Enter`, "Run the editor's text, or only the selection"],
+    ]],
+    ["Visualizer", [
+      ["+ / -", "Zoom in or out"],
+      ["0", "Fit the diagram"],
+      ["Arrow keys", "Pan"],
+      ["Esc", "Close the selected table's details"],
+    ]],
+    ["Objects", [
+      ["↑ / ↓ / Home / End", "Move through the list"],
+    ]],
+  ];
+  const keyCombo = (combo) => combo.split(" / ").flatMap((alt, i) => [
+    i ? el("span", { class: "sc-or", text: "or" }) : null,
+    ...alt.split(/\+(?=.)/).flatMap((k, j) => [j ? "+" : null, el("kbd", { text: k })]),
+  ]).filter((x) => x !== null);
+  function openShortcuts() {
+    const d = $("#shortcuts");
+    if (d.open) return;
+    closeFloating();
+    const back = document.activeElement;
+    d.replaceChildren(
+      el("div", { class: "sc-head" },
+        el("h2", { id: "shortcuts-title", text: "Keyboard shortcuts" }),
+        el("button", { class: "icon-btn bare", title: "Close", "aria-label": "Close", onclick: () => d.close() }, ico("x"))),
+      el("div", { class: "sc-body" }, SHORTCUTS().map(([title, rows]) => el("section", { class: "sc-sec" },
+        el("h3", { text: title }),
+        el("dl", {}, rows.flatMap(([keys, what]) => [el("dt", {}, keyCombo(keys)), el("dd", { text: what })]))))));
+    d.onclose = () => { if (back && back.isConnected && back.focus) back.focus({ preventScroll: true }); };
+    d.showModal();
+    d.querySelector(".sc-head .icon-btn").focus();
+  }
+  /** "?" opens the list, unless the key is typed into a field or an editor. */
+  function onHelpKey(e) {
+    if (e.key !== "?" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+    const t = e.target;
+    if (t.closest && t.closest("input, textarea, select, [contenteditable], .cm-editor, dialog")) return;
+    if (floatingAnchor) return;
+    e.preventDefault();
+    openShortcuts();
   }
 
   /* ---------- export & import ---------- */
@@ -3818,6 +3894,7 @@
     wireObjects();
 
     document.addEventListener("keydown", onGridKey);
+    document.addEventListener("keydown", onHelpKey);
     document.addEventListener("copy", onCopy);
     document.addEventListener("paste", onPaste);
     window.addEventListener("resize", debounce(() => { closeFloating(); if (S.view === "visualizer") drawLines(); if (S.view === "table" && T()) layoutColumns(); }, 100));

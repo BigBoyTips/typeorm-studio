@@ -779,3 +779,18 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 :root .cm-editor .cm-searchMatch.cm-searchMatch-selected { background: color-mix(in srgb, var(--accent) 40%, transparent); outline-color: var(--accent); }
 :root .cm-editor .cm-selectionMatch { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .sql-save-preview { margin: 8px 0 0; max-height: 120px; overflow: auto; padding: 8px; border-radius: 6px; background: var(--bg-2); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+/* Keyboard shortcuts: a native modal dialog */
+#shortcuts { width: min(720px, calc(100vw - 32px)); max-height: min(80vh, 760px); padding: 0; border: 1px solid var(--pop-border); border-radius: 12px; background: var(--bg); color: var(--fg); box-shadow: var(--shadow); overflow: hidden; }
+#shortcuts[open] { display: flex; flex-direction: column; }
+#shortcuts::backdrop { background: rgba(29, 29, 31, 0.45); }
+#shortcuts .sc-head { display: flex; align-items: center; padding: 14px 16px 12px 20px; border-bottom: 1px solid var(--border-2); }
+#shortcuts h2 { margin: 0; font-size: 16px; font-weight: 700; }
+#shortcuts .sc-head .icon-btn { margin-left: auto; }
+#shortcuts .sc-body { overflow: auto; padding: 8px 20px 20px; columns: 2 300px; column-gap: 32px; }
+#shortcuts .sc-sec { break-inside: avoid; padding-top: 12px; }
+#shortcuts h3 { margin: 0 0 6px; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+#shortcuts dl { display: grid; grid-template-columns: minmax(0, 45%) 1fr; gap: 6px 12px; margin: 0; align-items: baseline; }
+#shortcuts dt { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; color: var(--muted); font-size: 11px; }
+#shortcuts dd { margin: 0; font-size: 13px; }
+#shortcuts .sc-or { margin: 0 2px; }
+.menu .m-item kbd.hint { margin-left: auto; }
