@@ -4088,6 +4088,8 @@
   /* ================================================================ */
   let editor = null;
   let lastResult = null;
+  /** Sort of the SQL result grid, done in the browser: { col, dir } or null for the statement's own order. */
+  let sqlSort = null;
   /**
    * CodeMirror (~450 KB) is only needed by the SQL view, so it is fetched the first time that
    * view opens instead of being parsed on every page load. Resolves even if it fails to load
@@ -4380,10 +4382,8 @@
         return;
       }
       lastResult = r.rows;
-      const cols = [...new Set(r.rows.flatMap((x) => Object.keys(x)))];
-      $("#sql-grid").replaceChildren(
-        el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c })))),
-        el("tbody", {}, r.rows.slice(0, 5000).map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c])))))));
+      sqlSort = null;
+      renderSqlGrid();
       $("#sql-status").textContent = `${r.rows.length ? plural(r.rows.length, "row") + (r.rows.length > 5000 ? " (showing 5,000)" : "") : "Done" + (r.rowCount ? ` · ${r.rowCount} affected` : "")} · ${r.durationMs} ms${sel && sel.trim() ? " · selection" : ""}${params ? ` · ${plural(Object.keys(params).length, "parameter")}` : ""}`;
       $("#sql-export").disabled = !r.rows.length;
       $("#sql-export").title = r.rows.length ? "" : "The last statement returned no rows";
@@ -4483,10 +4483,70 @@
       buttons.forEach((b) => (b.disabled = false));
     }
   }
-  function exportCsv() {
+  const sqlCols = () => [...new Set(lastResult.flatMap((x) => Object.keys(x)))];
+  /** Numbers by value, other values by their text (numeric-aware), NULLs always last. */
+  function compareValues(a, b) {
+    const na = a === null || a === undefined, nb = b === null || b === undefined;
+    if (na || nb) return na === nb ? 0 : na ? 1 : -1;
+    const num = (v) => (typeof v === "number" || typeof v === "bigint" ? Number(v) : typeof v === "string" && /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(v.trim()) ? Number(v) : NaN);
+    const x = num(a), y = num(b);
+    if (!Number.isNaN(x) && !Number.isNaN(y)) return x - y;
+    return cellText(a).localeCompare(cellText(b), undefined, { numeric: true, sensitivity: "base" });
+  }
+  /** The result rows in the grid's order (sorted when a header was clicked). */
+  function sqlRows() {
+    if (!sqlSort) return lastResult;
+    const { col, dir } = sqlSort;
+    const sign = dir === "asc" ? 1 : -1;
+    return lastResult.map((row, i) => [row, i]).sort(([a, i], [b, j]) => {
+      const nulls = (a[col] === null || a[col] === undefined) - (b[col] === null || b[col] === undefined);
+      return nulls || sign * compareValues(a[col], b[col]) || i - j; // NULLs last either way, stable
+    }).map(([row]) => row);
+  }
+  function renderSqlGrid() {
+    const cols = sqlCols();
+    const rows = sqlRows();
+    $("#sql-grid").replaceChildren(
+      el("thead", {}, el("tr", {}, cols.map((c) => {
+        const dir = sqlSort && sqlSort.col === c ? sqlSort.dir : null;
+        return el("th", { class: "sortable", tabindex: "0", "aria-sort": dir === "asc" ? "ascending" : dir === "desc" ? "descending" : "none", title: "Sort by this column (click again to reverse, a third time for the original order)",
+          onclick: () => sortSqlBy(c), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); sortSqlBy(c); } } },
+          el("span", { text: c }), dir ? ico(dir === "asc" ? "up" : "down", "sorted") : null);
+      }))),
+      el("tbody", {}, rows.slice(0, 5000).map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c])))))));
+  }
+  function sortSqlBy(col) {
+    const dir = !sqlSort || sqlSort.col !== col ? "asc" : sqlSort.dir === "asc" ? "desc" : null;
+    sqlSort = dir ? { col, dir } : null;
+    renderSqlGrid();
+    $(`#sql-grid th:nth-child(${sqlCols().indexOf(col) + 1})`)?.focus();
+  }
+  /** Export the last result (in the grid's order) as a file or to the clipboard. */
+  function exportSqlResult(format) {
+    closeFloating();
     if (!lastResult || !lastResult.length) return;
-    const cols = [...new Set(lastResult.flatMap((x) => Object.keys(x)))];
-    download("query-result.csv", toCsv(cols, lastResult, true), "text/csv");
+    const cols = sqlCols();
+    const rows = sqlRows().map((r) => Object.fromEntries(cols.map((c) => [c, r[c] ?? null])));
+    if (format === "csv") return download("query-result.csv", toCsv(cols, rows, true), "text/csv");
+    if (format === "json") return download("query-result.json", JSON.stringify(rows, null, 2), "application/json");
+    const text = format === "tsv"
+      ? [cols.join("\t"), ...rows.map((o) => cols.map((c) => tsvEscape(cellText(o[c]))).join("\t"))].join("\n")
+      : [`| ${cols.join(" | ")} |`, `| ${cols.map(() => "---").join(" | ")} |`, ...rows.map((o) => `| ${cols.map((c) => cellText(o[c]).replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`)].join("\n");
+    navigator.clipboard.writeText(text).then(() => toast(`Copied ${plural(rows.length, "row")} as ${format === "tsv" ? "TSV" : "Markdown"}`), () => toast("Clipboard is not available here", true));
+  }
+  function openSqlExportMenu() {
+    if (!lastResult || !lastResult.length) return;
+    const m = $("#menu");
+    const item = (f, icon, label, hint) => el("button", { class: "m-item", role: "menuitem", onclick: () => exportSqlResult(f) }, ico(icon), el("span", { text: label }), hint ? el("span", { class: "hint", text: hint }) : null);
+    m.replaceChildren(el("div", { class: "m-items" },
+      el("div", { class: "m-group", text: `Export ${plural(lastResult.length, "row")}` }),
+      item("csv", "download", "CSV", "query-result.csv"),
+      item("json", "download", "JSON", "query-result.json"),
+      el("div", { class: "m-sep" }),
+      item("tsv", "copy", "Copy as TSV (spreadsheet)"),
+      item("markdown", "copy", "Copy as Markdown")));
+    floatingOnClose = null;
+    place(m, $("#sql-export"), { width: 280 });
   }
 
   /* ================================================================ */
@@ -5263,7 +5323,7 @@
     $("#sql-explain").onclick = () => explainSql(false);
     $("#sql-analyze").onclick = () => explainSql(true);
     $("#sql-format").onclick = formatSqlEditor;
-    $("#sql-export").onclick = exportCsv;
+    $("#sql-export").onclick = openSqlExportMenu;
     $("#sql-history").onclick = openHistoryMenu;
     // Ctrl/Cmd + S names the editor's query instead of saving the page
     $("#sql-editor").addEventListener("keydown", (e) => {

@@ -621,6 +621,10 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 .plain-grid th { position: sticky; top: 0; z-index: 1; background: var(--bg-3); text-align: left; font: 600 13px var(--sans); color: var(--fg-2); border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 10px 8px; white-space: nowrap; }
 .plain-grid td { border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 9px 8px; font-size: 13px; white-space: nowrap; max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
 .plain-grid tbody tr:nth-child(even) td { background: var(--zebra); }
+#sql-grid th.sortable { cursor: pointer; user-select: none; }
+#sql-grid th.sortable:hover { color: var(--fg); }
+#sql-grid th.sortable:focus-visible { outline: none; box-shadow: inset var(--focus-ring); }
+#sql-grid th .sorted { width: 13px; height: 13px; margin-left: 4px; vertical-align: -2px; color: var(--accent-text); }
 
 /* ---------- queries ---------- */
 .scroll { flex: 1; overflow: auto; margin: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); box-shadow: var(--shadow-sm); }

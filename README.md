@@ -349,8 +349,11 @@ SQL (or Query) view with one click.
   for the values, remembered by name. They are bound by the driver, never pasted
   into the SQL. A number goes as a number, `NULL` as NULL, anything else as text.
   `::casts`, strings and comments are left alone.
-- A history and CSV export. Opening a statement from another view keeps your
-  draft in the history.
+- A history. Opening a statement from another view keeps your draft in the
+  history.
+- Click a result column's header to sort the result (again to reverse, a third
+  time for the statement's own order; NULLs stay last). **Export** downloads the
+  result as CSV or JSON, or copies it as TSV or Markdown, in the sorted order.
 - Saved queries: <kbd>Ctrl/Cmd</kbd> + <kbd>S</kbd> (or **Save current query…**
   in the History menu) names the editor's query and keeps it until you delete it.
   The History menu lists saved queries above recent ones, searches both as you
