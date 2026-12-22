@@ -943,7 +943,7 @@ test("statements are split by the rules of each database", () => {
 
 test("the UI reads SQL by the same rules as the server", () => {
   const app = require("node:fs").readFileSync(require("node:path").join(__dirname, "../ui/app.js"), "utf8");
-  const code = ["skipSqlToken", "sqlCode", "sqlBodyOf", "sqlPieces"].map((name) => {
+  const code = ["skipSqlToken", "sqlCode", "sqlBodyOf", "sqlToolLine", "sqlPieces"].map((name) => {
     const start = app.indexOf(`  function ${name}(`);
     return app.slice(start, app.indexOf("\n  }\n", start) + 5);
   }).join("\n");
@@ -3570,4 +3570,21 @@ test("a procedure of thousands of statements is split at once, and ]] is part of
     assert.ok(Date.now() - started < 3000, `${driver}: ${Date.now() - started} ms`); // was a minute and a half
   }
   assert.deepEqual(splitStatements("SELECT 1 AS [a]];b]; SELECT 2", "mssql").map((p) => p.text), ["SELECT 1 AS [a]];b]", "SELECT 2"]);
+});
+
+test("Format keeps the lines that only a database's own tools read: GO, a slash, DELIMITER", { skip: DB !== "sqlite" && "no database needed" }, () => {
+  const app = require("node:fs").readFileSync(require("node:path").join(__dirname, "../ui/app.js"), "utf8");
+  const code = ["skipSqlToken", "sqlToolLine", "sqlSections"].map((name) => {
+    const start = app.indexOf(`  function ${name}(`);
+    return app.slice(start, app.indexOf("\n  }\n", start) + 5);
+  }).join("\n");
+  // [text] is laid out, "text" stays as it is
+  const cut = (driver, sql) => new Function("S", `${code}; return sqlSections;`)({ meta: { driver } })(sql).filter((s) => s.text.trim()).map((s) => (s.keep ? s.text : [s.text.trim()]));
+  assert.deepEqual(cut("mssql", "CREATE PROC p AS SELECT 1; SELECT 2\nGO\nEXEC p\n go 5 -- times\nSELECT 'a\nGO\n'"), [["CREATE PROC p AS SELECT 1; SELECT 2"], "GO", ["EXEC p"], "go 5 -- times", ["SELECT 'a\nGO\n'"]]);
+  assert.deepEqual(cut("oracle", "BEGIN a := 6\n / 2; END;\n/\nSELECT 1 FROM dual"), [["BEGIN a := 6\n / 2; END;"], "/", ["SELECT 1 FROM dual"]]);
+  assert.deepEqual(
+    cut("mysql", "select 1;\nDELIMITER $$\n\n  create procedure p() begin\n  select 1; end$$\n\ndelimiter ;\nselect 2"),
+    [["select 1;"], "DELIMITER $$", "  create procedure p() begin\n  select 1; end$$", "delimiter ;", ["select 2"]],
+  );
+  assert.deepEqual(cut("postgres", "SELECT 1\nGO\n/\nDELIMITER $$"), [["SELECT 1\nGO\n/\nDELIMITER $$"]]);
 });

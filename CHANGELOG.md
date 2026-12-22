@@ -513,6 +513,9 @@ All notable changes to this project are listed here. The format follows
 - Diagram: when every table refers to another one in a circle (a user's team, a team's owner), the cards no longer lie on
   top of each other. Many tables of one kind take several rows instead of one very long one, and moving a card in a
   diagram of hundreds of tables follows the mouse.
+- Format in the SQL view keeps scripts working: `GO` (SQL Server), `/` (Oracle) and `DELIMITER` (MySQL) stay on lines of
+  their own, where they were joined to the next statement. It also takes `:name` placeholders on MySQL, MariaDB and
+  Oracle, and PL/SQL.
 
 ## [2.2.2] - 2026-12-20
 

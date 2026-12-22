@@ -3413,6 +3413,20 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(!(await page.evaluate(() => document.querySelector("#shortcuts").open)), "the close button closes it");
   });
 
+  await step("Format takes :name placeholders in every dialect, PL/SQL, and a script's own lines", async () => {
+    await go("#view=sql");
+    await page.waitForFunction(() => window.StudioCM);
+    const out = await page.evaluate(() => {
+      const { formatSql } = window.StudioCM;
+      const placeholders = ["postgresql", "mysql", "mariadb", "sqlite", "mssql", "oracle", "standard"].map((d) => formatSql("select a from b where c = :name", d));
+      const sections = () => [{ text: "select 1" }, { text: "GO", keep: true }, { text: " " }, { text: "exec p" }];
+      return { placeholders, block: formatSql("begin a := q'[it's]'; end;", "oracle"), script: formatSql("", "mssql", sections) };
+    });
+    assert(out.placeholders.every((x) => /c = ?:name$/.test(x)), JSON.stringify(out.placeholders));
+    assert(/a := q'\[it's\]';/.test(out.block), out.block);
+    assert(/^select\s+1\nGO\nexec p$/.test(out.script), JSON.stringify(out.script));
+  });
+
   await step("the diagram places tables that refer to each other side by side, and many tables in several rows", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

@@ -2511,7 +2511,9 @@ export class TypeormStudioAdapter {
             ? "mssql"
             : /sqlite|sqljs|capacitor|cordova|expo|nativescript|react-native/.test(t)
               ? "sqlite"
-              : "standard";
+              : t === "oracle"
+                ? "oracle"
+                : "standard";
     const namespace: Record<string, string[]> = {};
     for (const m of this.dataSource.entityMetadatas) {
       namespace[m.tablePath] = m.columns.map((c) => c.databaseName);

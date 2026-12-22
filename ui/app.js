@@ -5375,7 +5375,7 @@
     const initial = store.get(draftKey(), isMongo() ? "db.getCollectionNames()" : "SELECT 1;");
     if (window.StudioCM) {
       editor = window.StudioCM.createSqlEditor(host, {
-        doc: initial, dialect: "standard", onRun: runSql, onFormatError: formatFailed,
+        doc: initial, dialect: "standard", onRun: runSql, onFormatError: formatFailed, sections: isMongo() ? null : sqlSections,
         lint: S.caps.sqlLint ? (sql) => call("sql-lint", { sql }).then((r) => r.diagnostics) : null,
       });
       labelEditor(editor, isMongo() ? "MongoDB command" : "SQL query");
@@ -5721,27 +5721,49 @@
     return body ? "end" : null;
   }
   /**
+   * The line at `i` that a database's own tools read, and that is no SQL: GO on SQL Server, a slash on Oracle,
+   * DELIMITER on MySQL. As { length, delimiter }, or null.
+   */
+  function sqlToolLine(sql, i) {
+    if (i !== 0 && sql[i - 1] !== "\n") return null;
+    const line = sql.slice(i, i + 200), driver = S.meta.driver;
+    const m = driver === "mssql" ? /^[ \t]*go(?:[ \t]+(\d+))?[ \t]*;?[ \t]*(?:--[^\n]*)?(?:\r?\n|$)/i.exec(line)
+      : driver === "oracle" ? /^[ \t]*\/[ \t]*(?:\r?\n|$)/.exec(line)
+      : /mysql|mariadb/.test(driver) ? /^[ \t]*delimiter[ \t]+(\S+)[^\n]*(?:\n|$)/i.exec(line) : null;
+    return m && { length: m[0].length, delimiter: driver === "mssql" ? undefined : m[1] };
+  }
+  /** A script cut at those lines, for the formatter: { text, keep }, where `keep` is not to be laid out. */
+  function sqlSections(sql) {
+    const out = [];
+    let start = 0, delimiter = ";";
+    // the formatter ends statements at semicolons: what ends at $$ stays as it was typed
+    const push = (end) => out.push(delimiter === ";" ? { text: sql.slice(start, end) } : { text: sql.slice(start, end).replace(/^\s*\n|\s+$/g, ""), keep: true });
+    for (let i = 0; i < sql.length;) {
+      const line = sqlToolLine(sql, i);
+      if (!line) { i = Math.max(skipSqlToken(sql, i), i + 1); continue; }
+      push(i);
+      out.push({ text: sql.slice(i, i + line.length).trim(), keep: true });
+      start = i += line.length;
+      delimiter = line.delimiter || delimiter;
+    }
+    push(sql.length);
+    return out;
+  }
+  /**
    * The statements of a script as { from, to }, split like the server does (splitStatements): at
    * semicolons, GO lines on SQL Server and / lines on Oracle, and what a DELIMITER line says on MySQL.
    */
   function sqlPieces(sql) {
-    const ms = S.meta.driver === "mssql", my = /mysql|mariadb/.test(S.meta.driver);
     const out = [];
     let start = 0, delimiter = ";";
     let body, last = 0; // the statement's body, and the last semicolon in it
     const startAt = (next) => { start = last = next; body = undefined; };
     const push = (end, next) => { out.push({ from: start, to: end }); startAt(next); };
     for (let i = 0; i < sql.length;) {
-      if (i === 0 || sql[i - 1] === "\n") {
-        const line = sql.slice(i, i + 200);
-        const go = ms && /^[ \t]*go(?:[ \t]+(\d+))?[ \t]*;?[ \t]*(?:--[^\n]*)?(?:\r?\n|$)/i.exec(line);
-        const change = my && /^[ \t]*delimiter[ \t]+(\S+)[^\n]*(?:\n|$)/i.exec(line);
-        const slash = S.meta.driver === "oracle" && /^[ \t]*\/[ \t]*(?:\r?\n|$)/.exec(line);
-        if (go) push(i, i + go[0].length);
-        else if (slash) push(i, i + slash[0].length);
-        else if (change && !sqlCode(sql.slice(start, i)).trim()) { delimiter = change[1]; startAt(i + change[0].length); }
-        if (start > i) { i = start; continue; }
-      }
+      const line = sqlToolLine(sql, i);
+      if (line && !line.delimiter) push(i, i + line.length);
+      else if (line && !sqlCode(sql.slice(start, i)).trim()) { delimiter = line.delimiter; startAt(i + line.length); }
+      if (start > i) { i = start; continue; }
       if (delimiter !== ";" && sql.startsWith(delimiter, i)) { push(i, i + delimiter.length); i = start; continue; }
       const end = skipSqlToken(sql, i);
       if (end === i && sql[i] === ";" && delimiter === ";") {
