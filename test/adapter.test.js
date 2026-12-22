@@ -1332,3 +1332,37 @@ test("database objects", async (t) => {
     for (const sql of spec.drop) await ds.query(sql);
   }
 });
+
+test("Postgres arrays: insert, update and filter take JSON, {…} literals and comma lists", { skip: DB !== "postgres" }, async () => {
+  const Shelf = new EntitySchema({
+    name: "Shelf",
+    tableName: "studio_shelf",
+    columns: {
+      id: { type: Number, primary: true, generated: true },
+      nums: { type: "int", array: true, nullable: true },
+      words: { type: "text", array: true, nullable: true },
+    },
+  });
+  const own = new DataSource({ ...CONNECTIONS.postgres, entities: [Shelf], synchronize: true });
+  await own.initialize();
+  try {
+    const run = async (req) => {
+      const r = await createStudioDispatcher(own)(req);
+      if (!r.ok) throw new Error(r.error.message);
+      return r.result;
+    };
+    const ins = await run({ procedure: "insert", table: "Shelf", rows: [{ nums: "[1, 2, 3]", words: '{a,"b, c",NULL}' }, { nums: "4, 5", words: '["x"]' }, { nums: "{}" }] });
+    assert.deepEqual(ins.rows.map((r) => r.nums), [[1, 2, 3], [4, 5], []]);
+    assert.deepEqual(ins.rows[0].words, ["a", "b, c", null]);
+    const up = await run({ procedure: "update", table: "Shelf", updates: [{ row: { id: ins.rows[2].id }, changes: { nums: "{7,8}" } }] });
+    assert.deepEqual(up.rows[0].nums, [7, 8]);
+    const eq = (column, value) => run({ procedure: "query", table: "Shelf", pageIndex: 0, pageSize: 10, filter: g([f(column, "=", value)]) });
+    assert.equal((await eq("nums", "[4,5]")).filteredRowCount, 1);
+    assert.equal((await eq("words", '["x"]')).filteredRowCount, 1);
+    await assert.rejects(run({ procedure: "insert", table: "Shelf", rows: [{ nums: "[1," }] }), /write it as JSON/);
+    await assert.rejects(run({ procedure: "insert", table: "Shelf", rows: [{ nums: "[1, \"x\"]" }] }), /not a number/);
+  } finally {
+    await own.query("DROP TABLE IF EXISTS studio_shelf");
+    await own.destroy();
+  }
+});
