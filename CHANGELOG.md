@@ -400,6 +400,7 @@ All notable changes to this project are listed here. The format follows
 - An export that finished after you had opened another table held only the columns both tables have.
 - With Studio open in two tabs, saving a view in one deleted the views saved in the other since it was
   opened. Column widths, hidden, pinned and joined columns and the diagram's layout had the same problem.
+- What you type into a view, function or trigger while it is being saved stays in the editor; it was dropped.
 
 ## [2.2.2] - 2026-12-20
 

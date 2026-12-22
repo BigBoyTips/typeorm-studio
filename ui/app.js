@@ -6249,7 +6249,7 @@
       el("div", { class: "ob-form" }, fields, error, host));
     saveBtn.disabled = true;
     const syncFields = fields ? buildObjectFields(fields, form.type) : () => undefined;
-    const ed = await objectEditor(host, form.initial, { onRun: () => saveObject(error, saveBtn), onChange: () => syncFields() });
+    const ed = await objectEditor(host, form.text ?? form.initial, { onRun: () => saveObject(error, saveBtn), onChange: () => syncFields() });
     if (!ed) return;
     if (O.form !== form) { ed.view?.destroy(); return; }
     O.editor = ed;
@@ -6326,10 +6326,16 @@
     const candidates = (O.list?.objects || []).filter((o) => o.type === form.type && same(o.name, name) && (!names.schema || same(o.schema, names.schema.text)));
     const saved = candidates.find((o) => form.object && objectKey(o) === objectKey(form.object)) || candidates.find((o) => !before.has(objectKey(o))) || candidates[0];
     S.object = saved ? objectKey(saved) : null;
+    const typed = O.editor?.getValue() ?? sql;
     O.form = null;
     writeHash();
     await openObject(S.object);
     renderObjects();
+    const d = O.detail;
+    if (typed !== sql && !O.form && d?.edit && S.object && objectKey(d) === S.object) {
+      toast("What you typed while it was saving is not saved yet");
+      openObjectForm({ mode: "edit", type: d.type, initial: d.edit.sql, text: typed, object: d });
+    }
   }
 
   /* ---------- drop ---------- */
