@@ -8,6 +8,9 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- **Saved queries** in the SQL and Query views: name the editor's query with
+  Ctrl/Cmd + S and open it again from the History menu, which now has a search
+  box and can remove single entries.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
