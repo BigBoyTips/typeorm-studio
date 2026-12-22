@@ -426,6 +426,23 @@ test("moving a row in a tree entity moves it in TypeORM's tree too", async () =>
       assert.deepEqual([await below(1), await below(2), await below(3)], [[1, 2, 3, 4], [2, 4], [2, 3, 4]], `${type}: with the rows below it`);
       for (const [id, to] of [[2, 2], [3, 4]]) assert.match((await move(id, to)).error?.message ?? "", /under itself or a row below it/);
       assert.match((await move(9, 1)).error?.message ?? "", /no longer exists/);
+      // up to a row above its parent, and with an id that ends like the one that moves (TypeORM's save() gets both wrong)
+      for (const row of [{ id: 11, upId: 4 }, { id: 12, upId: 11 }, { id: 21, upId: 3 }]) {
+        const r = await run({ procedure: "insert", table: "StudioLeaf", rows: [{ ...row, name: "x" }] });
+        assert.ok(r.ok, r.error?.message);
+      }
+      const all = async () => Object.fromEntries(await Promise.all([1, 2, 3, 4, 11, 12, 21].map(async (id) => [id, (await below(id)).sort((a, b) => a - b).join()])));
+      const steps = [
+        [4, 1, { 1: "1,2,3,4,11,12,21", 2: "2", 3: "2,3,21", 4: "4,11,12", 11: "11,12", 12: "12", 21: "21" }],
+        [11, 21, { 1: "1,2,3,4,11,12,21", 2: "2", 3: "2,3,11,12,21", 4: "4", 11: "11,12", 12: "12", 21: "11,12,21" }],
+        [12, 1, { 1: "1,2,3,4,11,12,21", 2: "2", 3: "2,3,11,21", 4: "4", 11: "11", 12: "12", 21: "11,21" }],
+        [3, 12, { 1: "1,2,3,4,11,12,21", 2: "2", 3: "2,3,11,21", 4: "4", 11: "11", 12: "2,3,11,12,21", 21: "11,21" }],
+      ];
+      for (const [id, to, want] of steps) {
+        const r = await move(id, to);
+        assert.ok(r.ok, r.error?.message);
+        assert.deepEqual(await all(), want, `${type}: ${id} to ${to}`);
+      }
     } finally {
       if (type === "closure-table") await own.query("DROP TABLE studio_leaf_closure");
       await own.query("DROP TABLE studio_leaf");

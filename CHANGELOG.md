@@ -361,6 +361,9 @@ All notable changes to this project are listed here. The format follows
 - Rows copied as SQL keep the microseconds of their dates.
 - **SQL Server decimals and money** with more than about 15 digits were shown rounded, and a
   typed value was stored rounded. Every digit is now read and saved.
+- **Moving a row in a nested-set or materialized-path tree** could leave TypeORM's own tree
+  queries with the wrong rows: after a move to a row above its parent, or in larger trees where
+  one id ends like another (1 and 11). Studio now places the row and those below it itself.
 
 ## [2.2.2] - 2026-12-20
 
