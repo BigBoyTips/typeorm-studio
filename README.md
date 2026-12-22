@@ -38,7 +38,8 @@ logo are this project's own.
 | SQL Server | Covered by the test suite |
 | MongoDB | Covered by its own test suite, with some differences (below) |
 
-Other databases TypeORM supports may work, but are untested.
+CockroachDB works too: checked by hand (24.3), without the Objects view. Other
+databases TypeORM supports may work, but are untested.
 
 **MongoDB** gets a mongosh-style console instead of the SQL editor (for
 example `db.users.find({ age: { $gt: 30 } }).sort({ name: 1 })`; mongosh's

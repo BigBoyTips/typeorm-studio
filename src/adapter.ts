@@ -377,7 +377,7 @@ export function typeGroup(type: string, column: ColumnMetadata): DataTypeGroup {
   if (type === "interval" || type.startsWith("interval ")) return "string";
   if (/point|range$/.test(type)) return "raw";
   if (/(int|integer|number|numeric|decimal|float|double|real|money|serial|dec|fixed)/.test(type)) return "numeric";
-  if (/(blob|bytea|binary|varbinary|image|raw)/.test(type)) return "binary";
+  if (/(blob|bytea|binary|varbinary|image|raw)|^bytes$/.test(type)) return "binary"; // "bytes" is CockroachDB's
   if (/(char|text|string|uuid|clob|citext|nvarchar|simple-array|simple-enum|enum|set|xml|cidr|inet|macaddr)/.test(type))
     return type.includes("enum") ? "enum" : "string";
   return "raw";
@@ -803,6 +803,12 @@ export class TypeormStudioAdapter {
           const any = spans.map((s, i) => (s ? `${ref} >= :${p}a${i} AND ${ref} < :${p}b${i}` : `${ref} = :${p}a${i}`)).join(" OR ");
           return [not ? `${ref} IS NULL OR NOT (${any})` : any, params];
         }
+        if (this.nativeArray(col) && this.dataSource.options.type === "cockroachdb") {
+          // it has no IN for lists, and compares them one by one
+          const each = Object.fromEntries(list.map((v, i) => [`${p}i${i}`, this.compared(col, v)]));
+          const any = Object.keys(each).map((k) => `${this.comparable(cr)} = :${k}`).join(" OR ");
+          return [not ? `${ref} IS NULL OR NOT (${any})` : any, each];
+        }
         const params = { [p]: list.map((v) => this.compared(col, v)) };
         // like "not contains", NULLs count as "not one of these" (SQL's NOT IN alone would drop them)
         return [not ? `${ref} IS NULL OR ${this.comparable(cr)} NOT IN (:...${p})` : `${this.comparable(cr)} IN (:...${p})`, params];
@@ -989,7 +995,7 @@ export class TypeormStudioAdapter {
     if (spatial === "wkt") return this.dataSource.options.type === "mssql" ? `${ref}.ToString()` : `ST_AsText(${ref})`;
     // GeoJSON has no curves or surfaces, and asking for them fails the whole query: those are shown as text
     const g = `CAST(${ref} AS geometry)`;
-    return `CASE WHEN GeometryType(${g}) IN ('POINT', 'LINESTRING', 'POLYGON', 'MULTIPOINT', 'MULTILINESTRING', 'MULTIPOLYGON', 'GEOMETRYCOLLECTION') THEN CAST(ST_AsGeoJSON(${ref}, 15) AS json) ELSE to_json(ST_AsEWKT(${ref})) END`;
+    return `CASE WHEN UPPER(GeometryType(${g})) IN ('POINT', 'LINESTRING', 'POLYGON', 'MULTIPOINT', 'MULTILINESTRING', 'MULTIPOLYGON', 'GEOMETRYCOLLECTION') THEN CAST(ST_AsGeoJSON(${ref}, 15) AS json) ELSE to_json(ST_AsEWKT(${ref})) END`;
   }
 
   /** MariaDB turns WKT that it can't read into NULL without a word, and the value would be gone. */
@@ -1399,7 +1405,9 @@ export class TypeormStudioAdapter {
       return { rows: await this.count(metas.map((m) => this.ids.of(m))), exact: true };
     }
     let sql: string;
-    if (t === "postgres" || t === "cockroachdb") {
+    if (t === "cockroachdb") {
+      sql = `SELECT schema_name AS "schema", table_name AS "name", current_schema() AS "current", estimated_row_count AS "rows" FROM [SHOW TABLES] WHERE type = 'table'`;
+    } else if (t === "postgres") {
       sql = `SELECT n.nspname AS "schema", c.relname AS "name", current_schema() AS "current",
           CASE WHEN c.reltuples < 0 THEN COALESCE(s.n_live_tup, 0) ELSE c.reltuples END::bigint AS "rows"
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -2332,7 +2340,7 @@ export class TypeormStudioAdapter {
           else await this.explain(stmt.text, !/sqlite|sqljs/.test(t));
         } catch (e) {
           // Postgres can't type a placeholder with nothing around it (SELECT :a): not the person's mistake
-          if (params.length && /could not determine data type of parameter/i.test((e as Error).message)) continue;
+          if (params.length && /could not determine data type of (parameter|placeholder)/i.test((e as Error).message)) continue;
           diagnostics.push(lintDiagnostic(sql, stmt, e));
         }
       }
@@ -2406,7 +2414,7 @@ export class TypeormStudioAdapter {
       try {
         if (sqlite) return { text: sqlitePlanTree((await runner.query(`EXPLAIN QUERY PLAN ${text}`)) as Record<string, unknown>[]), rows: null };
         if (/postgres|cockroach/.test(t)) {
-          const rows = (await runner.query(`EXPLAIN ${analyze ? "(ANALYZE, BUFFERS) " : ""}${text}`)) as Record<string, unknown>[];
+          const rows = (await runner.query(`EXPLAIN ${!analyze ? "" : /cockroach/.test(t) ? "ANALYZE " : "(ANALYZE, BUFFERS) "}${text}`)) as Record<string, unknown>[];
           return { text: rows.map((r) => String(Object.values(r)[0])).join("\n"), rows: null };
         }
         if (t === "mariadb") {

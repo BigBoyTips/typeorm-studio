@@ -475,6 +475,9 @@ All notable changes to this project are listed here. The format follows
   sets up), with ts-node or tsx, including entity globs, `import.meta` and top-level `await`. It stopped with "Invalid or
   unexpected token" or "Cannot find module" before.
 - The package's types resolve with `moduleResolution: "bundler"` too, and the README's programmatic example compiles.
+- **CockroachDB was checked and fixed.** `bytes` columns are binary, and no longer saved as the text shown. Geometry is
+  GeoJSON that can be edited and filtered, "is one of" works on lists, the sidebar has its row counts, and "Explain
+  analyze" runs.
 
 ## [2.2.2] - 2026-12-20
 
