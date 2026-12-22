@@ -488,7 +488,9 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
   published by hand.
 - **Reviewable code**: the package ships compiled TypeScript and the UI's own
   source. Only the editor bundle (`ui/vendor/codemirror.js`) is minified. Its
-  source is `ui-src/`, and `npm run build:ui` in the repository rebuilds it.
+  source is `ui-src/`, and `npm run build:ui` in the repository rebuilds it. CI
+  rebuilds it on every push and fails if the result differs from the committed
+  file.
 - **No outgoing network calls and no environment variables**: the package
   only opens the local server Studio runs on, and the only file it loads from
   a path you give it is the data source passed with `-d`. `ts-node` and `tsx`

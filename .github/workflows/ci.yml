@@ -24,6 +24,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: npm run typecheck
       - run: npm run build
+      - name: The editor bundle is the build of its source
+        # ui/vendor/codemirror.js is minified: rebuilding it from ui-src/ with the locked
+        # packages must give the committed file, so what ships is what the source says
+        if: matrix.node == 22
+        run: |
+          npm run build:ui
+          git diff --exit-code --stat -- ui/vendor
       - run: npm test
       - name: Check the package contents
         run: npm pack --dry-run
