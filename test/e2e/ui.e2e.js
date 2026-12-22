@@ -1019,6 +1019,35 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await heads()) === "a", "first statement: " + (await heads()));
   });
 
+  await step("SQL view: Chart draws a result as columns, a line or dots, and Table goes back", async () => {
+    const run = async (sql) => {
+      await page.locator("#sql-editor .cm-content").click();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.insertText(sql);
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("ControlOrMeta+Enter");
+      await settle(500);
+    };
+    await run('select u.name, count(*) as posts, sum(p.views) as views from post p join "user" u on u.id = p.authorId group by u.name');
+    assert(await page.locator("#sql-chart-btn").isVisible(), "a name and two numbers can be drawn");
+    await page.click("#sql-chart-btn");
+    assert(await page.locator("#sql-grid").isHidden() && (await page.locator("#sql-chart svg").count()) === 1, "chart shown");
+    const bars = await page.locator("#sql-chart path.c-bar").count();
+    assert(bars >= 2 && bars % 2 === 0, "two columns per name: " + bars);
+    assert((await page.locator("#sql-chart .legend span").allTextContents()).join(",") === "posts,views", "legend");
+    assert(/\nposts: \d+/.test(await page.locator("#sql-chart path.c-bar title").first().textContent()), "a tooltip per column");
+    await run("select views, views * 2 as twice from post group by views");
+    assert((await page.locator('#sql-chart path[stroke="var(--series-1)"]').count()) === 1, "unique numbers along x make a line");
+    await run("select views, length(title) as tlen from post");
+    assert((await page.locator("#sql-chart path[stroke]").count()) === 0 && (await page.locator("#sql-chart circle.dot").count()) > 2, "repeated x makes dots");
+    await run("select title from post limit 3");
+    assert(await page.locator("#sql-chart-btn").isHidden() && await page.locator("#sql-grid").isVisible(), "nothing to draw: the table");
+    await run("select views, views * 2 as twice from post group by views");
+    assert(await page.locator("#sql-chart").isVisible(), "the chart choice stays for the next result");
+    await page.click("#sql-chart-btn");
+    assert(await page.locator("#sql-grid").isVisible() && await page.locator("#sql-chart").isHidden(), "Table goes back");
+  });
+
   await step("Queries view shows grouped statements", async () => {
     await openView("queries");
     await settle(800);
