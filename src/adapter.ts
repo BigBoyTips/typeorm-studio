@@ -22,6 +22,7 @@ import type {
 } from "./types";
 import { logStudioOperation } from "./insights";
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
+import { EntityIds } from "./entity-id";
 import { endSession, mssqlSession } from "./session";
 import { mssqlTable, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
@@ -87,6 +88,15 @@ function tryJson(text: string): unknown {
 /** Whether a value read now is the one a client was sent earlier (compared as the JSON it was sent as). */
 export function sameSentValue(now: unknown, sent: unknown): boolean {
   return JSON.stringify(now ?? null, jsonReplacer) === JSON.stringify(sent ?? null);
+}
+
+/** TypeORM leaves these columns out of what it saves without a word, so the value would only seem saved. */
+export function assertSaved(columns: ColumnMetadata[], values: Record<string, unknown>[], action: "insert" | "update", name = (c: ColumnMetadata) => c.databaseName) {
+  for (const c of columns) {
+    if (action === "insert" ? c.isInsert : c.isUpdate) continue;
+    if (!values.some((v) => (action === "insert" ? (v[name(c)] ?? "") !== "" : v[name(c)] !== undefined))) continue;
+    throw new StudioError(`${name(c)} can't be ${action === "insert" ? "set in a new row" : "changed"}: its column has ${action}: false in the entity`);
+  }
 }
 
 /** "id 3" or "a 1, b 2": a row named by its primary key, for messages. */
@@ -225,9 +235,28 @@ export function typeName(column: ColumnMetadata): string {
   return String(t).toLowerCase();
 }
 
+/** MySQL's drivers return a BIT as bytes. A single 0 or 1 is false or true; others stay what they are. */
+function bitAsBoolean(v: unknown): unknown {
+  const bytes = v instanceof Uint8Array ? v : sentBinary(v)?.data;
+  return bytes?.length === 1 && bytes[0] <= 1 ? bytes[0] === 1 : (bytes ?? v);
+}
+
+/** MySQL's BIT(n) of more than one bit. */
+const isMysqlBits = (c: ColumnMetadata, driver: string) =>
+  /mysql|mariadb/.test(driver) && typeName(c) === "bit" && Number((c as { width?: number }).width ?? (c.length || 1)) > 1; // TypeORM 1.0 dropped `width`
+
+/** SQL Server's rowversion, also called timestamp: a number the database gives each change. */
+const isRowVersion = (type: string, driver: string) => driver === "mssql" && /^(rowversion|timestamp)$/.test(type);
+
 /** Same idea as Prisma Studio's datatype→group table, but over TypeORM's type vocabulary. */
 export function typeGroup(type: string, column: ColumnMetadata): DataTypeGroup {
   if (column.enum && column.enum.length) return "enum";
+  const of = column.entityMetadata as unknown as { dataSource?: DataSource; connection?: DataSource } | undefined;
+  const driver = String((of?.dataSource ?? of?.connection)?.options?.type ?? "");
+  // PostgreSQL's bits are text ("1010"), and MySQL's bytes, true or false only when there is one
+  if (type === "bit" && /postgres|cockroach/.test(driver)) return "string";
+  if (type === "bit" && isMysqlBits(column, driver)) return "binary";
+  if (isRowVersion(type, driver)) return "binary";
   if (/^(bool|boolean|bit)$/.test(type)) return "boolean";
   if (/(json|simple-json|hstore)/.test(type)) return "json";
   if (/^(date|datetime|datetime2|datetimeoffset|timestamp|timestamptz|timestamp with(out)? time zone|smalldatetime)$/.test(type))
@@ -323,7 +352,11 @@ function joinPairs(columns: ColumnMetadata[]) {
 export class TypeormStudioAdapter {
   private introspected?: IntrospectResult;
   private schemaCache?: ReturnType<TypeormStudioAdapter["buildSqlSchema"]>;
-  private byName?: Map<string, EntityMetadata>;
+  private entityIds?: EntityIds;
+
+  private get ids(): EntityIds {
+    return (this.entityIds ??= new EntityIds(this.dataSource));
+  }
 
   constructor(private readonly dataSource: DataSource) {}
 
@@ -352,7 +385,7 @@ export class TypeormStudioAdapter {
     const kind: StudioTable["kind"] =
       m.tableType === "view" ? "view" : m.isJunction ? "junction" : m.tableType === "closure-junction" ? "closure" : "entity";
     return {
-      id: m.name,
+      id: this.ids.of(m),
       tableName: m.tableName,
       schema: m.schema ?? null,
       kind,
@@ -367,6 +400,8 @@ export class TypeormStudioAdapter {
   private describeColumn(c: ColumnMetadata): StudioColumn {
     const { name: type, group } = columnType(c);
     const rel = c.relationMetadata;
+    const rowVersion = isRowVersion(type, this.dataSource.options.type);
+    const byDatabase = c.isGenerated || rowVersion;
     return {
       name: c.databaseName,
       propertyPath: c.propertyPath,
@@ -376,10 +411,12 @@ export class TypeormStudioAdapter {
       isArray: c.isArray || type === "simple-array",
       nullable: c.isNullable,
       isPrimary: c.isPrimary,
-      isGenerated: c.isGenerated,
+      isGenerated: byDatabase,
       generationStrategy: c.generationStrategy ?? null,
-      isManaged: c.isCreateDate || c.isUpdateDate || c.isDeleteDate || c.isVersion || c.isGenerated,
+      isManaged: c.isCreateDate || c.isUpdateDate || c.isDeleteDate || c.isVersion || byDatabase,
       isDeleteDate: c.isDeleteDate,
+      isInsertable: c.isInsert && !c.generatedType && !rowVersion,
+      isUpdatable: c.isUpdate && !c.generatedType && !rowVersion,
       isMasked: !c.isSelect,
       defaultValue: stringifyDefault(c.default),
       enumValues: (c.enum ?? []).map(String),
@@ -389,7 +426,7 @@ export class TypeormStudioAdapter {
         rel && c.referencedColumn
           ? {
               // referencedColumn's owner is right for both plain FKs and junction columns
-              entity: c.referencedColumn.entityMetadata.name,
+              entity: this.ids.of(c.referencedColumn.entityMetadata),
               column: c.referencedColumn.databaseName,
               relation: rel.propertyName,
             }
@@ -444,7 +481,7 @@ export class TypeormStudioAdapter {
     return {
       name: r.propertyPath,
       kind: r.relationType,
-      target: r.inverseEntityMetadata.name,
+      target: this.ids.of(r.inverseEntityMetadata),
       joinColumns: r.isOwning && !r.isManyToMany ? joinPairs(r.joinColumns) : [],
       inverseJoinColumns: !r.isOwning && inverse && !r.isManyToMany ? joinPairs(inverse.joinColumns) : [],
       junction: r.isManyToMany
@@ -453,7 +490,7 @@ export class TypeormStudioAdapter {
             const ownerCols = joinPairs(owner.joinColumns);
             const invCols = joinPairs(owner.inverseJoinColumns);
             return {
-              entity: owner.junctionEntityMetadata!.name,
+              entity: this.ids.of(owner.junctionEntityMetadata!),
               ownerColumns: r.isOwning ? ownerCols : invCols,
               inverseColumns: r.isOwning ? invCols : ownerCols,
             };
@@ -465,10 +502,7 @@ export class TypeormStudioAdapter {
   /* ---------- helpers ---------- */
 
   private meta(entity: string): EntityMetadata {
-    this.byName ??= new Map(this.dataSource.entityMetadatas.map((x) => [x.name, x]));
-    const m = this.byName.get(entity);
-    if (!m) throw new StudioError(`Unknown entity "${entity}"`);
-    return m;
+    return this.ids.find(entity);
   }
 
   private column(m: EntityMetadata, name: string): ColumnMetadata {
@@ -537,7 +571,7 @@ export class TypeormStudioAdapter {
     const value = (v: unknown) => {
       if (v === null || v === undefined) return null;
       try {
-        return this.dataSource.driver.prepareHydratedValue(v, col);
+        return this.hydrated(v, col);
       } catch {
         return v;
       }
@@ -959,6 +993,11 @@ export class TypeormStudioAdapter {
     }
   }
 
+  private hydrated(v: unknown, c: ColumnMetadata): unknown {
+    const value: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
+    return columnType(c).name === "bit" && columnType(c).group === "boolean" ? bitAsBoolean(value) : value;
+  }
+
   /**
    * Convert a raw driver row into typed values the same way TypeORM hydrates
    * entities (booleans, simple-json/array, dates, column transformers).
@@ -970,7 +1009,7 @@ export class TypeormStudioAdapter {
     for (const c of m.columns) {
       const v = raw[c.databaseName];
       try {
-        out[c.databaseName] = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
+        out[c.databaseName] = this.hydrated(v, c);
       } catch {
         out[c.databaseName] = v;
       }
@@ -983,7 +1022,7 @@ export class TypeormStudioAdapter {
     for (const j of shown) {
       const v = raw[j.as];
       try {
-        row[j.key] = v === null || v === undefined ? null : this.dataSource.driver.prepareHydratedValue(intervalText(v), j.ref.col);
+        row[j.key] = v === null || v === undefined ? null : this.hydrated(v, j.ref.col);
       } catch {
         row[j.key] = v;
       }
@@ -993,13 +1032,13 @@ export class TypeormStudioAdapter {
 
   async count(tables?: string[]): Promise<Record<string, number>> {
     const out: Record<string, number> = {};
-    const metas = this.dataSource.entityMetadatas.filter((m) => !tables || tables.includes(m.name));
+    const metas = this.dataSource.entityMetadatas.filter((m) => !tables || tables.includes(this.ids.of(m)));
     await Promise.all(
       metas.map(async (m) => {
         try {
-          out[m.name] = await this.dataSource.createQueryBuilder().from(m.target, ALIAS).getCount();
+          out[this.ids.of(m)] = await this.dataSource.createQueryBuilder().from(m.target, ALIAS).getCount();
         } catch {
-          out[m.name] = -1;
+          out[this.ids.of(m)] = -1;
         }
       }),
     );
@@ -1016,7 +1055,7 @@ export class TypeormStudioAdapter {
     const t: string = this.dataSource.options.type;
     const metas = this.dataSource.entityMetadatas.filter((m) => m.tableType !== "view");
     if (/sqlite|sqljs|capacitor|cordova|expo|react-native|nativescript/.test(t)) {
-      return { rows: await this.count(metas.map((m) => m.name)), exact: true };
+      return { rows: await this.count(metas.map((m) => this.ids.of(m))), exact: true };
     }
     let sql: string;
     if (t === "postgres" || t === "cockroachdb") {
@@ -1034,7 +1073,7 @@ export class TypeormStudioAdapter {
         WHERE o.type = 'U' GROUP BY s.name, o.name`;
     } else {
       // no catalog query known for this driver: count exactly
-      return { rows: await this.count(metas.map((m) => m.name)), exact: true };
+      return { rows: await this.count(metas.map((m) => this.ids.of(m))), exact: true };
     }
     const found = (await this.dataSource.query(sql)) as { schema: string; name: string; current: string; rows: string | number | null }[];
     const key = (schema: string, name: string) => `${schema}\u0000${name}`.toLowerCase();
@@ -1045,7 +1084,7 @@ export class TypeormStudioAdapter {
       // MySQL's "schema" is the database
       const schema = (t === "mysql" || t === "mariadb" || t === "aurora-mysql" ? m.database : m.schema) || current;
       const n = byKey.get(key(schema, m.tableName));
-      if (n !== undefined && Number.isFinite(n)) rows[m.name] = Math.max(0, n);
+      if (n !== undefined && Number.isFinite(n)) rows[this.ids.of(m)] = Math.max(0, n);
     }
     return { rows, exact: false };
   }
@@ -1092,7 +1131,14 @@ export class TypeormStudioAdapter {
     if (v === null || v === undefined) return v;
     const { name: t, group: g } = columnType(c);
     // before anything else: TypeORM takes an object for a foreign key as the related entity, and stores NULL
-    if (g === "binary") return sentBinary(v)?.data ?? v;
+    if (t === "bit" && g === "boolean") v = bitAsBoolean(v);
+    if (g === "binary") {
+      const data = sentBinary(v)?.data;
+      if (!isMysqlBits(c, this.dataSource.options.type)) return data ?? v;
+      // a number is compared as the bits on MySQL and MariaDB alike, bytes only on MySQL
+      const n = data ? BigInt(`0x${data.toString("hex") || "0"}`) : typeof v === "string" && /^\s*\d+\s*$/.test(v) ? BigInt(v.trim()) : null;
+      return n === null ? v : n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : n;
+    }
     if (typeof v === "string") {
       // PostgreSQL's dates and floats can be infinite, and its floats NaN
       const special = /postgres|cockroach/.test(this.dataSource.options.type) && /^\s*(?:([-+]?)infinity|nan)\s*$/i.exec(v);
@@ -1256,6 +1302,7 @@ export class TypeormStudioAdapter {
   async insert(table: string, rows: Record<string, unknown>[]) {
     const m = this.meta(table);
     this.assertWritable(m);
+    assertSaved(m.columns, rows, "insert");
     const inserted = await this.dataSource.transaction(async (em) => {
       const out: Record<string, unknown>[] = [];
       for (const given of rows) {
@@ -1295,6 +1342,7 @@ export class TypeormStudioAdapter {
   async update(table: string, updates: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[]) {
     const m = this.meta(table);
     this.assertWritable(m);
+    assertSaved(m.columns, updates.map((u) => u.changes), "update");
     await this.dataSource.transaction(async (em) => {
       const repo = em.getRepository(m.target);
       const conflicts: string[] = [];
@@ -1362,7 +1410,7 @@ export class TypeormStudioAdapter {
     const m = this.meta(table);
     if (rows.length > 1000) throw new StudioError("Copy at most 1000 rows as SQL at a time");
     // Computed columns can't be written, and property-only columns aren't in the table.
-    const cols = m.columns.filter((c) => !c.generatedType && !c.isVirtualProperty);
+    const cols = m.columns.filter((c) => !c.generatedType && !c.isVirtualProperty && !isRowVersion(typeName(c), this.dataSource.options.type));
     const target = m.tablePath.split(".").map((p) => this.esc(p)).join(".");
     const head = `INSERT INTO ${target} (${cols.map((c) => this.esc(c.databaseName)).join(", ")}) VALUES`;
     if (!m.primaryColumns.length) throw new StudioError(`${m.name} has no primary key`);
@@ -1439,6 +1487,8 @@ export class TypeormStudioAdapter {
     if (typeof v === "boolean") return pg ? (v ? "TRUE" : "FALSE") : v ? "1" : "0";
     if (typeof v === "number") return Number.isFinite(v) ? String(v) : str(String(v));
     if (typeof v === "bigint") return String(v);
+    // bytes would be read as text by MariaDB
+    if (my && v instanceof Uint8Array && columnType(c).name === "bit") return String(BigInt(`0x${Buffer.from(v).toString("hex") || "0"}`));
     if (v instanceof Uint8Array) {
       const hex = Buffer.from(v).toString("hex");
       return pg ? `'\\x${hex}'::bytea` : ms ? `0x${hex}` : `X'${hex}'`;
@@ -1690,7 +1740,7 @@ export class TypeormStudioAdapter {
     for (const m of this.dataSource.entityMetadatas) {
       namespace[m.tablePath] = m.columns.map((c) => c.databaseName);
     }
-    return { dialect, namespace, entities: Object.fromEntries(this.dataSource.entityMetadatas.map((m) => [m.name, m.tablePath])) };
+    return { dialect, namespace, entities: Object.fromEntries(this.dataSource.entityMetadatas.map((m) => [this.ids.of(m), m.tablePath])) };
   }
 
   /**

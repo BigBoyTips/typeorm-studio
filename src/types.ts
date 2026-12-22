@@ -39,6 +39,10 @@ export interface StudioColumn {
   isManaged: boolean;
   /** `@DeleteDateColumn()`: a row where it is set is soft-deleted. */
   isDeleteDate: boolean;
+  /** False for `insert: false` in the entity and for computed columns: a new row can't set it. */
+  isInsertable: boolean;
+  /** False for `update: false` in the entity and for computed columns: a saved row keeps its value. */
+  isUpdatable: boolean;
   /** `select: false` in the entity, as for password hashes: the UI hides the values until asked to show them. */
   isMasked: boolean;
   defaultValue: string | null;

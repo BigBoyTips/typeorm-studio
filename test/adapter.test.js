@@ -923,6 +923,72 @@ test("SQL view: scripts written for SQL Server's and MySQL's own tools", { skip:
   }
 });
 
+test("two entities with one class name are kept apart", async () => {
+  const names = ["First", "Second"].map((n) => { const f = function () {}; Object.defineProperty(f, "name", { value: "StudioUser" }); return [n, f]; });
+  const [A, B] = names.map(([n, target]) => new EntitySchema({ name: "StudioUser", target, tableName: `studio_user_${n.toLowerCase()}`, columns: { id: { type: Number, primary: true }, [`only${n}`]: { type: String, nullable: true, length: 50 } } }));
+  const Post = new EntitySchema({ name: "StudioUserPost", tableName: "studio_user_post", columns: { id: { type: Number, primary: true } }, relations: { author: { type: "many-to-one", target: () => names[0][1], joinColumn: { name: "authorId" }, nullable: true } } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [A, B, Post], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const ok = async (req) => { const r = await run(req); assert.ok(r.ok, r.error?.message); return r.result; };
+    for (const t of ["studio_user_post", "studio_user_first", "studio_user_second"]) await own.query(`DELETE FROM ${t}`);
+    const { tables } = await ok({ procedure: "introspect" });
+    const id = (n) => tables.find((t) => t.tableName === `studio_user_${n}`).id;
+    assert.match(id("first"), /^StudioUser \(.*studio_user_first\)$/);
+    assert.equal(id("post"), "StudioUserPost", "a name of its own stays as it is");
+    await ok({ procedure: "insert", table: id("first"), rows: [{ id: 1, onlyFirst: "a" }] });
+    await ok({ procedure: "insert", table: id("second"), rows: [{ id: 1, onlySecond: "b" }, { id: 2 }] });
+    assert.equal((await ok({ procedure: "query", table: id("first"), pageIndex: 0, pageSize: 5 })).rows[0].onlyFirst, "a");
+    const counts = await ok({ procedure: "count" });
+    assert.deepEqual([counts[id("first")], counts[id("second")]], [1, 2]);
+    assert.equal(tables.find((t) => t.id === "StudioUserPost").columns.find((c) => c.name === "authorId").fk.entity, id("first"));
+    assert.match((await run({ procedure: "query", table: "StudioUser", pageIndex: 0, pageSize: 5 })).error.message, /2 entities are named "StudioUser"/);
+  } finally {
+    for (const t of ["studio_user_post", "studio_user_first", "studio_user_second"]) await own.query(`DROP TABLE ${t}`);
+    await own.destroy();
+  }
+});
+
+test("columns with insert: false or update: false say so instead of dropping the value; bits", async () => {
+  const bits = { mysql: { on: { type: "bit", nullable: true } }, mariadb: { on: { type: "bit", nullable: true } }, postgres: { four: { type: "bit", length: 4, nullable: true } }, mssql: { rev: { type: "rowversion" } } }[DB] ?? {};
+  const Once = new EntitySchema({ name: "StudioOnce", tableName: "studio_once", columns: {
+    id: { type: Number, primary: true }, sku: { type: String, length: 50, nullable: true, update: false }, later: { type: String, length: 50, nullable: true, insert: false }, note: { type: String, length: 50, nullable: true }, ...bits } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [Once], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const ok = async (req) => { const r = await run(req); assert.ok(r.ok, r.error?.message); return JSON.parse(JSON.stringify(r.result, jsonReplacer)); };
+    await own.query("DELETE FROM studio_once");
+    const cols = (await ok({ procedure: "introspect" })).tables[0].columns;
+    assert.deepEqual(cols.slice(0, 4).map((c) => [c.isInsertable, c.isUpdatable]), [[true, true], [true, false], [false, true], [true, true]]);
+    const bad = await run({ procedure: "insert", table: "StudioOnce", rows: [{ id: 1, later: "x" }] });
+    assert.match(bad.error.message, /later can't be set in a new row/);
+    const [row] = (await ok({ procedure: "insert", table: "StudioOnce", rows: [{ id: 1, sku: "a", later: null, ...(DB === "postgres" ? { four: "1010" } : /mysql|mariadb/.test(DB) ? { on: "true" } : {}) }] })).rows;
+    const save = (changes) => ({ procedure: "update", table: "StudioOnce", updates: [{ row, changes, original: Object.fromEntries(Object.keys(changes).map((k) => [k, row[k]])) }] });
+    assert.match((await run(save({ sku: "b", note: "n" }))).error.message, /sku can't be changed/);
+    assert.equal((await ok(save({ later: "x", note: "n" }))).rows[0].later, "x");
+    const find = async (column) => (await ok({ procedure: "query", table: "StudioOnce", pageIndex: 0, pageSize: 5, filter: { kind: "FilterGroup", op: "and", filters: [{ kind: "ColumnFilter", column, operator: "=", value: row[column] }] } })).rows.length;
+    if (DB === "postgres") {
+      assert.equal(row.four, "1010");
+      assert.equal((await ok(save({ four: "0110" }))).rows[0].four, "0110");
+    } else if (/mysql|mariadb/.test(DB)) {
+      assert.equal(row.on, true);
+      assert.equal(await find("on"), 1);
+      assert.equal((await ok(save({ on: false }))).rows[0].on, false);
+    } else if (DB === "mssql") {
+      const rev = cols.find((c) => c.name === "rev");
+      assert.deepEqual([rev.group, rev.isManaged, rev.isUpdatable], ["binary", true, false]);
+    }
+    const { sql } = await ok({ procedure: "rows-sql", table: "StudioOnce", rows: [{ id: 1 }] });
+    await own.query("DELETE FROM studio_once");
+    await ok({ procedure: "raw", sql });
+    const [back] = (await ok({ procedure: "query", table: "StudioOnce", pageIndex: 0, pageSize: 5 })).rows;
+    assert.deepEqual([back.sku, back.later, back.note, back.on ?? null, back.four ?? null], ["a", "x", "n", /mysql|mariadb/.test(DB) ? false : null, DB === "postgres" ? "0110" : null]);
+  } finally {
+    await own.query("DROP TABLE studio_once");
+    await own.destroy();
+  }
+});
+
 test("PostgreSQL: infinite dates and floats are shown, copied, filtered and saved", { skip: DB !== "postgres" }, async () => {
   const Far = new EntitySchema({ name: "StudioFar", tableName: "studio_far", columns: {
     id: { type: Number, primary: true }, at: { type: "timestamp", nullable: true }, tz: { type: "timestamptz", nullable: true },

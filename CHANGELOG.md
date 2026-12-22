@@ -336,6 +336,13 @@ All notable changes to this project are listed here. The format follows
   only an open transaction is rolled back.)
 - **SQL view: `GO` and `DELIMITER`.** Scripts from SQL Server Management Studio and `mysql` run
   as they are, `GO 5` included. SQL Server errors also say what came before "See previous errors."
+- **Two entities with one class name**, such as `User` in two schemas, both opened the table
+  of one of them. Each is now named with its table: `User (auth.user)`.
+- **`update: false` and `insert: false` columns** took an edit and dropped it without a word.
+  They can't be edited where TypeORM won't save them, and the API says why.
+- **Bits**: a MySQL `bit(1)` is true or false, and can be saved and filtered (it was shown as
+  `0x01`, and saving that failed). PostgreSQL's `bit(4)` is text like `1010`, not a yes or no.
+  A SQL Server `rowversion` is left out of rows copied as SQL, which refuses it.
 
 ## [2.2.2] - 2026-12-20
 

@@ -15,7 +15,9 @@ import {
   typeGroup,
   typeName,
   wholeDay,
+  assertSaved,
 } from "./adapter";
+import { EntityIds } from "./entity-id";
 import { logStudioOperation } from "./insights";
 import { relativeDate, relativeDay } from "./relative-date";
 import { EjsonLib, fromExtendedJson, toExtendedJson } from "./extended-json";
@@ -122,6 +124,12 @@ function getPath(doc: unknown, path: string): unknown {
 export class MongoStudioAdapter {
   constructor(private readonly dataSource: DataSource) {}
 
+  private entityIds?: EntityIds;
+
+  private get ids(): EntityIds {
+    return (this.entityIds ??= new EntityIds(this.dataSource));
+  }
+
   private get lib(): MongoLib {
     return (this.dataSource.driver as unknown as { mongodb: MongoLib }).mongodb;
   }
@@ -178,7 +186,7 @@ export class MongoStudioAdapter {
   private describe(m: EntityMetadata): StudioTable {
     const view = m.tableType === "view";
     return {
-      id: m.name,
+      id: this.ids.of(m),
       tableName: m.tableName,
       schema: m.database ?? null,
       kind: view ? "view" : "entity",
@@ -217,6 +225,8 @@ export class MongoStudioAdapter {
       generationStrategy: c.isObjectId ? "objectId" : (c.generationStrategy ?? null),
       isManaged: generated || c.isCreateDate || c.isUpdateDate || c.isDeleteDate || c.isVersion,
       isDeleteDate: c.isDeleteDate,
+      isInsertable: c.isInsert,
+      isUpdatable: c.isUpdate,
       isMasked: !c.isSelect,
       defaultValue: stringifyDefault(c.default),
       enumValues: (c.enum ?? []).map(String),
@@ -240,9 +250,7 @@ export class MongoStudioAdapter {
   /* ---------- helpers ---------- */
 
   private meta(entity: string): EntityMetadata {
-    const m = this.dataSource.entityMetadatas.find((x) => x.name === entity);
-    if (!m) throw new StudioError(`Unknown entity "${entity}"`);
-    return m;
+    return this.ids.find(entity);
   }
 
   private column(m: EntityMetadata, name: string): ColumnMetadata {
@@ -627,13 +635,13 @@ export class MongoStudioAdapter {
 
   async count(tables?: string[]): Promise<Record<string, number>> {
     const out: Record<string, number> = {};
-    const metas = this.dataSource.entityMetadatas.filter((m) => !tables || tables.includes(m.name));
+    const metas = this.dataSource.entityMetadatas.filter((m) => !tables || tables.includes(this.ids.of(m)));
     await Promise.all(
       metas.map(async (m) => {
         try {
-          out[m.name] = await this.track(`${shellCollection(m.tableName)}.estimatedDocumentCount()`, () => this.collection(m).estimatedDocumentCount());
+          out[this.ids.of(m)] = await this.track(`${shellCollection(m.tableName)}.estimatedDocumentCount()`, () => this.collection(m).estimatedDocumentCount());
         } catch {
-          out[m.name] = -1;
+          out[this.ids.of(m)] = -1;
         }
       }),
     );
@@ -687,6 +695,7 @@ export class MongoStudioAdapter {
   async insert(table: string, rows: Record<string, unknown>[]) {
     const m = this.meta(table);
     this.assertWritable(m);
+    assertSaved(m.columns, rows, "insert", (c) => c.databasePath);
     const repo = this.dataSource.getMongoRepository(m.target);
     const pk = m.primaryColumns[0];
     const out: Record<string, unknown>[] = [];
@@ -706,6 +715,7 @@ export class MongoStudioAdapter {
   async update(table: string, updates: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[]) {
     const m = this.meta(table);
     this.assertWritable(m);
+    assertSaved(m.columns, updates.map((u) => u.changes), "update", (c) => c.databasePath);
     const repo = this.dataSource.getMongoRepository(m.target);
     const pk = m.primaryColumns[0];
     // every document is checked before any is changed: MongoDB has no transaction around them here
@@ -889,7 +899,7 @@ export class MongoStudioAdapter {
   sqlSchema() {
     const namespace: Record<string, string[]> = {};
     for (const m of this.dataSource.entityMetadatas) namespace[m.tableName] = m.columns.map((c) => c.databasePath);
-    return { dialect: "mongodb", namespace, entities: Object.fromEntries(this.dataSource.entityMetadatas.map((m) => [m.name, m.tableName])) };
+    return { dialect: "mongodb", namespace, entities: Object.fromEntries(this.dataSource.entityMetadatas.map((m) => [this.ids.of(m), m.tableName])) };
   }
 
   /** MongoDB commands have no SQL plan to show. */
