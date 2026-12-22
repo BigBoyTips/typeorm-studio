@@ -510,6 +510,9 @@ All notable changes to this project are listed here. The format follows
   rows with an identity key that is always generated can be copied as SQL and run again.
 - Running a SQL Server or Oracle procedure of thousands of statements no longer keeps the server busy for seconds to
   minutes before it is sent. SQL Server: a name with a bracket in it, `[a]]b]`, doesn't end a statement early.
+- Diagram: when every table refers to another one in a circle (a user's team, a team's owner), the cards no longer lie on
+  top of each other. Many tables of one kind take several rows instead of one very long one, and moving a card in a
+  diagram of hundreds of tables follows the mouse.
 
 ## [2.2.2] - 2026-12-20
 

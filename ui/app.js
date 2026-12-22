@@ -4624,16 +4624,16 @@
   }
   const ERD_GAP = 70; // space between rows of cards; relation lines turn in the middle of it
   function autoLayout(tables) {
-    // rank = depth along foreign keys (referenced tables on top), like a top-down hierarchy
+    // rank = depth along foreign keys (referenced tables on top), like a top-down hierarchy.
+    // In a circle (a user's team, a team's owner) the key that leads back is left out.
     const byId = new Map(tables.map((t) => [t.id, t]));
     const rank = new Map();
     const visiting = new Set();
     const rankOf = (id) => {
       if (rank.has(id)) return rank.get(id);
-      if (visiting.has(id)) return 0;
       visiting.add(id);
       const refs = [...new Set(byId.get(id).columns.filter((c) => c.fk && c.fk.entity !== id && byId.has(c.fk.entity)).map((c) => c.fk.entity))];
-      const r = refs.length ? 1 + Math.max(...refs.map(rankOf)) : 0;
+      const r = Math.max(-1, ...refs.filter((ref) => !visiting.has(ref)).map(rankOf)) + 1;
       visiting.delete(id);
       rank.set(id, r);
       return r;
@@ -4644,12 +4644,17 @@
     const W = 200, GX = 60, GY = ERD_GAP;
     // Matches .erd in styles.css. The relations line wraps at about 28 characters.
     const height = (t) => 42 + t.columns.length * 20 + (t.relations.length ? 12 + 16 * Math.ceil(relText(t).length / 28) : 0);
-    const maxPerRow = Math.max(...rows.map((r) => (r ? r.length : 0)));
+    // a rank of many tables takes several rows, so that the whole is about as wide as a screen
+    const wide = Math.max(8, Math.ceil(Math.sqrt((1.6 * tables.reduce((n, t) => n + height(t) + GY, 0)) / (W + GX))));
+    const lines = rows.flatMap((rank) => {
+      rank.sort((a, b) => a.tableName.localeCompare(b.tableName));
+      const each = Math.ceil(rank.length / Math.ceil(rank.length / wide));
+      return Array.from({ length: Math.ceil(rank.length / each) }, (_, i) => rank.slice(i * each, (i + 1) * each));
+    });
+    const maxPerRow = Math.max(...lines.map((r) => r.length));
     const pos = {};
     let y = 0;
-    rows.forEach((row) => {
-      if (!row) return;
-      row.sort((a, b) => a.tableName.localeCompare(b.tableName));
+    lines.forEach((row) => {
       const offset = ((maxPerRow - row.length) * (W + GX)) / 2;
       row.forEach((t, i) => (pos[t.id] = { x: offset + i * (W + GX), y }));
       y += Math.max(...row.map(height)) + GY;
@@ -4768,15 +4773,19 @@
     if (S.view !== "visualizer") return;
     const svg = $("#viz-lines");
     const NS = "http://www.w3.org/2000/svg";
-    svg.replaceChildren();
+    // measured first and drawn at the end: measuring after each line would lay out the page as often
+    const cards = new Map([...document.querySelectorAll("#viz-stage .erd")].map((n) => {
+      const l = n.offsetLeft, t = n.offsetTop, w = n.offsetWidth;
+      return [n.dataset.id, { l, r: l + w, t, b: t + n.offsetHeight, cx: l + w / 2, rows: new Map([...n.querySelectorAll(".row")].map((r) => [r.dataset.col, r])), head: n.querySelector("header") }];
+    }));
     const anchor = (id, col) => {
-      const card = document.querySelector(`#viz-stage .erd[data-id="${CSS.escape(id)}"]`);
+      const card = cards.get(id);
       if (!card) return null;
-      const row = card.querySelector(`.row[data-col="${CSS.escape(col)}"]`) || card.querySelector("header");
-      return { l: card.offsetLeft, r: card.offsetLeft + card.offsetWidth, t: card.offsetTop, b: card.offsetTop + card.offsetHeight, cx: card.offsetLeft + card.offsetWidth / 2, y: card.offsetTop + row.offsetTop + row.offsetHeight / 2 };
+      const row = card.rows.get(col) || card.head;
+      return { ...card, y: card.t + row.offsetTop + row.offsetHeight / 2 };
     };
     // Labels must not cover a card or each other: take the first free spot along the line, starting from its middle.
-    const taken = [...document.querySelectorAll("#viz-stage .erd")].map((n) => ({ l: n.offsetLeft, r: n.offsetLeft + n.offsetWidth, t: n.offsetTop, b: n.offsetTop + n.offsetHeight }));
+    const taken = [...cards.values()];
     const labelSpot = (points, first) => {
       const spots = [first];
       for (const f of [0.5, 0.35, 0.65, 0.2, 0.8]) {
@@ -4791,7 +4800,7 @@
       taken.push(boxOf(spot));
       return spot;
     };
-    const labels = [];
+    const lines = [], labels = [];
     for (const t of S.meta.tables) {
       for (const c of t.columns) {
         if (!c.fk || (c.fk.key && c.fk.key[0].column !== c.name)) continue; // one line for a key of several columns
@@ -4825,7 +4834,7 @@
         const title = document.createElementNS(NS, "title");
         title.textContent = (c.fk.key || [{ column: c.name, references: c.fk.column }]).map((p) => `${titleOf(t)}.${p.column} → ${c.fk.entity}.${p.references}`).join("\n");
         path.append(title);
-        svg.append(path);
+        lines.push(path);
         const rel = t.relations.find((r) => r.name === c.fk.relation);
         const label = rel && rel.kind === "one-to-one" ? "1:1" : rel && rel.kind === "many-to-many" ? "n:m" : "1:n";
         const g = document.createElementNS(NS, "g");
@@ -4841,7 +4850,7 @@
         labels.push(g);
       }
     }
-    svg.append(...labels); // above every line
+    svg.replaceChildren(...lines, ...labels); // the labels above every line
     if (vzFind.q.trim()) markFound(); // the lines were redrawn: dim them again
   }
   function dragCard(card, id) {

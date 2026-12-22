@@ -3413,6 +3413,38 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(!(await page.evaluate(() => document.querySelector("#shortcuts").open)), "the close button closes it");
   });
 
+  await step("the diagram places tables that refer to each other side by side, and many tables in several rows", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const tab = await browser.newPage();
+    tab.on("pageerror", (e) => errors.push(e.message));
+    // every table is in a circle; five tables that all the others refer to
+    for (const [name, count, refers] of [["pairs", 12, (i) => i ^ 1], ["hubs", 45, (i) => (i > 4 ? i % 5 : null)]]) {
+      const entities = Array.from({ length: count }, (_, i) => new EntitySchema({
+        name: `N${i}`,
+        columns: { id: { type: Number, primary: true } },
+        relations: refers(i) === null ? {} : { to: { type: "many-to-one", target: `N${refers(i)}`, nullable: true } },
+      }));
+      const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities, synchronize: true }).initialize();
+      const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+      try {
+        await tab.goto(`http://127.0.0.1:${studio.address().port}/#view=visualizer`);
+        await tab.waitForSelector("#viz-lines path", { state: "attached" });
+        const cards = await tab.evaluate(() => [...document.querySelectorAll("#viz-stage .erd")].map((n) => ({ l: n.offsetLeft, r: n.offsetLeft + n.offsetWidth, t: n.offsetTop, b: n.offsetTop + n.offsetHeight })));
+        assert(cards.length === count, `${name}: ${cards.length} cards`);
+        const covered = cards.filter((a, i) => cards.some((b, j) => j < i && a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b)).length;
+        assert(!covered, `${name}: ${covered} cards lie on another one`);
+        const wide = Math.max(...cards.map((c) => c.r)) - Math.min(...cards.map((c) => c.l));
+        assert(wide > 1000 && wide < 3500, `${name}: ${wide} pixels wide`);
+      } finally {
+        studio.close();
+        await ds.destroy();
+      }
+    }
+    await tab.close();
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");
