@@ -1642,6 +1642,28 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await go("#table=post&view=table");
   });
 
+  await step("row preview: wide rows get a field filter that stays while stepping rows", async () => {
+    await go("#table=post&view=table&join=author.name,author.email,author.id");
+    await cell(0, await colIndex("title")).click();
+    await page.click("#preview-btn"); await settle(400);
+    await page.waitForSelector("#rp-find");
+    const shown = () => page.$$eval("#rp-body .rp-field:not([hidden])", (fs) => fs.map((f) => f.dataset.col));
+    const all = (await shown()).length;
+    assert(all > 10, "fields: " + all);
+    await page.fill("#rp-find", "author.");
+    assert((await shown()).every((c) => c.startsWith("author.")) && (await shown()).length === 3, (await shown()).join(","));
+    await page.click('#rp-head [aria-label="Next row"]');
+    assert((await page.inputValue("#rp-find")) === "author." && (await shown()).length === 3, "kept on the next row");
+    await page.fill("#rp-find", "zzzz");
+    assert(await page.locator("#rp-body .rp-none").isVisible(), "no match note");
+    await page.focus("#rp-find");
+    await page.keyboard.press("Escape");
+    assert((await page.inputValue("#rp-find")) === "" && (await shown()).length === all, "Escape clears");
+    assert(await page.locator("#row-panel").isVisible(), "and keeps the panel open");
+    await page.click("#preview-btn"); await settle(400);
+    await go("#table=post&view=table");
+  });
+
   await step("the row under the pointer is highlighted, also when selected", async () => {
     await go("#table=post&view=table");
     const bg = (row) => page.locator(`#grid tbody tr[data-r="${row - 1}"] td`).evaluateAll((tds) => [...new Set(tds.map((td) => getComputedStyle(td).backgroundColor))]);
