@@ -43,6 +43,9 @@ export function skipToken(sql: string, i: number, driver: string): number {
     }
     return sql.length;
   }
+  // Oracle's q'[it's]'
+  const q = driver === "oracle" && /^q'\S$/i.test(sql.slice(i, i + 3)) && !/[\w$]/.test(sql[i - 1] ?? "") ? sql[i + 2] : "";
+  if (q) return after(`${{ "[": "]", "(": ")", "{": "}", "<": ">" }[q] ?? q}'`, i + 3);
   // [quoted name]; in PostgreSQL an array
   if (ch === "[" && /mssql|sqlite|sqljs/.test(driver)) return after("]", i + 1);
   if (ch === "$" && isPostgres(driver) && !/[\w$]/.test(sql[i - 1] ?? "")) {
@@ -90,6 +93,9 @@ function delimiterLine(sql: string, i: number): { length: number; delimiter: str
   return m && { length: m[0].length, delimiter: m[1] };
 }
 
+/** A line with only a slash, which ends a statement or a PL/SQL block in Oracle's own tools, from offset `i`. */
+const slashLine = (sql: string, i: number) => /^[ \t]*\/[ \t]*(?:\r?\n|$)/.exec(sql.slice(i, i + 200))?.[0].length ?? 0;
+
 const lineStart = (sql: string, i: number) => i === 0 || sql[i - 1] === "\n";
 
 const piece = (sql: string, from: number, to: number): SqlPiece => {
@@ -114,8 +120,10 @@ export function splitBatches(sql: string): (SqlPiece & { times: number })[] {
 
 /** Whether a semicolon after this text belongs to the statement: it is in the body of a routine or trigger. */
 function insideBody(text: string, driver: string): boolean {
-  if (!/^\s*(create|alter|--|\/\*)/i.test(text)) return false;
+  if (!/^\s*(create|alter|begin|declare|--|\/\*)/i.test(text)) return false;
   const code = codeOnly(text, driver);
+  // a block goes on up to a line with a slash
+  if (driver === "oracle") return /^\s*(begin|declare|create\s+(or\s+replace\s+)?((non)?editionable\s+)?(procedure|function|trigger|package|type\s+body))\b/i.test(code);
   // nothing can follow one in its batch
   if (driver === "mssql") return /^\s*(create|alter)\s+(or\s+alter\s+)?(proc|procedure|function|trigger)\b/i.test(code);
   const body = /sqlite|sqljs/.test(driver)
@@ -126,7 +134,7 @@ function insideBody(text: string, driver: string): boolean {
 }
 
 /**
- * Split on the semicolons between statements, on SQL Server's `GO` lines, and on what a MySQL
+ * Split on the semicolons between statements, on SQL Server's `GO` and Oracle's `/` lines, and on what a MySQL
  * `DELIMITER` line says. The semicolons in the body of an SQLite trigger, a PostgreSQL BEGIN ATOMIC
  * function or a SQL Server routine belong to it.
  */
@@ -143,7 +151,9 @@ export function splitStatements(sql: string, driver = ""): SqlPiece[] {
     if (lineStart(sql, i)) {
       const go = driver === "mssql" ? goLine(sql, i) : null;
       const change = isMysql(driver) ? delimiterLine(sql, i) : null;
+      const slash = driver === "oracle" ? slashLine(sql, i) : 0;
       if (go) push(i, i + go.length);
+      else if (slash) push(i, i + slash);
       else if (change && !hasCode(sql.slice(start, i), driver)) {
         delimiter = change.delimiter;
         start = i + change.length;

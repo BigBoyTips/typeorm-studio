@@ -485,6 +485,9 @@ All notable changes to this project are listed here. The format follows
   with the other databases.
 - With `sql.js`, binary values are shown and copied as such, and SQL results keep columns with equal names. The test
   suite now runs on it as well.
+- **Oracle was checked and fixed.** Filters on dates, CLOBs and JSON, sorting by a CLOB, "Copy as SQL" and "View SQL"
+  failed. Numbers keep all their digits. The SQL view runs PL/SQL blocks (ended by a line with only `/`), checks what is
+  typed, and has "Explain"; what a script sets in its session no longer reaches the application's connections.
 
 ## [2.2.2] - 2026-12-20
 

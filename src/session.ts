@@ -17,6 +17,31 @@ export async function endSession(ds: DataSource, runner: QueryRunner): Promise<v
   }
 }
 
+interface OraclePool {
+  getConnection(): Promise<unknown>;
+  close(drainTime: number): Promise<unknown>;
+}
+
+/**
+ * Give a runner an Oracle connection apart from the application's pool, whose driver takes back every
+ * connection as it is. It comes from a pool of one that TypeORM makes, so it is set up as the
+ * application's are. Call what is returned once the runner is released.
+ */
+export async function oracleSession(ds: DataSource, runner: QueryRunner): Promise<() => Promise<unknown>> {
+  const driver = ds.driver as unknown as { options: { replication?: { master: object }; extra?: object }; createPool(options: object, credentials: object): Promise<OraclePool> };
+  const o = driver.options;
+  const { poolAlias: _, ...extra } = (o.extra ?? {}) as { poolAlias?: string };
+  const pool = await driver.createPool({ ...o, extra: { ...extra, poolMin: 0, poolMax: 1, poolIncrement: 1 } }, { ...(o.replication?.master ?? o) });
+  const close = () => pool.close(0).catch(() => undefined);
+  try {
+    (runner as unknown as { databaseConnection: unknown }).databaseConnection = await pool.getConnection();
+  } catch (e) {
+    await close();
+    throw e;
+  }
+  return close;
+}
+
 export interface MssqlRequest<R> {
   arrayRowMode?: boolean;
   input(name: string, value: unknown): unknown;

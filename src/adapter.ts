@@ -25,7 +25,7 @@ import type {
 import { logStudioOperation } from "./insights";
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
 import { EntityIds } from "./entity-id";
-import { endSession, mssqlSession } from "./session";
+import { endSession, oracleSession, mssqlSession } from "./session";
 import { intervalText, mssqlTable, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
@@ -369,7 +369,7 @@ export function typeGroup(type: string, column: ColumnMetadata): DataTypeGroup {
   if (isRowVersion(type, driver)) return "binary";
   if (/^(bool|boolean|bit)$/.test(type)) return "boolean";
   if (/(json|simple-json|hstore)/.test(type)) return "json";
-  if (/^(date|datetime|datetime2|datetimeoffset|timestamp|timestamptz|timestamp with(out)? time zone|smalldatetime)$/.test(type))
+  if (/^(date|datetime|datetime2|datetimeoffset|timestamp|timestamptz|timestamp with(out| local)? time zone|smalldatetime)$/.test(type))
     return "datetime";
   if (/^(time|timetz|time with(out)? time zone)$/.test(type)) return "time";
   const spatial = spatialAs(type, driver);
@@ -564,6 +564,10 @@ export class TypeormStudioAdapter {
     if (this.byText(col)) return this.textCast(ref);
     // PostgreSQL can't compare or sort json, only jsonb
     if (/postgres|cockroach/.test(this.dataSource.options.type) && columnType(col).name === "json" && !col.isArray) return `CAST(${ref} AS jsonb)`;
+    if (this.dataSource.options.type === "oracle") {
+      if (this.oracleLob(col)) return `DBMS_LOB.SUBSTR(${ref}, 1000, 1)`; // enough to sort by
+      return columnType(col).name === "date" ? `TRUNC(${ref})` : ref; // shown without the time it can hold
+    }
     if (this.dataSource.options.type !== "mssql") return ref;
     let t: string;
     try {
@@ -664,7 +668,7 @@ export class TypeormStudioAdapter {
     // what every supported database can group (GROUP BY, COUNT DISTINCT) and order (MIN, MAX)
     const typeName = columnType(col).name.toLowerCase();
     const legacyText = this.dataSource.options.type === "mssql" && /^(text|ntext|image|xml)$/.test(typeName);
-    const groupable = !col.isArray && !["json", "binary", "raw"].includes(group) && !legacyText && !/^(xml|clob|simple-array)$/.test(typeName);
+    const groupable = !col.isArray && !["json", "binary", "raw"].includes(group) && !legacyText && !/^(xml|clob|nclob|simple-array)$/.test(typeName);
     const comparable = groupable && (["numeric", "datetime", "time"].includes(group)
       || (group === "string" && /^(varchar|character varying|char|character|nvarchar|nchar|citext|string|text|tinytext|mediumtext|longtext|varchar2|nvarchar2)$/.test(typeName)));
     const run = async (runner?: QueryRunner) => {
@@ -757,7 +761,7 @@ export class TypeormStudioAdapter {
     const special = this.dataSource.options.type === "mssql" ? /[\\%_[]/g : /[\\%_]/g;
     const likeEsc = (s: string) => s.replace(special, (ch) => "\\" + ch);
     const ilike = (pattern: string): [string, ObjectLiteral] => [
-      `LOWER(${this.textCast(this.readAs(col, ref))}) LIKE LOWER(:${p})${this.escapeClause()}`,
+      `LOWER(${this.asText(col, ref)}) LIKE LOWER(:${p})${this.escapeClause()}`,
       { [p]: pattern },
     ];
     switch (f.operator) {
@@ -783,14 +787,14 @@ export class TypeormStudioAdapter {
       case "ends with":
         return ilike(`%${likeEsc(str)}`);
       case "like":
-        return [`${this.textCast(this.readAs(col, ref))} LIKE :${p}`, { [p]: str }];
+        return [`${this.asText(col, ref)} LIKE :${p}`, { [p]: str }];
       case "in":
       case "not in": {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         const not = f.operator === "not in";
         if (!list.length) return [not ? "1 = 1" : "1 = 0", {}];
-        if (this.parameter(col, p) !== `:${p}` || this.singleFloat(col)) {
-          // MySQL has no IN for JSON
+        if (this.parameter(col, p) !== `:${p}` || this.singleFloat(col) || (this.dataSource.options.type === "oracle" && columnType(col).name === "json")) {
+          // MySQL and Oracle have no IN for JSON
           const params = Object.fromEntries(list.map((v, i) => [`${p}i${i}`, this.compared(col, v)]));
           const any = Object.keys(params).map((k) => this.comparison(cr, "=", k)).join(" OR ");
           return [not ? `${ref} IS NULL OR NOT (${any})` : any, params];
@@ -883,7 +887,10 @@ export class TypeormStudioAdapter {
       if (operator === "!=") return `NOT (${same})`;
       return operator.length === 2 ? `(${cr.ref} ${operator[0]} :${p} OR ${same})` : `(${cr.ref} ${operator} :${p} AND NOT (${same}))`;
     }
-    return `${this.comparable(cr)} ${operator === "!=" ? "<>" : operator} ${this.parameter(cr.col, p)}`;
+    const sign = operator === "!=" ? "<>" : operator;
+    if (this.oracleLob(cr.col)) return `DBMS_LOB.COMPARE(${cr.ref}, ${this.parameter(cr.col, p)}) ${sign} 0`;
+    if (this.dataSource.options.type === "oracle" && columnType(cr.col).name === "json" && /^!?=$/.test(operator)) return `${operator === "=" ? "" : "NOT "}JSON_EQUAL(${cr.ref}, :${p})`;
+    return `${this.comparable(cr)} ${sign} ${this.parameter(cr.col, p)}`;
   }
 
   /** The parameter `p` as something to compare with `comparable()`. */
@@ -891,6 +898,10 @@ export class TypeormStudioAdapter {
     const t = this.dataSource.options.type, { name } = columnType(c);
     // MySQL compares a JSON column with text as a JSON string, which never equals an object
     if (t === "mysql" && name === "json") return `CAST(:${p} AS JSON)`;
+    if (t === "oracle") {
+      if (this.oracleLob(c)) return `TO_${this.oracleLob(c)}(:${p})`;
+      return name === "date" ? `TO_DATE(:${p}, 'YYYY-MM-DD')` : `:${p}`;
+    }
     if (this.spatial(c) === "wkt") return this.wktParameter(c, p);
     // written the way the database writes it: (1, 2) is (1,2)
     if (this.byText(c)) return this.textCast(`CAST(:${p} AS ${name}${c.isArray ? "[]" : ""})`);
@@ -919,6 +930,8 @@ export class TypeormStudioAdapter {
    */
   private emptyText(col: ColumnMetadata, ref: string): string {
     if (this.nativeArray(col)) return `${ref} = '{}'`;
+    // '' is NULL there, except in a CLOB
+    if (this.dataSource.options.type === "oracle") return /CLOB/.test(this.oracleLob(col) ?? "") ? `DBMS_LOB.GETLENGTH(${ref}) = 0` : "1 = 0";
     const plain = this.dataSource.options.type !== "mssql" && /(char|text|string|clob|simple-array)/.test(columnType(col).name) && !/^(xml|uuid)$/.test(columnType(col).name);
     return `${plain ? ref : this.textCast(ref)} = ''`;
   }
@@ -934,8 +947,9 @@ export class TypeormStudioAdapter {
     return `${type}::STGeomFromText(:${name}, ${type === "geography" ? 4326 : 0}).ToString()`;
   }
 
-  /** SQL Server's driver reads and writes decimals as JavaScript numbers, which keep about 15 digits. */
+  /** SQL Server's and Oracle's drivers read decimals as JavaScript numbers, which keep about 15 digits. */
   private exactDecimal(c: ColumnMetadata): boolean {
+    if (this.dataSource.options.type === "oracle") return /^(number|numeric|decimal|dec)$/.test(columnType(c).name) && !(Number(c.precision ?? 38) <= 15);
     return this.dataSource.options.type === "mssql" && !c.isArray && DECIMAL.test(columnType(c).name) && !(Number(c.precision ?? 18) <= 15);
   }
 
@@ -952,6 +966,7 @@ export class TypeormStudioAdapter {
   }
 
   private decimalText(c: ColumnMetadata, ref: string): string {
+    if (this.dataSource.options.type === "oracle") return `TO_CHAR(${ref}, 'TM9', 'NLS_NUMERIC_CHARACTERS=''.,''')`;
     return /money$/.test(columnType(c).name) ? `CONVERT(VARCHAR(41), ${ref}, 2)` : `CAST(${ref} AS VARCHAR(41))`;
   }
 
@@ -1023,6 +1038,32 @@ export class TypeormStudioAdapter {
     return ref; // sqlite & friends compare loosely already
   }
 
+  /** A column as the text that "contains" and the others look in. */
+  private asText(c: ColumnMetadata, ref: string): string {
+    if (this.dataSource.options.type !== "oracle") return this.textCast(this.readAs(c, ref));
+    const { name, group } = columnType(c);
+    const lob = this.oracleLob(c);
+    if (lob === "BLOB") return `RAWTOHEX(DBMS_LOB.SUBSTR(${ref}, 2000, 1))`;
+    if (lob) return ref; // TO_CHAR refuses more than 4000 bytes
+    if (name === "raw") return `RAWTOHEX(${ref})`;
+    if (name === "json") return `JSON_SERIALIZE(${ref})`;
+    // not in the session's own format, 05-MAR-26
+    if (group === "datetime") return name === "date" ? `TO_CHAR(${ref}, 'YYYY-MM-DD')` : `TO_CHAR(${ref}, 'YYYY-MM-DD HH24:MI:SS.FF3')`;
+    return this.textCast(this.readAs(c, ref));
+  }
+
+  /** Oracle's large objects, which take no =, IN, ORDER BY or GROUP BY. simple-json and simple-array are CLOBs too. */
+  private oracleLob(c: ColumnMetadata): "CLOB" | "NCLOB" | "BLOB" | undefined {
+    if (this.dataSource.options.type !== "oracle") return undefined;
+    let t: string;
+    try {
+      t = String(this.dataSource.driver.normalizeType(c)).toUpperCase();
+    } catch {
+      return undefined;
+    }
+    return t === "CLOB" || t === "NCLOB" || t === "BLOB" ? t : undefined;
+  }
+
   /** Full-table search: OR of `contains` over text-like columns (cf. Prisma's text-like predicates). */
   private applySearch(m: EntityMetadata, qb: SelectQueryBuilder<ObjectLiteral>, term: string, counter: { n: number }, plan: JoinPlan, joined: ColumnRef[] = []) {
     const needle = term.trim();
@@ -1087,6 +1128,7 @@ export class TypeormStudioAdapter {
     if (typeof v === "boolean") return t === "postgres" || t === "cockroachdb" || t === "aurora-postgres" ? String(v).toUpperCase() : v ? "1" : "0";
     if (v instanceof Date) {
       if (type === "datetimeoffset") return quote(v.toISOString());
+      if (t === "oracle") return `TIMESTAMP '${v.toISOString().replace("T", " ").replace("Z", " +00:00")}'`;
       const at = this.wallClock(v);
       if (type === "time") return quote(at.slice(at.indexOf("T") + 1));
       if (!/postgres|cockroach/.test(t)) return quote(at);
@@ -1096,7 +1138,7 @@ export class TypeormStudioAdapter {
     }
     if (Array.isArray(v) && /postgres|cockroach/.test(t)) return quote(pgArrayText(v));
     if (v instanceof Uint8Array && !Buffer.isBuffer(v)) v = Buffer.from(v);
-    if (Buffer.isBuffer(v)) return t === "postgres" || t === "cockroachdb" ? `'\\x${v.toString("hex")}'` : t === "mssql" ? `0x${v.toString("hex")}` : `X'${v.toString("hex")}'`;
+    if (Buffer.isBuffer(v)) return t === "postgres" || t === "cockroachdb" ? `'\\x${v.toString("hex")}'` : t === "mssql" ? `0x${v.toString("hex")}` : t === "oracle" ? `HEXTORAW('${v.toString("hex")}')` : `X'${v.toString("hex")}'`;
     if (typeof v === "object") return quote(JSON.stringify(v));
     return quote(String(v));
   }
@@ -1340,6 +1382,8 @@ export class TypeormStudioAdapter {
     // read as text, see exactDecimal: a number again, as TypeORM gives it, unless that rounds
     if (typeof v === "string" && this.exactDecimal(c) && fitsNumber(v)) v = Number(v);
     if (typeof v === "string" && this.nativeArray(c)) return parsePgArray(v, (x) => arrayElement(c, x), columnType(c).name === "box" ? ";" : ",") ?? v;
+    // for a property of type Number, TypeORM would cut the decimals off
+    if (this.dataSource.options.type === "oracle" && this.exactDecimal(c) && !c.transformer) return v;
     const value: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
     return columnType(c).name === "bit" && columnType(c).group === "boolean" ? bitAsBoolean(value) : value;
   }
@@ -1507,6 +1551,7 @@ export class TypeormStudioAdapter {
         if (/bigint|int8|decimal|numeric|money/.test(t)) return v.trim();
         const n = Number(v);
         if (v.trim() === "" || Number.isNaN(n)) throw new StudioError(`"${v}" is not a number (${c.databaseName})`);
+        if (this.exactDecimal(c) && !fitsNumber(v)) return v.trim(); // Oracle reads the number from the text, with every digit
         return n;
       }
       if (g === "boolean") return parseBoolean(v, c.databaseName);
@@ -1570,6 +1615,8 @@ export class TypeormStudioAdapter {
     } catch {
       return v;
     }
+    // Oracle's "date" is given as SQL, TO_DATE('2026-03-04', …): see parameter()
+    if (typeof out === "function" && this.dataSource.options.type === "oracle") return /'([^']*)'/.exec(String((out as () => unknown)()))?.[1] ?? v;
     if (out instanceof Date && this.dataSource.options.type === "mssql") {
       // an untyped date goes to SQL Server as `datetime`, which rounds to 1/300 s: 23:59:59.999
       // becomes the next day, and which can't be compared with a `time` at all. The precision is left
@@ -1711,7 +1758,7 @@ export class TypeormStudioAdapter {
       const v = this.coerce(c, row[c.databaseName]);
       const span = this.millisecond(c, v);
       params[`pk${i}`] = this.persist(c, span ? span.start : v);
-      if (!span) return `${ref(c)} = :pk${i}`;
+      if (!span) return this.dataSource.options.type === "oracle" ? this.comparison({ col: c, ref: ref(c) }, "=", `pk${i}`) : `${ref(c)} = :pk${i}`;
       params[`pk${i}end`] = this.persist(c, span.end);
       return `${ref(c)} >= :pk${i} AND ${ref(c)} < :pk${i}end`;
     });
@@ -1726,7 +1773,7 @@ export class TypeormStudioAdapter {
     if (!(v instanceof Date) || Number.isNaN(v.getTime()) || c.isArray) return undefined;
     const t = String(this.dataSource.options.type);
     const { name } = columnType(c);
-    const finer = /postgres|cockroach/.test(t) ? /^timestamp/.test(name) : t === "mssql" ? /^(datetime2|datetimeoffset)$/.test(name) : /mysql|mariadb/.test(t) && /^(datetime|timestamp)$/.test(name) && Number(c.precision ?? 0) > 3;
+    const finer = /postgres|cockroach|oracle/.test(t) ? /^timestamp/.test(name) : t === "mssql" ? /^(datetime2|datetimeoffset)$/.test(name) : /mysql|mariadb/.test(t) && /^(datetime|timestamp)$/.test(name) && Number(c.precision ?? 0) > 3;
     return finer ? { start: v, end: new Date(v.getTime() + 1) } : undefined;
   }
 
@@ -2019,9 +2066,12 @@ export class TypeormStudioAdapter {
     if (group === "datetime" && name !== "date") {
       if (/postgres|cockroach|mysql|mariadb/.test(t)) return this.textCast(ref);
       if (t === "mssql" && /^(datetime2|datetimeoffset)$/.test(name)) return `CONVERT(VARCHAR(40), ${ref}, 126)`;
+      if (t === "oracle") return `TO_CHAR(${/local/.test(name) ? `CAST(${ref} AS TIMESTAMP(9) WITH TIME ZONE)` : ref}, 'YYYY-MM-DD HH24:MI:SS.FF9${/zone/.test(name) ? " TZH:TZM" : ""}')`;
     }
     if (/^jsonb?$/.test(name) && /postgres|cockroach|mysql|mariadb/.test(t)) return this.textCast(ref);
-    if (t === "mssql" && DECIMAL.test(name)) return this.decimalText(c, ref);
+    if (t === "oracle" && name === "date") return `TO_CHAR(${ref}, 'YYYY-MM-DD HH24:MI:SS')`;
+    if (t === "oracle" && name === "json") return `JSON_SERIALIZE(${ref} RETURNING CLOB)`;
+    if ((t === "mssql" && DECIMAL.test(name)) || (t === "oracle" && this.exactDecimal(c))) return this.decimalText(c, ref);
     return this.exactInteger(c, ref);
   }
 
@@ -2033,6 +2083,29 @@ export class TypeormStudioAdapter {
     if (!/sqlite|sqljs|capacitor|cordova|expo|nativescript|react-native/.test(String(this.dataSource.options.type))) return ref;
     if (!/^(bigint|int8|unsigned big int)$/.test(columnType(c).name)) return ref;
     return `CASE WHEN typeof(${ref}) = 'integer' AND ${ref} NOT BETWEEN -9007199254740991 AND 9007199254740991 THEN CAST(${ref} AS TEXT) ELSE ${ref} END`;
+  }
+
+  /** The same for Oracle: its literals hold 4000 bytes, and are read in the session's own formats unless they say what they are. */
+  private oracleLiteral(v: unknown, c: ColumnMetadata): string {
+    const { name, group } = columnType(c);
+    if (typeof v === "boolean") return v ? "1" : "0";
+    if (typeof v === "number" || typeof v === "bigint") return String(v);
+    if (typeof v === "string" && group === "numeric" && v.trim() !== "" && Number.isFinite(Number(v))) return v;
+    if (v instanceof Uint8Array) {
+      const hex = Buffer.from(v).toString("hex");
+      return `HEXTORAW('${hex}')`;
+    }
+    if (group === "datetime") {
+      const text = v instanceof Date ? v.toISOString().replace("T", " ").replace("Z", " +00:00") : String(v); // see exactText
+      return name === "date" && !(v instanceof Date) ? `TO_DATE('${text}', 'YYYY-MM-DD HH24:MI:SS')` : `TIMESTAMP '${text}'`;
+    }
+    const s = typeof v === "object" ? JSON.stringify(v) : String(v);
+    const n = /^n/.test(name) ? "N" : "";
+    const quote = (x: string) => `${n}'${x.replace(/'/g, "''")}'`;
+    if (s.length <= 1000) return quote(s);
+    // by code points, so no character is cut in two
+    const all = [...s];
+    return Array.from({ length: Math.ceil(all.length / 1000) }, (_, i) => `TO_${n}CLOB(${quote(all.slice(i * 1000, (i + 1) * 1000).join(""))})`).join(" || ");
   }
 
   /** A value as it came from the driver, written as a SQL literal. */
@@ -2047,6 +2120,7 @@ export class TypeormStudioAdapter {
       return `${ms ? "N" : ""}'${q}'`;
     };
     if (v === null || v === undefined) return "NULL";
+    if (t === "oracle") return this.oracleLiteral(v, c);
     if (this.spatial(c) === "wkt") {
       const [srid, wkt] = String(v).split(/;(.*)/s); // see exactText
       return ms ? `${columnType(c).name}::STGeomFromText(${str(wkt)}, ${srid})` : `ST_GeomFromText(${str(wkt)}${srid === "0" ? "" : `, ${srid}`})`;
@@ -2100,7 +2174,9 @@ export class TypeormStudioAdapter {
     const runner = this.dataSource.createQueryRunner();
     const results: RawStatementResult[] = [];
     let note: string | null = null;
+    let close: (() => Promise<unknown>) | undefined;
     try {
+      if (t === "oracle") close = await oracleSession(this.dataSource, runner);
       await runner.connect();
       for (const s of statements) {
         const t0 = Date.now();
@@ -2121,6 +2197,7 @@ export class TypeormStudioAdapter {
       note = await this.endOpenTransaction(runner, sql).catch(() => null);
       await endSession(this.dataSource, runner);
       await runner.release().catch(() => undefined);
+      await close?.();
     }
     const last = results[results.length - 1];
     const failed = results.find((r) => r.error);
@@ -2320,7 +2397,7 @@ export class TypeormStudioAdapter {
   async lint(sql: string) {
     if (sql.length > 50_000) return { diagnostics: [] };
     const t = this.dataSource.options.type;
-    const supported = /postgres|cockroach|mysql|mariadb|sqlite|sqljs|mssql/.test(t);
+    const supported = /postgres|cockroach|mysql|mariadb|sqlite|sqljs|mssql|oracle/.test(t);
     if (!supported) return { diagnostics: [] };
     const diagnostics: { from: number; to: number; message: string; severity: "error" }[] = [];
     // A routine's body holds statements of its own, which would be checked without its parameters
@@ -2337,7 +2414,7 @@ export class TypeormStudioAdapter {
         const params = namedParameters(stmt.text, t);
         // MySQL/MariaDB and SQL Server can't plan a statement with placeholders (LIMIT NULL is a
         // syntax error there); it is checked when it runs, with its values
-        if (params.length && (check || /mysql|mariadb/.test(t))) continue;
+        if (params.length && (check || /mysql|mariadb|oracle/.test(t))) continue;
         try {
           if (check) await check.plan(stmt.text);
           else if (params.length) await this.explain(...nullParameters(stmt.text, params, t));
@@ -2358,7 +2435,7 @@ export class TypeormStudioAdapter {
   explainSupport(): "plan" | "analyze" | null {
     const t = this.dataSource.options.type;
     if (/postgres|cockroach|mysql|mariadb/.test(t)) return "analyze";
-    if (/sqlite|sqljs|mssql/.test(t)) return "plan";
+    if (/sqlite|sqljs|mssql|oracle/.test(t)) return "plan";
     return null;
   }
 
@@ -2421,6 +2498,11 @@ export class TypeormStudioAdapter {
           const rows = (await runner.query(`EXPLAIN ${!analyze ? "" : /cockroach/.test(t) ? "ANALYZE " : "(ANALYZE, BUFFERS) "}${text}`)) as Record<string, unknown>[];
           return { text: rows.map((r) => String(Object.values(r)[0])).join("\n"), rows: null };
         }
+        if (t === "oracle") {
+          await runner.query(ORACLE_EXPLAIN + text);
+          const lines = (await runner.query("SELECT PLAN_TABLE_OUTPUT AS line FROM TABLE(DBMS_XPLAN.DISPLAY())")) as { LINE: string | null }[];
+          return { text: lines.map((l) => l.LINE ?? "").join("\n").trim(), rows: null };
+        }
         if (t === "mariadb") {
           // MariaDB has no tree format: its table, with the measured r_ columns when analyzed
           return { text: null, rows: (await runner.query(`${analyze ? "ANALYZE" : "EXPLAIN"} ${text}`)) as Record<string, unknown>[] };
@@ -2448,7 +2530,7 @@ export class TypeormStudioAdapter {
       await runner.connect();
       if (transactional) await runner.startTransaction();
       try {
-        await runner.query(`EXPLAIN ${text}`, values);
+        await runner.query(`${this.dataSource.options.type === "oracle" ? ORACLE_EXPLAIN : "EXPLAIN "}${text}`, values);
       } finally {
         if (transactional && runner.isTransactionActive) await runner.rollbackTransaction().catch(() => undefined);
       }
@@ -2520,6 +2602,9 @@ function mssqlMessage(e: unknown): string {
 /** Most statements one Explain takes. */
 const MAX_EXPLAIN_STATEMENTS = 20;
 
+/** Puts the plan in a table of the session's own, and runs nothing. */
+const ORACLE_EXPLAIN = "EXPLAIN PLAN FOR ";
+
 /** SQLite's EXPLAIN QUERY PLAN rows (id, parent, detail) as an indented tree. */
 function sqlitePlanTree(rows: Record<string, unknown>[]): string {
   const children = new Map<number, Record<string, unknown>[]>();
@@ -2567,7 +2652,8 @@ function lintDiagnostic(sql: string, stmt: { text: string; from: number; to: num
   const start = stmt.from + stmt.leading;
   let from = stmt.from;
   let to = stmt.to;
-  const pos = Number(err.position ?? err.driverError?.position);
+  const offset = driver === "oracle" ? (err as { offset?: number }).offset ?? (err.driverError as { offset?: number } | undefined)?.offset : undefined; // from 0
+  const pos = offset === undefined ? Number(err.position ?? err.driverError?.position) : offset + 1 - ORACLE_EXPLAIN.length + "EXPLAIN ".length;
   if (pos > 0) {
     // Postgres positions are 1-based within "EXPLAIN <stmt>"
     from = start + Math.max(0, pos - 1 - "EXPLAIN ".length);
@@ -2623,7 +2709,7 @@ export function namedParameters(sql: string, driver = ""): { name: string; from:
     if (end > i) i = end;
     else if (sql.startsWith("::", i)) i += 2; // a cast
     else {
-      const m = sql[i] === ":" && !/[A-Za-z0-9_]/.test(sql[i - 1] ?? "") ? /^:([A-Za-z_][A-Za-z0-9_]*)/.exec(sql.slice(i, i + 200)) : null;
+      const m = sql[i] === ":" && !/[A-Za-z0-9_]/.test(sql[i - 1] ?? "") && !(driver === "oracle" && /^:(new|old)\./i.test(sql.slice(i, i + 5))) ? /^:([A-Za-z_][A-Za-z0-9_]*)/.exec(sql.slice(i, i + 200)) : null;
       if (m) out.push({ name: m[1], from: i, to: i + m[0].length });
       i += m ? m[0].length : 1;
     }

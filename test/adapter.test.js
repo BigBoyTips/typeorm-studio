@@ -935,11 +935,11 @@ test("the UI reads SQL by the same rules as the server", () => {
     return app.slice(start, app.indexOf("\n  }\n", start) + 5);
   }).join("\n");
   const ui = new Function("S", `${code}; return { skipSqlToken, sqlPieces };`);
-  const bits = ["'", '"', "`", "--", "\n", "#", "/*", "*/", "$$", "$a$", "$", "[", "]", "\\", "E", "e'", " ", "x", ";", "1"];
-  const words = [...bits, ";", ";", "\n", "\nGO\n", "\nDELIMITER $$\n", "\ndelimiter ;\n", "create trigger t begin ", "create function f() begin atomic ", "create proc p as ", " end", "case ", "select 1"];
+  const bits = ["q'", "q'[", "]'", "'", '"', "`", "--", "\n", "#", "/*", "*/", "$$", "$a$", "$", "[", "]", "\\", "E", "e'", " ", "x", ";", "1"];
+  const words = [...bits, ";", ";", "\n", "\n/\n", "begin ", "declare ", "create or replace trigger ", "\nGO\n", "\nDELIMITER $$\n", "\ndelimiter ;\n", "create trigger t begin ", "create function f() begin atomic ", "create proc p as ", " end", "case ", "select 1"];
   let seed = 7;
   const pick = (from) => from[(seed = (seed * 1103515245 + 12345) & 0x7fffffff) % from.length];
-  for (const driver of ["postgres", "cockroachdb", "mysql", "mariadb", "mssql", "better-sqlite3", "sqljs"]) {
+  for (const driver of ["postgres", "cockroachdb", "mysql", "mariadb", "mssql", "better-sqlite3", "sqljs", "oracle"]) {
     const { skipSqlToken, sqlPieces } = ui({ meta: { driver } });
     for (let n = 0; n < 400; n++) {
       const sql = Array.from({ length: 14 }, () => pick(bits)).join("");
@@ -3255,4 +3255,16 @@ test("SQLite: a script's open transaction is ended, and the application's own is
     if (runner.isTransactionActive) await runner.rollbackTransaction();
     await ds.query("UPDATE book SET pages = 10 WHERE id = 2");
   }
+});
+
+test("Oracle scripts: PL/SQL blocks go up to a line with a slash, and :new and :old are no parameters", () => {
+  const { namedParameters } = require("../dist/adapter");
+  const texts = (sql) => splitStatements(sql, "oracle").map((s) => s.text);
+  assert.deepEqual(texts("SELECT 1 FROM dual; SELECT 2 FROM dual;"), ["SELECT 1 FROM dual", "SELECT 2 FROM dual"]);
+  assert.deepEqual(texts("BEGIN a; b; END;\n/\nSELECT 1 FROM dual"), ["BEGIN a; b; END;", "SELECT 1 FROM dual"]);
+  assert.deepEqual(texts("-- a block\nDECLARE x NUMBER; BEGIN x := 4\n/ 2; END;"), ["-- a block\nDECLARE x NUMBER; BEGIN x := 4\n/ 2; END;"], "a division");
+  assert.deepEqual(texts("CREATE OR REPLACE TRIGGER t BEFORE INSERT ON b BEGIN x; END;\r\n/\r\nSELECT 1 FROM dual\r\n/"), ["CREATE OR REPLACE TRIGGER t BEFORE INSERT ON b BEGIN x; END;", "SELECT 1 FROM dual"]);
+  assert.deepEqual(texts("SELECT q'[it's; ]' FROM dual; SELECT q'!;'!' FROM dual"), ["SELECT q'[it's; ]' FROM dual", "SELECT q'!;'!' FROM dual"]);
+  assert.deepEqual(texts("CREATE TABLE t (a NUMBER); INSERT INTO t VALUES (1)"), ["CREATE TABLE t (a NUMBER)", "INSERT INTO t VALUES (1)"]);
+  assert.deepEqual(namedParameters("BEGIN :new.a := :old.a + :x; END;", "oracle").map((p) => p.name), ["x"]);
 });
