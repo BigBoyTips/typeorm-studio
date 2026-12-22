@@ -1,0 +1,188 @@
+import type { DataSource, QueryRunner } from "typeorm";
+import { logStudioOperation } from "./insights";
+
+/** One result: its columns in order, and its rows keyed by them. */
+export interface RawTable {
+  columns: string[];
+  rows: Record<string, unknown>[];
+  /** Rows returned, or rows changed by a statement that returns none. */
+  rowCount: number;
+}
+
+type Read = (value: unknown) => unknown;
+
+/**
+ * Rows read by position as objects. Two columns can have one name (`SELECT * FROM a JOIN b`): as
+ * plain objects the second would replace the first, so it is named `id (2)`.
+ */
+function tableOf(names: string[], rows: unknown[][], reads: (Read | undefined)[] = []): RawTable {
+  const taken = new Set(names);
+  const seen = new Set<string>();
+  const columns = names.map((name) => {
+    const base = name || "(no name)";
+    let unique = base;
+    for (let n = 2; seen.has(unique) || (unique !== name && taken.has(unique)); n++) unique = `${base} (${n})`;
+    seen.add(unique);
+    return unique;
+  });
+  return {
+    columns,
+    rows: rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, reads[i] ? reads[i]!(r[i]) : r[i]]))),
+    rowCount: rows.length,
+  };
+}
+
+/** Rows that are objects already, from a driver that can't return them by position. */
+function objectRows(records: unknown, affected: unknown): RawTable {
+  const list: unknown[] = Array.isArray(records) ? (Array.isArray(records[0]) ? (records[0] as unknown[]) : records) : [];
+  const rows = list.filter((r): r is Record<string, unknown> => !!r && typeof r === "object" && !Array.isArray(r));
+  return { columns: [...new Set(rows.flatMap((r) => Object.keys(r)))], rows, rowCount: rows.length || (typeof affected === "number" ? affected : 0) };
+}
+
+const pad = (n: number, width = 2) => String(n).padStart(width, "0");
+
+/** A date without a time, which drivers return as midnight somewhere: `offset` minutes from UTC, or the server's own zone. */
+const dateOnly = (offset: number | null): Read => (v) => {
+  if (!(v instanceof Date) || Number.isNaN(v.getTime())) return v;
+  if (offset === null) return `${pad(v.getFullYear(), 4)}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`;
+  const d = new Date(v.getTime() + offset * 60_000);
+  return `${pad(d.getUTCFullYear(), 4)}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+};
+
+/** The `timezone` option of the MySQL drivers: "local", "Z" or "+02:00". */
+function mysqlOffset(timezone: unknown): number | null {
+  if (timezone === "Z") return 0;
+  const m = /^([+-])(\d\d):?(\d\d)$/.exec(String(timezone ?? ""));
+  return m ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) : null;
+}
+
+const PG_DATE = 1082;
+const MYSQL_DATE = new Set([10, 14]);
+
+type Field = { name: string; dataTypeID?: number; columnType?: number; type?: number };
+type PgResult = { fields?: Field[]; rows?: unknown[]; rowCount?: number | null };
+
+/**
+ * Run one statement and read its rows by position, with the names of its columns. It goes through
+ * TypeORM's query runner, so the application's logger sees it; only while it runs, the connection,
+ * which is this runner's alone, asks its driver for arrays. SQLite has one connection for everyone,
+ * so there the statement is read directly.
+ */
+export async function runReadingColumns(ds: DataSource, runner: QueryRunner, text: string, values: unknown[]): Promise<RawTable[]> {
+  const t = ds.options.type;
+  const conn = (await runner.connect()) as { query?: (...args: unknown[]) => unknown; prepare?: (sql: string) => SqliteStatement } | undefined;
+  if (t === "better-sqlite3" && typeof conn?.prepare === "function") return [readSqlite(ds, runner, conn.prepare.bind(conn), text, values)];
+
+  let rows: unknown;
+  let fields: unknown;
+  const pg = /postgres|cockroach/.test(t);
+  const mysql = /mysql|mariadb/.test(t);
+  if ((pg || mysql) && typeof conn?.query === "function") {
+    const own = Object.getOwnPropertyDescriptor(conn, "query");
+    const original = conn.query;
+    const key = pg ? "text" : "sql";
+    let waiting = true;
+    conn.query = function (this: unknown, q: unknown, ...rest: unknown[]) {
+      const config = (typeof q === "string" ? { [key]: q } : q) as Record<string, unknown> | null;
+      // not a query that one of the application's subscribers sends on the way
+      if (!waiting || !config || typeof config !== "object" || config[key] !== text) return original.call(this, q, ...rest);
+      waiting = false;
+      const arrays = { ...config, ...(pg ? { rowMode: "array" } : { rowsAsArray: true }) };
+      const done = rest[rest.length - 1];
+      if (typeof done === "function") {
+        rest[rest.length - 1] = (err: unknown, r: unknown, f: unknown) => {
+          [rows, fields] = [r, f];
+          (done as (...a: unknown[]) => void)(err, r, f);
+        };
+        return original.call(this, arrays, ...rest);
+      }
+      const answer = original.call(this, arrays, ...rest);
+      if (answer && typeof (answer as Promise<unknown>).then === "function") return (answer as Promise<unknown>).then((r) => (rows = r));
+      return answer;
+    };
+    let result: { records?: unknown; affected?: number };
+    try {
+      result = (await runner.query(text, values, true)) as typeof result;
+    } finally {
+      if (own) Object.defineProperty(conn, "query", own);
+      else delete conn.query;
+    }
+    if (pg && rows) return (Array.isArray(rows) ? rows : [rows]).map((r: PgResult) => pgTable(r));
+    // CALL answers with [rows, rows, …, header] and as many lists of fields
+    if (mysql && Array.isArray(fields)) {
+      const offset = mysqlOffset((ds.options as { timezone?: unknown }).timezone);
+      const several = Array.isArray(fields[0]);
+      const sets = (several ? fields : [fields]) as (Field[] | undefined)[];
+      const tables = sets.flatMap((f, i) => {
+        const list = several ? (rows as unknown[])[i] : rows;
+        if (!Array.isArray(f) || !Array.isArray(list)) return [];
+        if (list.length && !Array.isArray(list[0])) return [objectRows(list, undefined)];
+        return [tableOf(f.map((x) => x.name), list as unknown[][], f.map((x) => (MYSQL_DATE.has(x.columnType ?? x.type ?? -1) ? dateOnly(offset) : undefined)))];
+      });
+      if (tables.length) return tables;
+    }
+    return [objectRows(result.records, result.affected)];
+  }
+  const r = (await runner.query(text, values, true)) as { records?: unknown; affected?: number };
+  return [objectRows(r.records, r.affected)];
+}
+
+function pgTable(r: PgResult): RawTable {
+  const fields = r.fields ?? [];
+  const table = tableOf(fields.map((f) => f.name), (r.rows ?? []) as unknown[][], fields.map((f) => (f.dataTypeID === PG_DATE ? dateOnly(null) : undefined)));
+  return fields.length ? { ...table, rowCount: table.rows.length || (r.rowCount ?? 0) } : { ...table, rows: [], rowCount: r.rowCount ?? 0 };
+}
+
+interface SqliteStatement {
+  reader: boolean;
+  columns(): { name: string }[];
+  raw(on: boolean): SqliteStatement;
+  safeIntegers?(on: boolean): SqliteStatement;
+  all(...values: unknown[]): unknown[];
+  run(...values: unknown[]): { changes: number };
+}
+
+function readSqlite(ds: DataSource, runner: QueryRunner, prepare: (sql: string) => SqliteStatement, text: string, given: unknown[]): RawTable {
+  const values = given.map((v) => (typeof v === "boolean" ? (v ? 1 : 0) : v));
+  const started = performance.now();
+  void ds.logger.logQuery(text, values, runner);
+  try {
+    let stmt = prepare(text);
+    let table: RawTable;
+    if (stmt.reader) {
+      const names = stmt.columns().map((c) => c.name);
+      stmt = stmt.raw(true);
+      // integers past 2^53 would be rounded
+      const read: Read = (v) => (typeof v === "bigint" && Number.isSafeInteger(Number(v)) ? Number(v) : v);
+      if (stmt.safeIntegers) stmt = stmt.safeIntegers(true);
+      table = tableOf(names, stmt.all(...values) as unknown[][], names.map(() => read));
+    } else table = { columns: [], rows: [], rowCount: stmt.run(...values).changes };
+    logStudioOperation(text, performance.now() - started, null);
+    return table;
+  } catch (e) {
+    void ds.logger.logQueryError(e as Error, text, values, runner);
+    logStudioOperation(text, performance.now() - started, (e as Error).message);
+    throw e;
+  }
+}
+
+type MssqlColumn = { name: string; type?: { declaration?: string } | (() => { declaration?: string }) };
+/** A result of the `mssql` package, read with `arrayRowMode`. */
+export type MssqlRecordset = unknown[] & { columns?: MssqlColumn[] | Record<string, MssqlColumn> };
+
+/** SQL Server has no date without a time either, nor a time without a date. */
+export function mssqlTable(set: MssqlRecordset, ds: DataSource): RawTable {
+  if (!Array.isArray(set.columns)) return objectRows([...set], undefined);
+  // TypeORM sets this to false unless the options say true
+  const utc = (ds.options as { options?: { useUTC?: boolean } }).options?.useUTC === true;
+  const time: Read = (v) => {
+    if (!(v instanceof Date)) return v;
+    const [h, m, s, ms] = utc ? [v.getUTCHours(), v.getUTCMinutes(), v.getUTCSeconds(), v.getUTCMilliseconds()] : [v.getHours(), v.getMinutes(), v.getSeconds(), v.getMilliseconds()];
+    return `${pad(h)}:${pad(m)}:${pad(s)}${ms ? "." + pad(ms, 3) : ""}`;
+  };
+  const reads = set.columns.map(({ type }) => {
+    const name = (type as { declaration?: string } | undefined)?.declaration;
+    return name === "date" ? dateOnly(utc ? 0 : null) : name === "time" ? time : undefined;
+  });
+  return tableOf(set.columns.map((c) => c.name), [...set] as unknown[][], reads);
+}

@@ -317,6 +317,17 @@ All notable changes to this project are listed here. The format follows
   protects spreadsheets from formulas is taken off again by an import. Pasting a copied NULL
   into a date or number no longer fails the save. An empty cell pasted from elsewhere is
   NULL in a column that allows it.
+- **SQL view: a result keeps every column.** Of two columns with one name, as in
+  `SELECT * FROM post JOIN user …`, only the last was shown. The second is now `id (2)`.
+  Columns are in the order asked for, a result without rows shows its columns, and a
+  MySQL `CALL` shows every result set.
+- **Values as they are.** PostgreSQL's `infinity` and `NaN` were shown as NULL, in tables too, and
+  couldn't be saved. In the SQL view a `date` was shown as a moment, in some time zones on the day before, a SQL Server
+  `time` with a date in 1970, and a large SQLite integer rounded.
+- **SQL view: scripts are split by each database's own rules.** PostgreSQL `E'\'…'` strings
+  and nested comments, MySQL `#` comments, `5--1` and an empty statement at the end, `[a;b]` on
+  SQL Server, and scripts with SQLite triggers or `BEGIN ATOMIC` functions gave errors.
+  `:name` works inside a PostgreSQL `ARRAY[…]`.
 
 ## [2.2.2] - 2026-12-20
 

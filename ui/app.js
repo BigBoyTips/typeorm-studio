@@ -4855,6 +4855,8 @@
   /* ================================================================ */
   let editor = null;
   let lastResult = null;
+  /** The columns of `lastResult` in order, when the reply says. */
+  let lastCols = null;
   /** Sort of the SQL result grid, done in the browser: { col, dir } or null for the statement's own order. */
   let sqlSort = null;
   /**
@@ -5113,33 +5115,56 @@
     input.select();
   }
   /**
+   * The offset after the string, quoted name, comment or $tag$ body that starts at `i`, or `i` when
+   * none does. The rules are the server's (src/sql-text.ts) and differ per database.
+   */
+  function skipSqlToken(sql, i) {
+    const pg = /postgres|cockroach/.test(S.meta.driver), my = /mysql|mariadb/.test(S.meta.driver), ms = S.meta.driver === "mssql";
+    const c = sql[i], next = sql[i + 1];
+    const after = (end, from) => { const at = sql.indexOf(end, from); return at < 0 ? sql.length : at + end.length; };
+    if (c === "-" && next === "-" && (!my || /^\s?$/.test(sql[i + 2] ?? ""))) return after("\n", i);
+    if (c === "#" && my) return after("\n", i);
+    if (c === "/" && next === "*") {
+      if (!pg && !ms) return after("*/", i + 2);
+      let depth = 1, j = i + 2;
+      while (j < sql.length && depth) {
+        const two = sql.slice(j, j + 2);
+        depth += two === "/*" ? 1 : two === "*/" ? -1 : 0;
+        j += two === "/*" || two === "*/" ? 2 : 1;
+      }
+      return j;
+    }
+    if (c === "'" || c === '"' || c === "`") {
+      const escapes = my ? c !== "`" : pg && c === "'" && /(^|[^\w$])e$/i.test(sql.slice(Math.max(0, i - 2), i));
+      let j = i + 1;
+      while (j < sql.length) {
+        if (sql[j] === c) { if (sql[j + 1] !== c) return j + 1; j += 2; }
+        else j += escapes && sql[j] === "\\" ? 2 : 1;
+      }
+      return sql.length;
+    }
+    if (c === "[" && /mssql|sqlite|sqljs/.test(S.meta.driver)) return after("]", i + 1);
+    if (c === "$" && pg && !/[\w$]/.test(sql[i - 1] ?? "")) {
+      const tag = /^\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$/.exec(sql.slice(i, i + 70));
+      if (tag) return after(tag[0], i + tag[0].length);
+    }
+    return i;
+  }
+  /**
    * The `:name` placeholders in a script, in order of first use: the same rules as the server's
    * namedParameters (not in strings, quoted names, comments, $$ blocks; not ::casts or x:y).
    */
   function sqlParamNames(sql) {
     const names = [];
-    let i = 0;
-    while (i < sql.length) {
-      const ch = sql[i], next = sql[i + 1];
-      if (ch === "-" && next === "-") { const nl = sql.indexOf("\n", i); i = nl < 0 ? sql.length : nl + 1; }
-      else if (ch === "/" && next === "*") { const end = sql.indexOf("*/", i + 2); i = end < 0 ? sql.length : end + 2; }
-      else if (ch === "'" || ch === '"' || ch === "`") {
-        let j = i + 1;
-        while (j < sql.length) {
-          if (sql[j] === ch) { if (sql[j + 1] === ch) j += 2; else break; }
-          else if (sql[j] === "\\" && ch !== '"') j += 2;
-          else j++;
-        }
-        i = j + 1;
-      } else if (ch === "[") { const end = sql.indexOf("]", i + 1); i = end < 0 ? sql.length : end + 1; }
-      else if (ch === "$") {
-        const tag = /^\$[A-Za-z_]*\$/.exec(sql.slice(i));
-        if (tag) { const end = sql.indexOf(tag[0], i + tag[0].length); i = end < 0 ? sql.length : end + tag[0].length; } else i++;
-      } else if (ch === ":") {
-        if (next === ":") { i += 2; continue; }
-        const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(sql.slice(i + 1));
-        if (m && !/[A-Za-z0-9_]/.test(sql[i - 1] ?? "")) { if (!names.includes(m[0])) names.push(m[0]); i += 1 + m[0].length; } else i++;
-      } else i++;
+    for (let i = 0; i < sql.length;) {
+      const end = skipSqlToken(sql, i);
+      if (end > i) i = end;
+      else if (sql.startsWith("::", i)) i += 2;
+      else {
+        const m = sql[i] === ":" && !/[A-Za-z0-9_]/.test(sql[i - 1] ?? "") ? /^:([A-Za-z_][A-Za-z0-9_]*)/.exec(sql.slice(i, i + 200)) : null;
+        if (m && !names.includes(m[1])) names.push(m[1]);
+        i += m ? m[0].length : 1;
+      }
     }
     return names;
   }
@@ -5170,6 +5195,24 @@
     place(pop, $("#sql-run"), { width: 340 });
     setTimeout(() => (inputs.find((i) => !i.value) || inputs[0]).focus(), 0);
   }
+  /** The text without comments, and with strings and quoted names emptied. */
+  function sqlCode(text) {
+    let out = "";
+    for (let i = 0; i < text.length;) {
+      const end = skipSqlToken(text, i);
+      out += end === i ? text[i] : /^(--|#|\/\*(?!M?!))/.test(text.slice(i, i + 4)) ? " " : "''";
+      i = Math.max(end, i + 1);
+    }
+    return out;
+  }
+  /** Whether a semicolon after this text belongs to the statement: in an SQLite trigger or a PostgreSQL BEGIN ATOMIC body. */
+  function insideBody(text) {
+    if (!/^\s*(?:create|--|\/\*)/i.test(text)) return false;
+    const code = sqlCode(text);
+    const body = /sqlite|sqljs/.test(S.meta.driver) ? /^\s*create\s+(temp(orary)?\s+)?trigger\b/i.test(code) && /\bbegin\b/i.test(code)
+      : /postgres|cockroach/.test(S.meta.driver) && /^\s*create\b[\s\S]*\bbegin\s+atomic\b/i.test(code);
+    return body && !/(;|\batomic|\bbegin)\s*end\s*$/i.test(code);
+  }
   /**
    * The statement around offset `at`: the text between the semicolons on either side, skipping
    * those inside quotes, quoted names, comments and Postgres $tag$ bodies. A cursor after the last
@@ -5178,27 +5221,15 @@
    */
   function statementAt(text, at) {
     const cuts = [];
-    for (let i = 0; i < text.length; i++) {
-      const c = text[i];
-      const skipTo = (end, from) => { const j = text.indexOf(end, from); return j < 0 ? text.length : j + end.length - 1; };
-      if (c === "-" && text[i + 1] === "-") i = skipTo("\n", i + 2);
-      else if (c === "#" && /mysql|mariadb/.test(S.meta.driver)) i = skipTo("\n", i + 1);
-      else if (c === "/" && text[i + 1] === "*") i = skipTo("*/", i + 2);
-      else if (c === "'" || c === '"' || c === "`") {
-        let j = i + 1;
-        // a doubled quote is an escaped quote; MySQL also takes a backslash
-        while (j < text.length && !(text[j] === c && text[j + 1] !== c)) j += text[j] === c || (text[j] === "\\" && c !== "`" && /mysql|mariadb/.test(S.meta.driver)) ? 2 : 1;
-        i = j;
-      } else if (c === "[" && /mssql|sqlserver/.test(S.meta.driver)) i = skipTo("]", i + 1);
-      else if (c === "$") {
-        const tag = /^\$[A-Za-z_]*\$/.exec(text.slice(i, i + 64));
-        if (tag) i = skipTo(tag[0], i + tag[0].length);
-      } else if (c === ";") cuts.push(i);
+    for (let i = 0; i < text.length;) {
+      const end = skipSqlToken(text, i);
+      if (end === i && text[i] === ";" && !insideBody(text.slice(cuts.length ? cuts[cuts.length - 1] + 1 : 0, i))) cuts.push(i);
+      i = Math.max(end, i + 1);
     }
     const bounds = [-1, ...cuts, text.length];
     const pieces = [];
     for (let k = 0; k + 1 < bounds.length; k++) pieces.push({ from: bounds[k] + 1, to: bounds[k + 1] });
-    const meaningful = (p) => text.slice(p.from, p.to).replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, "").trim() !== "";
+    const meaningful = (p) => sqlCode(text.slice(p.from, p.to)).trim() !== "";
     // the piece holding the cursor; a cursor right after a semicolon, with nothing more on its
     // line, belongs to the statement that semicolon ends
     let k = pieces.findIndex((p) => at >= p.from && at <= p.to);
@@ -5252,6 +5283,7 @@
         return;
       }
       lastResult = r.rows;
+      lastCols = r.columns || null;
       sqlSort = null;
       renderSqlGrid();
       $("#sql-status").textContent = `${r.rows.length ? plural(r.rows.length, "row") + (r.rows.length > 5000 ? " (showing 5,000)" : "") : "Done" + (r.rowCount ? ` · ${r.rowCount} affected` : "")} · ${r.durationMs} ms${scope}${params ? ` · ${plural(Object.keys(params).length, "parameter")}` : ""}`;
@@ -5290,7 +5322,7 @@
    */
   function chartPlan(rows) {
     if (!rows || rows.length < 2 || rows.length > 2000) return null;
-    const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+    const cols = columnsOf(rows, lastCols);
     const numeric = cols.filter((c) => rows.every((r) => r[c] === null || r[c] === undefined || numOf(r[c]) !== null) && rows.some((r) => numOf(r[c]) !== null));
     const x = cols.find((c) => !numeric.includes(c)) ?? (numeric.length > 1 ? numeric[0] : undefined);
     if (x === undefined) return null;
@@ -5399,12 +5431,14 @@
     const shown = 1000;
     const firstLine = (s) => { const t = s.replace(/\s+/g, " ").trim(); return t.length > 160 ? t.slice(0, 160) + "…" : t; };
     const withRows = r.results.filter((x) => x.rows.length);
-    lastResult = withRows.length ? withRows[withRows.length - 1].rows : null;
+    const kept = withRows[withRows.length - 1];
+    lastResult = kept ? kept.rows : null;
+    lastCols = kept ? columnsOf(kept.rows, kept.columns) : null;
     $("#sql-grid").replaceChildren();
     $("#sql-grid").classList.add("hidden");
     $("#sql-empty").classList.add("hidden");
     box.replaceChildren(...r.results.map((x, i) => {
-      const cols = [...new Set(x.rows.flatMap((row) => Object.keys(row)))];
+      const cols = columnsOf(x.rows, x.columns);
       const count = x.error ? "failed" : x.rows.length ? plural(x.rows.length, "row") + (x.rows.length > shown ? ` (showing ${shown.toLocaleString()})` : "") : x.rowCount ? `${plural(x.rowCount, "row")} affected` : "done";
       return el("section", { class: "sql-result-item" + (x.error ? " failed" : "") },
         el("div", { class: "sql-plan-head" },
@@ -5469,7 +5503,8 @@
       buttons.forEach((b) => (b.disabled = false));
     }
   }
-  const sqlCols = () => [...new Set(lastResult.flatMap((x) => Object.keys(x)))];
+  const columnsOf = (rows, columns) => (columns && columns.length ? columns : [...new Set(rows.flatMap((x) => Object.keys(x)))]);
+  const sqlCols = () => columnsOf(lastResult, lastCols);
   /** Numbers by value, other values by their text (numeric-aware), NULLs always last. */
   function compareValues(a, b) {
     const na = a === null || a === undefined, nb = b === null || b === undefined;
