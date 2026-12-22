@@ -14,12 +14,14 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   page.on("console", (m) => m.type() === "error" && !/Failed to load resource/.test(m.text()) && errors.push(m.text()));
   page.on("dialog", (d) => d.accept());
   // wait, then for as long as requests are still running: a slow machine needs more than the fixed time
-  let running = 0, lastRequest = 0;
-  page.on("request", () => { running++; lastRequest = Date.now(); });
-  for (const ended of ["requestfinished", "requestfailed"]) page.on(ended, () => { running--; lastRequest = Date.now(); });
+  const running = new Set();
+  let lastRequest = 0;
+  page.on("request", (r) => { running.add(r); lastRequest = Date.now(); });
+  for (const ended of ["requestfinished", "requestfailed"]) page.on(ended, (r) => { running.delete(r); lastRequest = Date.now(); });
   const settle = async (ms) => {
     await page.waitForTimeout(ms);
-    for (const end = Date.now() + 10_000; Date.now() < end && (running > 0 || Date.now() - lastRequest < 100); ) await page.waitForTimeout(25);
+    for (const end = Date.now() + 10_000; Date.now() < end && (running.size || Date.now() - lastRequest < 100); ) await page.waitForTimeout(25);
+    running.clear(); // one that never ends (a reply nobody reads) must not hold up every later step
   };
   let fails = 0;
   const step = async (name, fn) => {
@@ -32,6 +34,8 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   // rows in the page: the grid holds only those in view (plus a margin), between two spacer rows
   const rowCount = () => page.locator("#grid tbody tr[data-r]").count();
   const counter = () => page.textContent("#row-count");
+  // a table's link in the sidebar, by its exact name (the link also shows the row count)
+  const tableLink = (re) => page.locator("#tables a", { has: page.locator(".t-name", { hasText: re }) });
   const openView = async (view) => { await page.click("#more-btn"); await page.click(`#menu [data-view="${view}"]`); };
 
   await step("opens the first table with typed values and Prisma-style headers", async () => {
@@ -344,7 +348,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.fill("#popover textarea", "e2e mine");
     await page.keyboard.press("Enter");
     // someone else changes the same cell after it was loaded
-    await page.evaluate((tid) => fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure: "raw", sql: `UPDATE tag SET label = 'e2e theirs' WHERE id = ${Number(tid)}` }) }), tagId);
+    await page.evaluate((tid) => fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure: "raw", sql: `UPDATE tag SET label = 'e2e theirs' WHERE id = ${Number(tid)}` }) }).then((r) => r.json()), tagId);
     const asked = [];
     const listen = (d) => asked.push(d.message());
     page.on("dialog", listen);
@@ -767,16 +771,16 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/table=post_tags_tag/.test(page.url()), "first match opened: " + page.url());
     await page.fill("#tables-search", "");
     await page.keyboard.press("ArrowDown");
-    assert(await page.evaluate(() => document.activeElement?.textContent === "post"), "ArrowDown enters the list");
+    assert(await page.evaluate(() => document.activeElement?.querySelector(".t-name")?.textContent === "post"), "ArrowDown enters the list");
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
-    assert(await page.evaluate(() => document.activeElement?.textContent === "profile"), "arrows move");
+    assert(await page.evaluate(() => document.activeElement?.querySelector(".t-name")?.textContent === "profile"), "arrows move");
     await page.keyboard.press("Enter");
     await settle(500);
     assert(/table=profile/.test(page.url()), page.url());
     assert(await page.evaluate(() => document.activeElement?.matches("#tables a.active[aria-current=page]")), "focus stays on the opened table");
     await page.keyboard.press("End");
-    assert(await page.evaluate(() => document.activeElement?.textContent === "user"), "End");
+    assert(await page.evaluate(() => document.activeElement?.querySelector(".t-name")?.textContent === "user"), "End");
     await page.keyboard.press("Home");
     await page.keyboard.press("ArrowUp");
     assert(await page.evaluate(() => document.activeElement?.id === "tables-search"), "ArrowUp from the top goes back to search");
@@ -788,7 +792,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   await step("table menu (right-click in the sidebar): query in SQL, Visualizer, new tab, copy name", async () => {
     await go("#table=post&view=table");
     const pick = async (name, act) => {
-      await page.locator("#tables a", { hasText: new RegExp(`^${name}$`) }).click({ button: "right" });
+      await tableLink(new RegExp(`^${name}$`)).click({ button: "right" });
       await page.waitForSelector(`#menu [data-act="${act}"]`);
       assert(await page.evaluate(() => document.activeElement?.closest("#menu") !== null), "menu has focus");
       await page.click(`#menu [data-act="${act}"]`);
@@ -809,11 +813,11 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await pick("post_tags_tag", "copy-name");
     assert((await page.evaluate(() => navigator.clipboard.readText())) === "post_tags_tag", "copied");
     // keyboard: the context-menu key opens it on the focused table; Escape returns focus there
-    await page.locator("#tables a", { hasText: /^post$/ }).focus();
+    await tableLink(/^post$/).focus();
     await page.keyboard.press("Shift+F10");
     await page.waitForSelector('#menu [data-act="open"]');
     await page.keyboard.press("Escape");
-    assert(await page.evaluate(() => document.activeElement?.textContent === "post"), "focus back on the table");
+    assert(await page.evaluate(() => document.activeElement?.querySelector(".t-name")?.textContent === "post"), "focus back on the table");
     await go("#table=post&view=table");
   });
 
@@ -1041,6 +1045,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   });
 
   await step("visualizer: find a table or column", async () => {
+    if (!(await page.isVisible("#viz"))) await openView("visualizer");
     await page.click("#viz");
     await page.keyboard.press("Control+f");
     assert(await page.evaluate(() => document.activeElement.id === "viz-find"), "Ctrl+F focuses the find box");
@@ -1299,7 +1304,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.locator("#sql-grid").isVisible() && await page.locator("#sql-chart").isHidden(), "Table goes back");
   });
 
-  await step("SQL view: open a .sql file, drop one, download with Ctrl+S", async () => {
+  await step("SQL view: open a .sql file, drop one, download with Ctrl+Shift+S", async () => {
     const text = () => page.locator("#sql-editor .cm-content").innerText();
     await page.setInputFiles("#sql-file", { name: "top-posts.sql", mimeType: "application/sql", buffer: Buffer.from("SELECT title\nFROM post\nWHERE views > 700;") });
     await page.waitForFunction(() => /views > 700/.test(document.querySelector("#sql-editor .cm-content").innerText));
@@ -1309,7 +1314,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.locator("#sql-editor .cm-content").click();
     await page.keyboard.press("End");
     await page.keyboard.type(" -- edited");
-    const [dl] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("ControlOrMeta+s")]);
+    const [dl] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("ControlOrMeta+Shift+s")]);
     assert(dl.suggestedFilename() === "top-posts.sql", dl.suggestedFilename());
     assert(/WHERE views > 700; -- edited$/.test(fs.readFileSync(await dl.path(), "utf8")), "downloaded the editor text");
     // drop a file on the editor
@@ -1508,6 +1513,27 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/example-hash/.test(await cell(0).innerText()), "shown after the eye");
     await page.click('#grid thead [data-act="reveal"]');
     assert(!(await leaks()), "hidden again");
+    // the views that show values elsewhere mask them too
+    const popover = async () => { await page.waitForSelector("#popover:not(.hidden)"); await settle(300); return page.textContent("#popover"); };
+    const th = page.locator("#grid thead th", { has: page.locator('.name:text-is("passwordHash")') });
+    await th.hover();
+    await th.locator("button.stats").click();
+    await page.waitForSelector("#popover .cs-top");
+    assert(/••••••/.test(await popover()) && !(await leaks()), "column values");
+    await page.keyboard.press("Escape");
+    await cell(0).click({ button: "right" });
+    assert(/passwordHash = ••••••/.test(await page.textContent("#menu")) && !(await leaks()), "cell menu");
+    await page.keyboard.press("Escape");
+    for (const i of [0, 1]) await page.locator("#grid tbody td.rowsel").nth(i).click();
+    await page.click("#compare-btn");
+    assert(/••••••/.test(await popover()) && !(await leaks()), "comparing rows");
+    await page.keyboard.press("Escape");
+    for (const i of [0, 1]) await page.locator("#grid tbody td.rowsel").nth(i).click();
+    await cell(0).click();
+    await page.keyboard.press("Delete");
+    await page.click("#review-btn");
+    assert(/••••••→NULL/.test(await popover()) && !(await leaks()), "review: " + (await page.textContent("#popover")));
+    await page.locator("#popover button", { hasText: "Discard all" }).click();
     await go("#table=post&view=table&join=author.passwordHash");
     assert(!(await leaks()) && (await page.locator('#grid thead th.joined [data-act="reveal"]').count()) === 1, "masked as a joined column too");
     await go("#table=post&view=table&join=");
@@ -2100,6 +2126,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
 
   await step("foreign keys: the tooltip and the row preview name the referenced row", async () => {
     await go("#table=post&view=table");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]"); // an empty Console
     const a = await colIndex("authorId");
     const td = cell(0, a);
     const id = (await td.textContent()).trim();
@@ -2249,8 +2276,6 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.locator("#app.drawer-open").count() === 0 && (await page.textContent("#table-title")) === "tag", "closed on navigation");
   });
 
-  console.log("page errors:", errors);
-  console.log(fails || errors.length ? `${fails} FAILED` : "ALL PASSED");
   const objectCode = () => page.evaluate(() => document.querySelector("#ob-code .cm-content")?.innerText || "");
   const typeSql = async (sql) => { await page.click("#ob-code .cm-content"); await page.keyboard.press("Control+A"); await page.evaluate((t) => navigator.clipboard.writeText(t), sql); await page.keyboard.press("Control+V"); };
 
@@ -2374,6 +2399,21 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Escape");
   });
 
+  await step("panels never print a missing part as the text null", async () => {
+    await go("#table=post");
+    await page.click("#insert-btn");
+    await page.click("#grid tbody tr.new td[data-c='3']");
+    await settle(600);
+    if (!(await page.isVisible("#row-panel"))) await page.click("#preview-btn");
+    await page.waitForSelector("#rp-head .rp-title");
+    assert(!/null|\[object/.test(await page.textContent("#rp-head")), await page.textContent("#rp-head"));
+    await page.keyboard.press("Escape");
+    await page.click("#columns-btn");
+    assert(!/null|\[object/.test(await page.textContent("#menu")), await page.textContent("#menu"));
+    await page.keyboard.press("Escape");
+    await page.click("#discard-btn");
+  });
+
   await step("keyboard shortcuts: ? opens the list, but not while typing", async () => {
     await go("#table=post");
     await page.waitForSelector("#grid-wrap");
@@ -2409,6 +2449,8 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.setViewportSize({ width: 1440, height: 860 });
   });
 
+  console.log("page errors:", errors);
+  console.log(fails || errors.length ? `${fails} FAILED` : "ALL PASSED");
   await browser.close();
   process.exit(fails || errors.length ? 1 : 0);
 })();
