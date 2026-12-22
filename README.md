@@ -57,7 +57,8 @@ edits and filters them as ObjectIds.
 - **Sidebar**: a schema picker (each schema with its number of tables) and a
   searchable table list with each table's row count. You can collapse and resize it. The **⋯** button at the top switches between the Studio views
   (Tables, Visualizer, Objects, Console, SQL, Queries). The sun or moon button at the
-  bottom switches between the light and dark theme.
+  bottom switches between the light and dark theme, and **Compact rows** in the
+  **⋯** menu makes the grid's rows shorter (30 px instead of 40) to fit more on screen.
 - **Toolbar**: sidebar toggle, row search that expands in place, filter menu,
   **Insert row** and refresh. Context buttons appear when needed:
   - **Save N rows** and **Discard edits** while you have pending edits;
