@@ -1486,6 +1486,58 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("date editor: opening one changes nothing, milliseconds are kept, half a date isn't NULL", async () => {
+    const api = (body) => page.evaluate(async (b) => (await (await fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) })).json()).result, body);
+    // 01:30 the second time that night: the clocks went back at 02:00
+    const at = "2024-11-03T06:30:00.123Z";
+    const row = (await api({ procedure: "query", table: "Post", pageIndex: 0, pageSize: 1 })).rows[0];
+    const now = async () => (await api({ procedure: "query", table: "Post", pageIndex: 0, pageSize: 1 })).rows[0].createdAt;
+    const put = (createdAt) => api({ procedure: "update", table: "Post", updates: [{ row: { id: row.id }, changes: { createdAt } }] });
+    await put(at);
+    const zctx = await browser.newContext({ timezoneId: "America/New_York", viewport: { width: 1400, height: 800 } });
+    try {
+      const zp = await zctx.newPage();
+      await zp.goto(BASE + "#table=post&view=table");
+      await zp.waitForSelector("#grid tbody tr[data-r]");
+      const heads = await zp.$$eval("#grid thead th", (ths) => ths.map((th) => th.textContent));
+      const cellAt = zp.locator(`#grid td[data-r="0"][data-c="${heads.findIndex((h) => h.includes("createdAt")) - 1}"]`);
+      const input = zp.locator('#popover input[type="datetime-local"]');
+      const dirty = () => zp.locator("#save-btn").isVisible();
+      await cellAt.dblclick();
+      assert((await input.inputValue()) === "2024-11-03T01:30:00.123", await input.inputValue());
+      await input.press("Enter");
+      assert(!(await dirty()), "opened and confirmed");
+      await cellAt.dblclick();
+      await zp.click("#row-count");
+      assert(!(await dirty()), "opened and left");
+
+      await cellAt.dblclick();
+      await input.press("Backspace"); // one part of the date
+      await input.press("Enter");
+      assert(/Enter the whole date and time/.test(await zp.textContent("#popover #field-err")), "says what is wrong");
+      await input.press("Escape");
+      assert(!(await dirty()), "nothing staged");
+
+      await cellAt.dblclick();
+      await input.fill("2024-11-04T01:31:00.123");
+      await input.press("Enter");
+      await zp.click("#save-btn");
+      await zp.waitForSelector("#save-btn", { state: "hidden" });
+      assert((await now()) === "2024-11-04T06:31:00.123Z", "with its milliseconds: " + (await now()));
+
+      // a new row's default stays the default
+      await zp.click("#insert-btn");
+      const views = zp.locator(`#grid td[data-r="0"][data-c="${heads.findIndex((h) => h.includes("views")) - 1}"]`);
+      const before = await views.textContent();
+      await views.dblclick();
+      await zp.locator("#popover input").press("Enter");
+      assert((await views.textContent()) === before, `${before} → ${await views.textContent()}`);
+    } finally {
+      await zctx.close();
+      await put(row.createdAt);
+    }
+  });
+
   await step("a link without a table reopens the last table", async () => {
     await go("#table=tag&view=table");
     await page.goto("about:blank");

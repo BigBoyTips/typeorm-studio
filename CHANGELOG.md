@@ -303,6 +303,11 @@ All notable changes to this project are listed here. The format follows
   loop is refused.
 - Single-table inheritance: a row added to the parent entity's table gets the type entered
   in its type column. It was stored as the parent type before.
+- **Opening a date and closing the editor again changes nothing.** The editor left out the
+  milliseconds, so confirming or clicking away staged a change, and editing the minute lost
+  them. It could also move a time by an hour in the night the clocks go back, and turned
+  years before 1000 into NULL. A half-cleared date is now an error instead of NULL.
+- New rows: opening a cell and leaving it untouched keeps its default value.
 
 ## [2.2.2] - 2026-12-20
 
