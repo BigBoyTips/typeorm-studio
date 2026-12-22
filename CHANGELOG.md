@@ -401,6 +401,10 @@ All notable changes to this project are listed here. The format follows
 - With Studio open in two tabs, saving a view in one deleted the views saved in the other since it was
   opened. Column widths, hidden, pinned and joined columns and the diagram's layout had the same problem.
 - What you type into a view, function or trigger while it is being saved stays in the editor; it was dropped.
+- **A save could be reported as failed although it was stored.** Studio read each saved row back over a
+  connection of its own, thousands at once after an import. With a small pool that has a time limit, some
+  of these failed, and saving again added every row twice. Meanwhile the application waited for a
+  connection. Rows are now read back within the save's own transaction, many with one query.
 
 ## [2.2.2] - 2026-12-20
 

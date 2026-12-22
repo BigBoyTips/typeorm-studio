@@ -1,6 +1,6 @@
 import { ExactJson, readJson, sentJson } from "./exact-json";
 import { isExactMoment, jsonArrayText, parsePgArray, pgMoment, quoteNumbers } from "./pg-array";
-import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTableForeignKey, DataSource, EntityMetadata, ObjectLiteral, QueryRunner, SelectQueryBuilder, WhereExpressionBuilder } from "typeorm";
+import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTableForeignKey, DataSource, EntityManager, EntityMetadata, ObjectLiteral, QueryRunner, SelectQueryBuilder, WhereExpressionBuilder } from "typeorm";
 import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
 import type { RelationMetadata } from "typeorm/metadata/RelationMetadata";
 import type {
@@ -1279,15 +1279,18 @@ export class TypeormStudioAdapter {
   async count(tables?: string[]): Promise<Record<string, number>> {
     const out: Record<string, number> = {};
     const metas = this.dataSource.entityMetadatas.filter((m) => !tables || tables.includes(this.ids.of(m)));
-    await Promise.all(
-      metas.map(async (m) => {
+    const next = metas.values();
+    // two at a time: the application needs connections too
+    const work = async () => {
+      for (const m of next) {
         try {
           out[this.ids.of(m)] = await this.primary((runner) => this.reader().setQueryRunner(runner).from(m.target, ALIAS).getCount());
         } catch {
           out[this.ids.of(m)] = -1;
         }
-      }),
-    );
+      }
+    };
+    await Promise.all([work(), work()]);
     return out;
   }
 
@@ -1662,10 +1665,30 @@ export class TypeormStudioAdapter {
     return true;
   }
 
-  private async reload(m: EntityMetadata, pkRow: Record<string, unknown>) {
-    const qb = this.baseSelect(m).withDeleted();
-    qb.andWhere(...this.keyCondition(m, pkRow));
-    return this.hydrate(m, await this.primary((r) => qb.setQueryRunner(r).getRawOne()));
+  /**
+   * The rows just written, as they are now, in the order of `keys`. Read within the transaction that wrote
+   * them: on its connection, so that the application doesn't have to wait for one, and before it is over, so
+   * that a save never fails after it was stored.
+   */
+  private async readBack(em: EntityManager, m: EntityMetadata, keys: Record<string, unknown>[]): Promise<Record<string, unknown>[]> {
+    const read = () => this.baseSelect(m).withDeleted().setQueryRunner(em.queryRunner!);
+    const found = new Map<string, Record<string, unknown>>();
+    const [c] = m.primaryColumns;
+    const text = (row: Record<string, unknown>) => String(row[c.databaseName]);
+    if (m.primaryColumns.length === 1 && keys.length > 1) {
+      // several at once where a key has one spelling; the others are read by themselves below
+      const plain = keys.map((k) => this.coerce(c, k[c.databaseName])).filter((v) => typeof v === "number" || typeof v === "string" || typeof v === "bigint");
+      for (let i = 0; i < plain.length; i += 500) {
+        const qb = read().andWhere(`${this.ref(c.databaseName)} IN (:...pks)`, { pks: plain.slice(i, i + 500).map((v) => this.persist(c, v)) });
+        for (const raw of await qb.getRawMany()) {
+          const row = this.hydrate(m, raw);
+          found.set(text(row), row);
+        }
+      }
+    }
+    const out: Record<string, unknown>[] = [];
+    for (const k of keys) out.push(found.get(text(k)) ?? this.hydrate(m, await read().andWhere(...this.keyCondition(m, k)).getRawOne()));
+    return out;
   }
 
   private assertWritable(m: EntityMetadata) {
@@ -1676,7 +1699,7 @@ export class TypeormStudioAdapter {
     const m = this.meta(table);
     this.assertWritable(m);
     assertSaved(m.columns, rows, "insert");
-    const inserted = await this.dataSource.transaction(async (em) => {
+    const saved = await this.dataSource.transaction(async (em) => {
       const out: Record<string, unknown>[] = [];
       const taken: Record<string, unknown>[] = [];
       await this.assertGeometry(em, m, rows);
@@ -1717,9 +1740,9 @@ export class TypeormStudioAdapter {
         out.push(pkRow);
       }
       if (taken.length) throw new RowExists(m.name, taken);
-      return out;
+      return this.readBack(em, m, out);
     });
-    return { rows: await Promise.all(inserted.map((pk) => this.reload(m, pk))) };
+    return { rows: saved };
   }
 
   /**
@@ -1731,7 +1754,7 @@ export class TypeormStudioAdapter {
     const m = this.meta(table);
     this.assertWritable(m);
     assertSaved(m.columns, updates.map((u) => u.changes), "update");
-    await this.dataSource.transaction(async (em) => {
+    const saved = await this.dataSource.transaction(async (em) => {
       const repo = em.getRepository(m.target);
       const conflicts: string[] = [];
       await this.assertGeometry(em, m, updates.map((u) => u.changes));
@@ -1780,14 +1803,15 @@ export class TypeormStudioAdapter {
         }
         await place?.();
       }
+      const keys = updates.map((u) => {
+        // primary key may itself have been edited
+        const pk: Record<string, unknown> = {};
+        for (const c of m.primaryColumns) pk[c.databaseName] = c.databaseName in u.changes ? u.changes[c.databaseName] : u.row[c.databaseName];
+        return pk;
+      });
+      return this.readBack(em, m, keys);
     });
-    const keys = updates.map((u) => {
-      // primary key may itself have been edited
-      const pk: Record<string, unknown> = {};
-      for (const c of m.primaryColumns) pk[c.databaseName] = c.databaseName in u.changes ? u.changes[c.databaseName] : u.row[c.databaseName];
-      return pk;
-    });
-    return { rows: await Promise.all(keys.map((k) => this.reload(m, k))) };
+    return { rows: saved };
   }
 
   async delete(table: string, rows: Record<string, unknown>[], asLoaded = false) {

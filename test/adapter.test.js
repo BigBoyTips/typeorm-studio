@@ -268,6 +268,31 @@ test("rejects unknown columns and entities (no SQL injection through identifiers
   await assert.rejects(call({ procedure: "query", table: "sqlite_master", pageIndex: 0, pageSize: 5 }), /Unknown entity/);
 });
 
+test("a save reads its rows back on its own connection, in the order they were sent", async () => {
+  // one more connection per row kept the application waiting, and one that couldn't be had reported a stored save as failed
+  const create = ds.createQueryRunner;
+  let runners = 0;
+  ds.createQueryRunner = function (...args) {
+    runners++;
+    return create.apply(this, args);
+  };
+  try {
+    const titles = Array.from({ length: 1100 }, (_, i) => `back ${i}`);
+    const { rows } = await call({ procedure: "insert", table: "Book", rows: titles.map((title, i) => ({ title, pages: i })) });
+    assert.deepEqual(rows.map((r) => r.title), titles);
+    assert.ok(runners <= 2, `an insert took ${runners} connections`);
+    runners = 0;
+    const some = [rows[700], rows[3], rows[3], rows[1099]];
+    const updated = await call({ procedure: "update", table: "Book", updates: some.map((r) => ({ row: { id: r.id }, changes: { title: `${r.title}!` } })) });
+    assert.deepEqual(updated.rows.map((r) => [r.id, r.title, r.pages]), some.map((r) => [r.id, `${r.title}!`, r.pages]));
+    assert.ok(runners <= 2, `an update took ${runners} connections`);
+  } finally {
+    delete ds.createQueryRunner;
+    await ds.createQueryBuilder().delete().from("Book").where("title LIKE 'back %'").execute();
+  }
+  assert.equal(ds.createQueryRunner, create);
+});
+
 test("insert through FK column, update, set relation null, delete", async () => {
   const ins = await call({ procedure: "insert", table: "Book", rows: [{ title: "New", pages: "12", authorId: "2" }] });
   const row = ins.rows[0];
