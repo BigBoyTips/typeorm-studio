@@ -63,6 +63,22 @@ export async function namingRow<T>(work: (busy: { at?: SentRow }) => Promise<T>)
   }
 }
 
+/** Whether MySQL stored a smaller number or less text than it was given, or nothing of it. */
+function clipped({ name, group }: { name: string; group: string }, scale: number, v: unknown, now: unknown, gone: boolean): boolean {
+  if (gone) return true; // its key is another now
+  if (name === "year") return Number(now) === 0 && Number(v) !== 0;
+  if (group === "numeric") {
+    const [a, b] = [Number(v), Number(now)];
+    return Number.isFinite(a) && now !== null && Math.abs(a) - Math.abs(b) > (/^(float|double|real)$/.test(name) ? Math.abs(a) * 1e-4 : scale ? 10 ** -scale : 0);
+  }
+  if (typeof v !== "string" || typeof now !== "string") return false;
+  if (group === "enum") return now === "" && v !== "";
+  if (group === "time") return /^-?838:59:59/.test(now) && !v.includes("838:59:59");
+  if (!/char|text/.test(name)) return false;
+  if (now.length < v.length && v.startsWith(now)) return v.slice(now.length).trim() !== ""; // CHAR has no spaces at its end
+  return /[^\x00-\x7f]/.test(v) && now.length <= v.length && [...now].some((ch, i) => ch === "?" && !["?", undefined].includes([...v][i]));
+}
+
 /** A number written without an exponent or needless zeros: "1.50e3" is "1500". Nothing for what is no number, or a huge one. */
 export function plainNumber(text: string): string | undefined {
   const m = /^\s*([-+]?)(\d*)\.?(\d*)(?:e([-+]?\d+))?\s*$/i.exec(text);
@@ -2156,8 +2172,8 @@ export class TypeormStudioAdapter {
       this.assertFits(m, rows, "rows", busy);
       this.assertFits(m, changes, "updates", busy);
       return this.transaction(async (em) => ({
-        inserted: rows.length ? this.assertKept(m, rows, await this.insertRows(em, m, rows, busy, existing), "rows", busy) : [],
-        updated: updates.length ? this.assertKept(m, changes, await this.updateRows(em, m, updates, busy), "updates", busy) : [],
+        inserted: rows.length ? await this.assertKept(em, m, rows, await this.insertRows(em, m, rows, busy, existing), "rows", busy) : [],
+        updated: updates.length ? await this.assertKept(em, m, changes, await this.updateRows(em, m, updates, busy), "updates", busy) : [],
         affected: deletes.length ? await this.deleteRows(em, m, deletes, asLoaded === true) : 0,
       }));
     });
@@ -2187,9 +2203,11 @@ export class TypeormStudioAdapter {
     busy.at = undefined;
   }
 
-  /** Refuse what SQL Server stores as "?" without a word: characters that aren't in the code page of a varchar column. */
-  private assertKept(m: EntityMetadata, sent: Record<string, unknown>[], stored: Record<string, unknown>[], from: SentRow["in"], busy: { at?: SentRow }) {
+  /** Refuse what the database stores as something else without a word: see assertNotClipped() for MySQL. */
+  private async assertKept(em: EntityManager, m: EntityMetadata, sent: Record<string, unknown>[], stored: Record<string, unknown>[], from: SentRow["in"], busy: { at?: SentRow }) {
+    if (/mysql|mariadb/.test(this.dataSource.options.type)) await this.assertNotClipped(em, m, sent, stored, from, busy);
     if (this.dataSource.options.type !== "mssql") return stored;
+    // SQL Server stores "?" for characters that aren't in the code page of a varchar column
     for (const c of m.columns) {
       if (c.transformer || !/^((var)?char|text)$/.test(columnType(c).name)) continue;
       sent.forEach((row, i) => {
@@ -2204,6 +2222,24 @@ export class TypeormStudioAdapter {
       });
     }
     return stored;
+  }
+
+  /** A server that isn't in strict mode cuts text to the column's length, makes 300 a 127 in a TINYINT, and a value that an enum doesn't have empty. */
+  private async assertNotClipped(em: EntityManager, m: EntityMetadata, sent: Record<string, unknown>[], stored: Record<string, unknown>[], from: SentRow["in"], busy: { at?: SentRow }) {
+    let lax: boolean | undefined;
+    for (const c of m.columns.filter((x) => !x.transformer)) {
+      for (const [index, row] of sent.entries()) {
+        const v = row[c.databaseName];
+        const now = stored[index]?.[c.databaseName];
+        if (v === undefined || v === null || !clipped(columnType(c), Number(c.scale ?? 0), v, now, c.isPrimary && !stored[index])) continue;
+        // in strict mode the server refuses these itself: then a trigger or a listener of the application changed it
+        lax ??= !/STRICT_(ALL|TRANS)_TABLES/.test(String(((await em.query("SELECT @@SESSION.sql_mode AS mode")) as { mode: string }[])[0]?.mode));
+        if (!lax) return;
+        busy.at = { in: from, index };
+        const text = String(v), kept = now === undefined ? "something else" : `"${String(now).slice(0, 60)}"`;
+        throw new StudioError(`"${text.length > 60 ? text.slice(0, 60) + "…" : text}" doesn't fit in ${c.databaseName}: this server, which is not in strict mode, stores ${kept}`);
+      }
+    }
   }
 
   /**

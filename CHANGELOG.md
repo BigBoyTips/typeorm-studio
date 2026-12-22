@@ -551,6 +551,9 @@ All notable changes to this project are listed here. The format follows
 - **SQL Server: milliseconds in a `datetime` column are kept.** Saving 13:30:15.997 stored 13:30:15.000, undoing an
   edit put the old value back without them, and a filter by a value that has them found nothing. A row whose key has
   milliseconds can be edited and deleted.
+- **MySQL and MariaDB without strict mode**: such a server cuts text to its column's length, stores 300 as 127 in a
+  `tinyint` and empties a value that an enum doesn't have, and calls it done. Studio now refuses the save, and says
+  what would have been stored.
 
 ## [2.2.2] - 2026-12-20
 

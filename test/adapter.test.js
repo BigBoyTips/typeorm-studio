@@ -3913,3 +3913,37 @@ test("milliseconds are stored, shown, filtered by and undone", async () => {
     await own.destroy();
   }
 });
+
+test("a server that isn't in strict mode doesn't store a part of a value", { skip: !/mysql|mariadb/.test(DB) }, async () => {
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioLax", tableName: "studio_lax", columns: {
+    code: { type: "varchar", length: 5, primary: true }, name: { type: "varchar", length: 5, nullable: true }, pad: { type: "char", length: 5, nullable: true }, n: { type: "tinyint", nullable: true },
+    price: { type: "decimal", precision: 5, scale: 2, nullable: true }, size: { type: "enum", enum: ["s", "m"], nullable: true }, slug: { type: "varchar", length: 50, nullable: true },
+  } })], synchronize: true }).initialize();
+  try {
+    own.driver.pool.on("connection", (c) => c.query("SET sql_mode = ''"));
+    await own.query("SET sql_mode = ''");
+    const run = createStudioDispatcher(own);
+    const save = async (request) => { const r = await run({ procedure: "save", table: "StudioLax", ...request }); return r.ok ? r.result : r.error; };
+    const fine = await save({ rows: [{ code: "a", name: "abcde", pad: "ab  ", n: 127, price: "1.005", size: "m" }] });
+    assert.deepEqual(fine.inserted?.map((r) => [r.name, r.pad, r.n, r.price, r.size]), [["abcde", "ab", 127, "1.01", "m"]], fine.message);
+    for (const [changes, stores] of [[{ name: "abcdef" }, "abcde"], [{ n: 300 }, "127"], [{ n: "-300" }, "-128"], [{ price: "12345.6" }, "999.99"], [{ size: "xl" }, ""]]) {
+      const [[column, value]] = Object.entries(changes);
+      for (const [request, at] of [[{ rows: [{ code: "b" }, { code: "c", ...changes }] }, { in: "rows", index: 1 }], [{ updates: [{ row: { code: "a" }, changes }] }, { in: "updates", index: 0 }]]) {
+        const { message, at: where } = await save(request);
+        assert.equal(message, `"${value}" doesn't fit in ${column}: this server, which is not in strict mode, stores "${stores}"`);
+        assert.deepEqual(where, at);
+      }
+    }
+    assert.match((await save({ rows: [{ code: "abcdef" }] })).message, /"abcdef" doesn't fit in code/);
+    assert.deepEqual(await own.query("SELECT code, name, n, price, size FROM studio_lax"), [{ code: "a", name: "abcde", n: 127, price: "1.01", size: "m" }], "nothing of these is stored");
+    // what a trigger of the application makes shorter is no loss where the server is strict
+    await own.query("CREATE TRIGGER studio_lax_slug BEFORE INSERT ON studio_lax FOR EACH ROW SET NEW.slug = LEFT(NEW.slug, 3)");
+    for (const c of await Promise.all([1, 2, 3].map(() => own.driver.obtainMasterConnection()))) { await new Promise((ok) => c.query("SET sql_mode = 'STRICT_ALL_TABLES'", ok)); c.release(); }
+    own.driver.pool.removeAllListeners("connection");
+    const strict = await save({ rows: [{ code: "d", slug: "abcdef" }] });
+    assert.equal(strict.inserted?.[0].slug, "abc", strict.message);
+  } finally {
+    await own.query("DROP TABLE studio_lax");
+    await own.destroy();
+  }
+});
