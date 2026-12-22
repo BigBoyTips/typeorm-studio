@@ -359,6 +359,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("ControlOrMeta+Enter");
     await page.waitForSelector(".sql-params");
     assert((await page.inputValue('.sql-params [data-name="n"]')) === "2", "remembered");
+    await page.waitForFunction(() => document.activeElement?.closest(".sql-params")); // the form takes focus just after it opens
     await page.keyboard.press("Escape");
     assert(!(await page.locator(".sql-params").count()), "Esc closes");
   });
