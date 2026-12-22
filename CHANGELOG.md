@@ -435,6 +435,9 @@ All notable changes to this project are listed here. The format follows
 - **Sample rows save.** Generated values fit the column: times, years, small numbers and decimals, PostgreSQL's
   arrays, ranges, intervals, networks, bits and shapes, and SQL Server's GUIDs used to get words or numbers
   the database refuses, and then no row was saved. A type Studio can't make up is left empty.
+- **"TypeORM find() code" finds the rows the table shows.** A filter by day compared with one moment of it,
+  `today` became an invalid date, and "doesn't contain" lost the rows without a value. "Is not one of", "is
+  between", "is empty" and deleted rows are included now, instead of a comment or nothing.
 
 ## [2.2.2] - 2026-12-20
 

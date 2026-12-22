@@ -1827,6 +1827,39 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await page.evaluate(() => navigator.clipboard.readText())) === code, "copied as shown");
   });
 
+  await step("the find() call finds the rows the table shows: days, ranges, lists and empty values", async () => {
+    const code = async (filters, more = "") => {
+      const filter = { kind: "FilterGroup", id: "root", after: "and", filters: filters.map(([column, operator, value], i) => ({ kind: "ColumnFilter", id: `f${i}`, column, operator, value, after: "and" })) };
+      await go(`#table=post&view=table&filter=${encodeURIComponent(JSON.stringify(filter))}${more}`);
+      await page.click("#export-btn");
+      await page.click("#find-code-item");
+      const text = await page.textContent("#find-code");
+      await page.keyboard.press("Escape");
+      return text;
+    };
+    const day = 'And(MoreThanOrEqual(new Date("2026-01-05T00:00:00")), LessThan(new Date("2026-01-06T00:00:00")))';
+    for (const [filters, want] of [
+      [[["createdAt", "=", "2026-01-05"]], `createdAt: ${day}`],
+      [[["createdAt", "in", "2026-01-05"]], `createdAt: ${day}`],
+      [[["createdAt", ">", "2026-01-05"]], 'createdAt: MoreThanOrEqual(new Date("2026-01-06T00:00:00"))'],
+      [[["createdAt", "!=", "2026-01-05"]], 'createdAt: Or(LessThan(new Date("2026-01-05T00:00:00")), MoreThanOrEqual(new Date("2026-01-06T00:00:00")))'],
+      [[["views", "between", "10..20"]], "views: And(MoreThanOrEqual(10), LessThanOrEqual(20))"],
+      [[["views", "between", ["10", ""]]], "views: MoreThanOrEqual(10)"],
+      [[["views", "not in", "1,2"]], "views: Not(In([1, 2]))"],
+      [[["views", "=", "5"], ["views", "<", "9"]], "views: And(Equal(5), LessThan(9))"],
+      [[["body", "not in", "a,b"]], 'body: Or(IsNull(), Not(In(["a", "b"])))'],
+      [[["body", "not contains", "a"]], 'body: Or(IsNull(), Not(ILike("%a%")))'],
+      [[["body", "is empty", null]], 'body: Or(IsNull(), Equal(""))'],
+      [[["body", "is not empty", null]], 'body: Not("")'],
+    ]) {
+      const got = await code(filters);
+      assert(got.includes(want) && !got.includes("not included"), `${JSON.stringify(filters)}: want ${want} in\n${got}`);
+    }
+    assert((await code([["createdAt", ">", "today-7d"]])).includes('// "today-7d" is written as the date it means now'), "says that a relative date is fixed");
+    const comment = await code([["views", ">", "1"]], `&search=${encodeURIComponent("one\ntwo")}`);
+    assert(comment.includes('// Search "one two" not included'), "a comment stays one line:\n" + comment);
+  });
+
   await step("auto-refresh picks up rows added elsewhere, pauses while editing, then turns off", async () => {
     await go("#table=tag&view=table");
     const api = (body) => page.evaluate(async (b) => (await (await fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) })).json()), body);

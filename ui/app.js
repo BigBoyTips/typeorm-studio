@@ -3395,6 +3395,29 @@
     place(m, $("#export-btn"), { width: 300 });
   }
   /* ---------- the open table as TypeORM code ---------- */
+  /** What src/relative-date.ts makes of `today-7d` or `now+2h`: { date, day } (day: it names a whole one), or null. */
+  function relativeMoment(text) {
+    const m = /^\s*(now|today|yesterday|tomorrow)\s*(?:([+-])\s*(\d{1,6})\s*([a-z]+))?\s*$/i.exec(text);
+    if (!m) return null;
+    const date = new Date(), base = m[1].toLowerCase();
+    if (base !== "now") date.setHours(0, 0, 0, 0);
+    if (base === "yesterday") date.setDate(date.getDate() - 1);
+    if (base === "tomorrow") date.setDate(date.getDate() + 1);
+    let day = base !== "now";
+    if (m[2]) {
+      const unit = /^(?:(min|mins|minutes?)|(h|hrs?|hours?)|(d|days?)|(w|wks?|weeks?)|(mo|mon|months?)|(y|yrs?|years?))$/i.exec(m[4]);
+      if (!unit) return null;
+      const n = Number(m[3]) * (m[2] === "-" ? -1 : 1);
+      if (unit[1]) date.setMinutes(date.getMinutes() + n);
+      else if (unit[2]) date.setHours(date.getHours() + n);
+      else if (unit[3]) date.setDate(date.getDate() + n);
+      else if (unit[4]) date.setDate(date.getDate() + 7 * n);
+      else if (unit[5]) date.setMonth(date.getMonth() + n);
+      else date.setFullYear(date.getFullYear() + n);
+      if (unit[1] || unit[2]) day = false;
+    }
+    return { date, day };
+  }
   /**
    * The open table's filters, sort and page as a `repository.find()` call to paste into an app.
    * OR joiners become an array of `where` objects, two conditions on one column `And(...)`, and
@@ -3428,20 +3451,62 @@
       const c = cur.columns.find((x) => x.name === dbName);
       if (!c) return null;
       relations.add(parts.join("."));
-      return { col: c, path: [...parts, ...c.propertyPath.split(".")] };
+      // no related row reads as no value
+      return { col: { ...c, nullable: true }, path: [...parts, ...c.propertyPath.split(".")] };
     };
     const lit = (c, v) => {
       if (v === null || v === undefined) return "null";
       const s = String(v).trim();
       if (c.group === "numeric" && /^-?\d+(\.\d+)?$/.test(s) && !/bigint|int8|decimal|numeric|money/.test(`${c.type} ${c.dbType || ""}`)) return String(Number(s));
       if (c.group === "boolean") return String(v === true || s === "true" || s === "1");
-      if (c.group === "datetime") return `new Date(${JSON.stringify(s)})`;
+      if (c.group === "datetime") return moment(c, s).at;
+      const clock = c.group === "time" && /mssql/.test(drv) && /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+      if (clock) return `new Date(1970, 0, 1, ${clock.slice(1).map((x) => Number(x || 0)).join(", ")})`; // SQL Server's driver refuses text
       return JSON.stringify(String(v));
     };
     const use = (op, inner) => { ops.add(op); return `${op}(${inner})`; };
+    const drv = S.meta.driver || "";
+    const dayOf = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    /**
+     * A filter's date as code: `at`, and `end` where it stands for a span, as it does in the table: a day, or the
+     * millisecond of a moment that the database keeps more finely.
+     */
+    const moment = (c, s) => {
+      const rel = relativeMoment(s);
+      if (rel) notes.push(`"${s}" is written as the date it means now`);
+      const date = rel ? rel.date : new Date(s);
+      if (Number.isNaN(date.getTime())) return { at: JSON.stringify(s) };
+      if (c.type === "date") return { at: JSON.stringify(rel ? dayOf(date) : s.slice(0, 10)) };
+      const named = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+      if (named || rel?.day) {
+        const start = named ? new Date(Number(named[1]), Number(named[2]) - 1, Number(named[3])) : date;
+        const midnight = (d) => `new Date("${dayOf(d)}T00:00:00")`;
+        return { at: midnight(start), end: midnight(new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1)) };
+      }
+      const code = (d) => `new Date("${d.toISOString()}")`;
+      const finer = /postgres|cockroach|mysql|mariadb/.test(drv) || (/mssql/.test(drv) && /^(datetime2|datetimeoffset)$/.test(c.type));
+      return finer ? { at: code(date), end: code(new Date(date.getTime() + 1)) } : { at: code(date) };
+    };
+    /** A comparison with one value. */
+    const compare = (operator, c, v) => {
+      const { at, end } = c.group === "datetime" && v !== null && v !== undefined && !c.isArray ? moment(c, String(v).trim()) : { at: lit(c, v) };
+      switch (operator) {
+        case "=": return end ? use("And", `${use("MoreThanOrEqual", at)}, ${use("LessThan", end)}`) : at;
+        case "!=": return end ? use("Or", `${use("LessThan", at)}, ${use("MoreThanOrEqual", end)}`) : use("Not", at);
+        case ">": return end ? use("MoreThanOrEqual", end) : use("MoreThan", at);
+        case ">=": return use("MoreThanOrEqual", at);
+        case "<": return use("LessThan", at);
+        default: return end ? use("LessThan", end) : use("LessThanOrEqual", at);
+      }
+    };
+    /** A plain value as an operator, which And() and Or() need. */
+    const operator = (expr) => (/^[A-Z]\w*\(/.test(expr) ? expr : use("Equal", expr));
+    /** "not in" and "not contains" show the rows without a value too. */
+    const orEmpty = (c, expr) => (c.nullable ? use("Or", `${use("IsNull", "")}, ${expr}`) : expr);
+    /** Text that can be compared with "": an enum or a uuid can't. */
+    const isText = (c) => c.group === "string" && !c.isArray && /char|text|string|clob|simple-array/.test(c.type);
     // PostgreSQL and MySQL escape LIKE wildcards with a backslash by default, SQL Server with
     // brackets; SQLite has no default escape character, so there they stay wildcards.
-    const drv = S.meta.driver || "";
     const likeEsc = (v) => {
       const s = String(v ?? "");
       if (/mssql/.test(drv)) return s.replace(/[%_[]/g, (ch) => `[${ch}]`);
@@ -3455,22 +3520,31 @@
     const operand = (f, c) => {
       const v = f.value;
       switch (f.operator) {
-        case "=": return lit(c, v);
-        case "!=": return use("Not", lit(c, v));
-        case ">": return use("MoreThan", lit(c, v));
-        case ">=": return use("MoreThanOrEqual", lit(c, v));
-        case "<": return use("LessThan", lit(c, v));
-        case "<=": return use("LessThanOrEqual", lit(c, v));
+        case "=": case "!=": case ">": case ">=": case "<": case "<=": return compare(f.operator, c, v);
+        case "is empty": return isText(c) ? use("Or", `${use("IsNull", "")}, ${use("Equal", '""')}`) : use("IsNull", "");
+        case "is not empty": return use("Not", isText(c) ? '""' : use("IsNull", ""));
+        case "between": {
+          const [lo, hi] = (Array.isArray(v) ? v : String(v ?? "").split(/\.\.|,/)).map((x) => (x === null || x === undefined || String(x).trim() === "" ? null : x));
+          const ends = [lo === null ? null : compare(">=", c, lo), hi === null || hi === undefined ? null : compare("<=", c, hi)].filter(Boolean);
+          return ends.length > 1 ? use("And", ends.join(", ")) : ends[0] || null;
+        }
         case "is null": return use("IsNull", "");
         case "is not null": return use("Not", use("IsNull", ""));
         case "contains": return use("ILike", JSON.stringify(`%${likeEsc(v)}%`));
-        case "not contains": return use("Not", use("ILike", JSON.stringify(`%${likeEsc(v)}%`)));
+        case "not contains": return orEmpty(c, use("Not", use("ILike", JSON.stringify(`%${likeEsc(v)}%`))));
         case "starts with": return use("ILike", JSON.stringify(`${likeEsc(v)}%`));
         case "ends with": return use("ILike", JSON.stringify(`%${likeEsc(v)}`));
         case "like": return use("Like", JSON.stringify(String(v ?? "")));
-        case "in": {
+        case "in":
+        case "not in": {
           const list = Array.isArray(v) ? v : String(v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
-          return use("In", `[${list.map((x) => lit(c, x)).join(", ")}]`);
+          const not = f.operator === "not in";
+          if (c.group === "datetime" && list.some((x) => moment(c, String(x).trim()).end)) {
+            const each = list.map((x) => operator(compare(not ? "!=" : "=", c, x))).join(", ");
+            return not ? orEmpty(c, list.length > 1 ? use("And", each) : each) : list.length > 1 ? use("Or", each) : each;
+          }
+          const any = use("In", `[${list.map((x) => lit(c, x)).join(", ")}]`);
+          return not && list.length ? orEmpty(c, use("Not", any)) : not ? null : any;
         }
         default: return null;
       }
@@ -3501,13 +3575,17 @@
         const prev = node.get(last);
         node.set(last, prev === undefined ? [expr] : prev instanceof Map ? prev : [...prev, expr]);
       }
-      const render = (node) => `{ ${[...node].map(([k, v]) => `${key(k)}: ${v instanceof Map ? render(v) : v.length > 1 ? use("And", v.join(", ")) : v[0]}`).join(", ")} }`;
+      const render = (node) => `{ ${[...node].map(([k, v]) => `${key(k)}: ${v instanceof Map ? render(v) : v.length > 1 ? use("And", v.map(operator).join(", ")) : v[0]}`).join(", ")} }`;
       return render(tree);
     };
     const conj = dnf(S.filter).map((list) => list.map((f) => {
       const p = pathOf(f.column);
-      const expr = p && operand(f, p.col);
-      if (!p || expr === null) { notes.push(`Filter on ${f.column} not included`); return null; }
+      // Studio casts what the database can't compare, which find() can't: PostgreSQL has no ILIKE for
+      // anything but text, and SQL Server compares nothing with text, ntext and xml
+      const uncast = p && (/postgres|cockroach/.test(drv) ? /contains|with$|^like$/.test(f.operator) && !isText(p.col)
+        : /mssql/.test(drv) && /^(text|ntext|xml)$/.test(p.col.type) && !/null$/.test(f.operator));
+      const expr = p && !uncast ? operand(f, p.col) : null;
+      if (expr === null) { notes.push(`Filter on ${f.column} not included`); return null; }
       return [p.path, expr];
     }).filter(Boolean)).filter((l) => l.length);
     const lines = [];
@@ -3520,9 +3598,10 @@
     const page = S.infinite ? 0 : S.page;
     if (page) lines.push(`skip: ${page * S.size},`);
     lines.push(`take: ${S.size},`);
+    if (showsDeleted()) lines.push("withDeleted: true,");
     const entity = /^[A-Za-z_$][\w$]*$/.test(t.id) ? t.id : JSON.stringify(t.id);
     const head = ops.size ? `import { ${[...ops].sort().join(", ")} } from "typeorm";\n\n` : "";
-    const comments = notes.length ? [...new Set(notes)].map((n) => `// ${n}`).join("\n") + "\n" : "";
+    const comments = notes.length ? [...new Set(notes)].map((n) => `// ${n.replace(/[\r\n\u2028\u2029]+/g, " ")}`).join("\n") + "\n" : "";
     return `${head}${comments}const rows = await dataSource.getRepository(${entity}).find({\n  ${indent(lines.join("\n"), 2)}\n});\n`;
   }
   function showFindCode() {
