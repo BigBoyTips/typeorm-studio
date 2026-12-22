@@ -925,3 +925,8 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 #grid th.drop-before { box-shadow: inset 3px 0 0 var(--accent); }
 #grid th.drop-after { box-shadow: inset -3px 0 0 var(--accent); }
 .m-radio { width: 16px; text-align: center; color: var(--accent-text); }
+
+/* Compact rows (the ⋯ menu): 30px instead of 40 */
+#app.dense #grid td { height: 30px; font-size: 12.5px; }
+#app.dense #grid td .go { width: 20px; height: 20px; }
+#app.dense #grid td.rowsel input { margin: 0; }
