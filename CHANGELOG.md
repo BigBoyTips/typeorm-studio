@@ -35,6 +35,10 @@ All notable changes to this project are listed here. The format follows
   value when you click it. New read-only procedure `column-stats`.
 - **Edit N rows**: set one column to the same value in every selected row,
   with that column's own editor; the edits are staged like any other.
+- **Copy as SQL INSERT**: the selected rows as `INSERT` statements, with values
+  written as literals of your database's dialect (quoting, booleans, binary,
+  dates; `SET IDENTITY_INSERT` around them on SQL Server). New `rows-sql`
+  procedure, allowed in read-only mode.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
