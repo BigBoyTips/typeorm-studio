@@ -255,6 +255,13 @@ function intervalText(v: unknown): unknown {
   return typeof text === "function" ? text.call(v) || "0" : v;
 }
 
+/** A PostgreSQL point ({x, y}) or circle ({x, y, radius}) as the text it is stored from; other values unchanged. */
+function shapeText(v: unknown): unknown {
+  const { x, y, radius } = (v ?? {}) as { x?: unknown; y?: unknown; radius?: unknown };
+  if (x === undefined || y === undefined) return v;
+  return radius === undefined ? `(${x},${y})` : `<(${x},${y}),${radius}>`;
+}
+
 const columnTypes = new WeakMap<ColumnMetadata, { name: string; group: DataTypeGroup }>();
 function columnType(c: ColumnMetadata): { name: string; group: DataTypeGroup } {
   let t = columnTypes.get(c);
@@ -1075,13 +1082,15 @@ export class TypeormStudioAdapter {
       // PostgreSQL's point and circle are read as {x, y}, and shown and edited as that
       if (/^(point|circle)$/.test(t) && v.trim().startsWith("{")) {
         try {
-          return JSON.parse(v);
+          return shapeText(JSON.parse(v));
         } catch {
           throw new StudioError(`"${v}" is not a ${t} (${c.databaseName})`);
         }
       }
       if (t === "simple-array") return v.split(",");
     }
+    // written out here, because TypeORM 0.3 doesn't
+    if (/^(point|circle)$/.test(t) && typeof v === "object") return shapeText(v);
     return v;
   }
 
@@ -1344,8 +1353,7 @@ export class TypeormStudioAdapter {
       return items.length ? `ARRAY[${items.join(", ")}]` : "'{}'";
     }
     if (typeof (v as { toPostgres?: unknown }).toPostgres === "function") return str(String(intervalText(v)));
-    // a point ({x, y}) and a circle go back as the text the driver stores
-    if (typeof v === "object" && /^(point|circle)$/.test(columnType(c).name)) return str(String(this.persist(c, v)));
+    if (typeof v === "object" && /^(point|circle)$/.test(columnType(c).name)) return str(String(shapeText(v)));
     if (typeof v === "object") return str(JSON.stringify(v));
     return str(String(v));
   }
