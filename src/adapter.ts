@@ -22,6 +22,7 @@ import type {
 } from "./types";
 import { logStudioOperation } from "./insights";
 import { projectRequire } from "./project-require";
+import { relativeDate, relativeDay } from "./relative-date";
 
 export class StudioError extends Error {
   constructor(message: string, public query?: string) {
@@ -544,7 +545,7 @@ export class TypeormStudioAdapter {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         const not = f.operator === "not in";
         if (!list.length) return [not ? "1 = 1" : "1 = 0", {}];
-        const params = { [p]: list.map((v) => this.persist(col, this.coerce(col, v))) };
+        const params = { [p]: list.map((v) => this.persist(col, this.coerce(col, this.relative(col, v)))) };
         // like "not contains", NULLs count as "not one of these" (SQL's NOT IN alone would drop them)
         return [not ? `${ref} IS NULL OR ${this.comparable(cr)} NOT IN (:...${p})` : `${this.comparable(cr)} IN (:...${p})`, params];
       }
@@ -554,7 +555,7 @@ export class TypeormStudioAdapter {
       case ">=":
       case "<":
       case "<=": {
-        const day = wholeDay(columnType(col), value);
+        const day = wholeDay(columnType(col), relativeDay(value) ?? value);
         if (day) {
           // a date on a datetime column means that whole (local) day, as the grid shows it
           const [a, b] = [`${p}a`, `${p}b`];
@@ -570,10 +571,21 @@ export class TypeormStudioAdapter {
           return [sql, params];
         }
         const op = f.operator === "!=" ? "<>" : f.operator;
-        return [`${this.comparable(cr)} ${op} :${p}`, { [p]: this.persist(col, this.coerce(col, value)) }];
+        return [`${this.comparable(cr)} ${op} :${p}`, { [p]: this.persist(col, this.coerce(col, this.relative(col, value))) }];
       }
       default:
         throw new StudioError(`Unsupported operator "${(f as ColumnFilter).operator}"`);
+    }
+  }
+
+  /** A filter value such as `today-7d` on a date or datetime column, as the moment it names; other values unchanged. */
+  private relative(c: ColumnMetadata, v: unknown): unknown {
+    const { name, group } = columnType(c);
+    if (group !== "datetime") return v;
+    try {
+      return relativeDate(v, name === "date") ?? v;
+    } catch (e) {
+      throw new StudioError(`${(e as Error).message} (${c.databaseName})`);
     }
   }
 

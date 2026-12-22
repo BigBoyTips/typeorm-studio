@@ -16,6 +16,7 @@ import {
   wholeDay,
 } from "./adapter";
 import { logStudioOperation } from "./insights";
+import { relativeDate, relativeDay } from "./relative-date";
 import { BsonFactory, parseShell, parseShellValue, ShellCommand, ShellParseError, shellCollection, shellStringify } from "./mongo-shell";
 import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable, TableStructure, RowEstimates, ColumnStats } from "./types";
 
@@ -372,9 +373,18 @@ export class MongoStudioAdapter {
     const path = c.databasePath;
     const value = f.value;
     const str = value === null || value === undefined ? "" : String(value);
-    const val = () => this.persist(c, this.coerce(c, value));
+    // MongoDB dates always carry a time, so `today` is local midnight as a full date
+    const relative = (v: unknown) => {
+      if (this.group(c) !== "datetime") return v;
+      try {
+        return relativeDate(v) ?? v;
+      } catch (e) {
+        throw new StudioError(`${(e as Error).message} (${c.databasePath})`);
+      }
+    };
+    const val = () => this.persist(c, this.coerce(c, relative(value)));
     // MongoDB dates always carry a time: a plain date means that whole (local) day, as the grid shows it
-    const day = ["=", "!=", ">", ">=", "<", "<="].includes(f.operator) ? wholeDay({ name: "datetime", group: this.group(c) }, value) : undefined;
+    const day = ["=", "!=", ">", ">=", "<", "<="].includes(f.operator) ? wholeDay({ name: "datetime", group: this.group(c) }, relativeDay(value) ?? value) : undefined;
     if (day) {
       const range: Record<string, Doc> = {
         "=": { [path]: { $gte: day.start, $lt: day.end } },
@@ -405,7 +415,7 @@ export class MongoStudioAdapter {
       case "not in": {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         // On an array field $in / $nin test its elements, so each item is an element, not a whole array.
-        const item = typeName(c) === "array" ? (v: unknown) => this.element(v) : (v: unknown) => this.persist(c, this.coerce(c, v));
+        const item = typeName(c) === "array" ? (v: unknown) => this.element(v) : (v: unknown) => this.persist(c, this.coerce(c, relative(v)));
         // $nin also matches documents where the field is null or missing, like the SQL adapter
         return { [path]: { [f.operator === "in" ? "$in" : "$nin"]: list.map(item) } };
       }
