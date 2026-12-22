@@ -80,6 +80,7 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
   const t = ds.options.type;
   const conn = (await runner.connect()) as { query?: (...args: unknown[]) => unknown; prepare?: (sql: string) => SqliteStatement } | undefined;
   if (t === "better-sqlite3" && typeof conn?.prepare === "function") return [readSqlite(ds, runner, conn.prepare.bind(conn), text, values)];
+  if (t === "sqljs" && typeof conn?.prepare === "function") return [await readSqljs(runner, conn as unknown as Sqljs, text, values)];
 
   let rows: unknown;
   let fields: unknown;
@@ -141,6 +142,45 @@ function pgTable(r: PgResult): RawTable {
   return fields.length ? { ...table, rowCount: table.rows.length || (r.rowCount ?? 0) } : { ...table, rows: [], rowCount: r.rowCount ?? 0 };
 }
 
+interface SqljsStatement {
+  getColumnNames(): string[];
+  get(params: null, config: { useBigInt: boolean }): unknown[];
+  getAsObject(): object;
+}
+
+interface Sqljs {
+  prepare(sql: string): SqljsStatement;
+}
+
+/** sql.js gives rows as objects, where equal names overwrite each other: its statement can give lists too. */
+async function readSqljs(runner: QueryRunner, conn: Sqljs, text: string, values: unknown[]): Promise<RawTable> {
+  const own = Object.getOwnPropertyDescriptor(conn, "prepare");
+  const original = conn.prepare;
+  let names: string[] = [];
+  const rows: unknown[][] = [];
+  conn.prepare = function (sql: string) {
+    const stmt = original.call(this, sql);
+    if (sql !== text) return stmt;
+    names = stmt.getColumnNames();
+    stmt.getAsObject = () => {
+      rows.push(stmt.get(null, { useBigInt: true }));
+      return {};
+    };
+    return stmt;
+  };
+  let result: { affected?: number };
+  try {
+    result = (await runner.query(text, values, true)) as typeof result;
+  } finally {
+    if (own) Object.defineProperty(conn, "prepare", own);
+    else delete (conn as Partial<Sqljs>).prepare;
+  }
+  return names.length ? tableOf(names, rows, names.map(() => safeInteger)) : { columns: [], rows: [], rowCount: result.affected ?? 0 };
+}
+
+/** Integers past 2^53 would be rounded, so they are read as bigint; the others are numbers. */
+const safeInteger: Read = (v) => (typeof v === "bigint" && Number.isSafeInteger(Number(v)) ? Number(v) : v);
+
 interface SqliteStatement {
   reader: boolean;
   columns(): { name: string }[];
@@ -160,10 +200,8 @@ function readSqlite(ds: DataSource, runner: QueryRunner, prepare: (sql: string) 
     if (stmt.reader) {
       const names = stmt.columns().map((c) => c.name);
       stmt = stmt.raw(true);
-      // integers past 2^53 would be rounded
-      const read: Read = (v) => (typeof v === "bigint" && Number.isSafeInteger(Number(v)) ? Number(v) : v);
       if (stmt.safeIntegers) stmt = stmt.safeIntegers(true);
-      table = tableOf(names, stmt.all(...values) as unknown[][], names.map(() => read));
+      table = tableOf(names, stmt.all(...values) as unknown[][], names.map(() => safeInteger));
     } else table = { columns: [], rows: [], rowCount: stmt.run(...values).changes };
     logStudioOperation(text, performance.now() - started, null);
     return table;

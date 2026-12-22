@@ -480,6 +480,11 @@ All notable changes to this project are listed here. The format follows
   analyze" runs.
 - The SQL view underlines the column, table or function that doesn't exist. On MySQL, MariaDB and SQLite it underlined
   the whole statement.
+- **SQLite through `sqlite3` or `sql.js`: a script that left a transaction open left it open for good.** Studio's saves
+  then failed, and what the application wrote afterwards was lost when it stopped. The script is rolled back now, as
+  with the other databases.
+- With `sql.js`, binary values are shown and copied as such, and SQL results keep columns with equal names. The test
+  suite now runs on it as well.
 
 ## [2.2.2] - 2026-12-20
 

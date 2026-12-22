@@ -9,9 +9,11 @@ const { splitStatements, splitBatches, skipToken, codeOnly } = require("../dist/
 
 // TEST_DB=postgres|mysql|mariadb|mssql runs the same suite against a live server (see CONTRIBUTING.md, "Tests").
 // MongoDB has its own suite (test/mongo.test.js).
-const DB = process.env.TEST_DB || "sqlite";
+// "sqljs" is SQLite too, through sql.js.
+const SQLJS = process.env.TEST_DB === "sqljs";
+const DB = SQLJS ? "sqlite" : process.env.TEST_DB || "sqlite";
 const CONNECTIONS = {
-  sqlite: { type: "better-sqlite3", database: ":memory:" },
+  sqlite: SQLJS ? { type: "sqljs", driver: require("sql.js") } : { type: "better-sqlite3", database: ":memory:" },
   postgres: { type: "postgres", url: process.env.PG_URL || "postgres://postgres@127.0.0.1:5433/studio" },
   mysql: { type: "mysql", url: process.env.MYSQL_URL || "mysql://studio:studio@127.0.0.1:3307/studio" },
   mariadb: { type: "mariadb", url: process.env.MARIADB_URL || "mysql://studio:studio@127.0.0.1:3308/studio" },
@@ -3230,4 +3232,27 @@ test("sql-lint marks the name that is wrong, not the whole statement", async () 
   const [table] = await marked("SELECT * FROM no_such_table WHERE 1 = 1");
   assert.equal(table, "no_such_table");
   if (DB !== "postgres") assert.deepEqual(await marked("SELECT 1 AS a, no_such_function(1) AS b"), ["no_such_function"]);
+});
+
+test("SQLite: a script's open transaction is ended, and the application's own is left alone", { skip: DB !== "sqlite" }, async () => {
+  const r = await call({ procedure: "raw", sql: "BEGIN; UPDATE book SET pages = -1 WHERE id = 1" });
+  assert.match(r.note, /rolled it back/);
+  await ds.query("UPDATE book SET pages = pages WHERE id = 1");
+  await ds.transaction(async () => undefined); // fails when one is still open
+  // the word alone, with nothing open
+  assert.equal((await call({ procedure: "raw", sql: "SELECT 'begin' AS a" })).note, null);
+
+  const runner = ds.createQueryRunner();
+  await runner.startTransaction();
+  try {
+    await runner.query("UPDATE book SET pages = 12345 WHERE id = 2");
+    const waiting = call({ procedure: "raw", sql: "SELECT 'begin' AS a" });
+    await new Promise((ok) => setTimeout(ok, 50));
+    await runner.commitTransaction();
+    assert.equal((await waiting).error, null);
+    assert.equal((await ds.query("SELECT pages FROM book WHERE id = 2"))[0].pages, 12345);
+  } finally {
+    if (runner.isTransactionActive) await runner.rollbackTransaction();
+    await ds.query("UPDATE book SET pages = 10 WHERE id = 2");
+  }
 });

@@ -32,14 +32,16 @@ logo are this project's own.
 | Database | Status |
 |---|---|
 | SQLite (`better-sqlite3`) | Tested end to end |
+| SQLite (`sql.js`) | Covered by the test suite |
 | PostgreSQL | Tested end to end (16) |
 | MariaDB | Tested end to end (10.11, through the MySQL driver) |
 | MySQL | Covered by the test suite |
 | SQL Server | Covered by the test suite |
 | MongoDB | Covered by its own test suite, with some differences (below) |
 
-CockroachDB works too: checked by hand (24.3), without the Objects view. Other
-databases TypeORM supports may work, but are untested.
+CockroachDB (24.3) works too, without the Objects view, and so does SQLite through
+`sqlite3`, though its SQL results show only one of several columns with the same
+name. Both were checked by hand. Other databases TypeORM supports may work, but are untested.
 
 **MongoDB** gets a mongosh-style console instead of the SQL editor (for
 example `db.users.find({ age: { $gt: 30 } }).sort({ name: 1 })`; mongosh's

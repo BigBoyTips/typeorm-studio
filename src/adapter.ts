@@ -59,6 +59,7 @@ export function jsonReplacer(_key: string, value: unknown) {
   if (value && typeof value === "object" && (value as { type?: string }).type === "Buffer" && Array.isArray((value as { data?: unknown }).data)) {
     return { $binary: Buffer.from((value as { data: number[] }).data).toString("base64") };
   }
+  if (value instanceof Uint8Array) return { $binary: Buffer.from(value).toString("base64") }; // as sql.js gives it
   // MongoDB's 64-bit integers past 2^53, and regular expressions, have no JSON form of their own
   if (value && typeof value === "object" && (value instanceof RegExp || (value as { _bsontype?: string })._bsontype === "Long")) return String(value);
   return value;
@@ -1094,6 +1095,7 @@ export class TypeormStudioAdapter {
       return quote(`${at}${zone < 0 ? "-" : "+"}${two(Math.floor(Math.abs(zone) / 60))}:${two(Math.abs(zone) % 60)}`);
     }
     if (Array.isArray(v) && /postgres|cockroach/.test(t)) return quote(pgArrayText(v));
+    if (v instanceof Uint8Array && !Buffer.isBuffer(v)) v = Buffer.from(v);
     if (Buffer.isBuffer(v)) return t === "postgres" || t === "cockroachdb" ? `'\\x${v.toString("hex")}'` : t === "mssql" ? `0x${v.toString("hex")}` : `X'${v.toString("hex")}'`;
     if (typeof v === "object") return quote(JSON.stringify(v));
     return quote(String(v));
@@ -1968,7 +1970,7 @@ export class TypeormStudioAdapter {
     const head = `INSERT INTO ${target} (${cols.map((c) => this.esc(c.databaseName)).join(", ")}) VALUES`;
     if (!m.primaryColumns.length) throw new StudioError(`${m.name} has no primary key`);
     for (const row of rows) for (const c of m.primaryColumns) if (!(c.databaseName in row)) throw new StudioError(`Row is missing primary key ${c.databaseName}`);
-    const keyOf = (r: Record<string, unknown>) => JSON.stringify(m.primaryColumns.map((c) => { const v = r[c.databaseName]; return v instanceof Date ? v.toISOString() : String((Buffer.isBuffer(v) ? v : sentBinary(v)?.data)?.toString("hex") ?? v); }));
+    const keyOf = (r: Record<string, unknown>) => JSON.stringify(m.primaryColumns.map((c) => { const v = r[c.databaseName]; return v instanceof Date ? v.toISOString() : String((v instanceof Uint8Array ? Buffer.from(v) : sentBinary(v)?.data)?.toString("hex") ?? v); }));
     // One query for a single-column key; a composite key, or one with a moment in it, reads row by row.
     const single = m.primaryColumns.length === 1 && columnType(m.primaryColumns[0]).group !== "datetime";
     const found = new Map<string, Record<string, unknown>>();
@@ -2200,9 +2202,11 @@ export class TypeormStudioAdapter {
     if (/sqlite|sqljs/.test(t)) {
       // one connection, kept by the driver
       const conn = (this.dataSource.driver as unknown as { databaseConnection?: { inTransaction?: boolean } }).databaseConnection;
-      if (!conn?.inTransaction || runner.isTransactionActive) return null;
-      await runner.query("ROLLBACK");
-      return LEFT_OPEN;
+      if (runner.isTransactionActive) return null;
+      // only better-sqlite3 says whether one is open; with the others, ending one that isn't there fails
+      if (typeof conn?.inTransaction !== "boolean" && !/\b(begin|savepoint)\b/i.test(sql)) return null;
+      if (conn?.inTransaction === false) return null;
+      return await runner.query("ROLLBACK").then(() => LEFT_OPEN, () => null);
     }
     if (/mysql|mariadb/.test(t)) {
       if (!/\b(begin|start\s+transaction|autocommit|xa)\b/i.test(sql)) return null;
