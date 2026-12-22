@@ -81,6 +81,10 @@ All notable changes to this project are listed here. The format follows
   `today+1mo`, `now - 3 weeks`). They are resolved when the query runs, so a
   saved view such as "created in the last 7 days" stays current. This works
   for every procedure that takes a filter, on SQL databases and MongoDB.
+- **Copy link to this row**: a button in the row preview copies a link that
+  opens the table filtered to the row's primary key, with the row previewed. It
+  works for composite keys and MongoDB `_id`s. When the row is gone, the page
+  says so. The link never carries the access token.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
