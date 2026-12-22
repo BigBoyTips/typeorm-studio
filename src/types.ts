@@ -149,6 +149,8 @@ export interface QueryDetails {
   table: string;
   pageIndex: number;
   pageSize: number;
+  /** Where the page starts, in rows, in place of `pageIndex * pageSize`. */
+  offset?: number;
   sortOrder?: SortOrderItem[];
   filter?: FilterGroup;
   search?: string;
@@ -344,7 +346,7 @@ export type StudioRequest =
   | { procedure: "rows-sql"; table: string; rows: Record<string, unknown>[] }
   | ({ procedure: "query" } & QueryDetails)
   | ({ procedure: "view-sql" } & QueryDetails)
-  | ({ procedure: "export"; limit?: number } & Omit<QueryDetails, "pageIndex" | "pageSize">)
+  | ({ procedure: "export"; limit?: number } & Omit<QueryDetails, "pageIndex" | "pageSize" | "offset">)
   | {
       procedure: "insert";
       table: string;

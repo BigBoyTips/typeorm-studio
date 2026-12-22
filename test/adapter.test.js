@@ -1578,6 +1578,18 @@ test("lint never sends text that could hold a second statement; SQL filters refu
   assert.equal(quoted.filteredRowCount, before, "comment markers inside string literals are fine");
 });
 
+test("a page can start at any row, whatever its size", async () => {
+  const page = (extra) => call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 1000, sortOrder: [{ column: "title", direction: "desc" }], ...extra });
+  const ids = (await page()).rows.map((r) => r.id);
+  const from = async (extra) => (await page({ pageSize: 2, ...extra })).rows.map((r) => r.id);
+  assert.deepEqual(await from({ offset: 1 }), ids.slice(1, 3));
+  assert.deepEqual(await from({ offset: 1, joins: ["author.name"] }), ids.slice(1, 3));
+  assert.deepEqual(await from({ pageIndex: 1, offset: 0 }), ids.slice(0, 2), "offset wins");
+  assert.deepEqual(await from({ pageIndex: 1 }), ids.slice(2, 4));
+  for (const offset of [-5, "x", {}, NaN, null]) assert.deepEqual(await from({ offset }), ids.slice(0, 2), String(offset));
+  assert.deepEqual(await from({ offset: 1e6 }), []);
+});
+
 test("export returns every matching row, across pages, with key tie-breakers and a row limit", async () => {
   // More rows than one query page (1000), all with one of two `published` values, so the sort has ties.
   const N = 2100;
@@ -1589,6 +1601,9 @@ test("export returns every matching row, across pages, with key tie-breakers and
     assert.equal(r.total, N);
     assert.equal(r.rows.length, N);
     assert.equal(r.truncated, false);
+    // pages by offset would skip or repeat rows when others add or delete some in between
+    const { queries } = await createStudioDispatcher(ds)({ procedure: "export", table: "Book", filter, sortOrder: [{ column: "published", direction: "desc" }] });
+    assert.equal(queries.filter((x) => !/COUNT\(/i.test(x.sql) && /LIKE/i.test(x.sql)).length, 1, "sorted rows come from one query");
     assert.ok(r.columns.includes("title") && r.columns.includes("authorId"));
     assert.equal(new Set(r.rows.map((x) => x.id)).size, N, "no row repeated or skipped between pages");
     assert.equal(r.rows[0].published, true);

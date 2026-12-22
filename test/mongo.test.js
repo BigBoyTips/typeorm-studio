@@ -95,6 +95,8 @@ test("introspect: ObjectId key, dotted embedded paths, Mongo capabilities", { sk
 test("count and stable pagination by _id", { skip }, async () => {
   assert.equal((await call({ procedure: "count" })).Book, 30);
   const r = await call({ procedure: "query", table: "Book", pageIndex: 2, pageSize: 7 });
+  const at = await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 7, offset: 14 });
+  assert.deepEqual(at.rows, r.rows, "a page can also start at a row");
   assert.equal(r.filteredRowCount, 30);
   assert.deepEqual(r.rows.map((x) => x.pages), [140, 150, 160, 170, 180, 190, 200]);
   assert.match(r.sql, /^db\.book\.find\(/);

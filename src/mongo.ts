@@ -4,7 +4,6 @@ import {
   describeKey,
   EditConflict,
   FILTER_OPERATORS,
-  MAX_PAGE_SIZE,
   parseBoolean,
   SEARCH_TIMEOUT_MESSAGE,
   SEARCH_TIMEOUT_MS,
@@ -17,6 +16,8 @@ import {
   wholeDay,
   assertSaved,
   RowExists,
+  inTurns,
+  pageOf,
   changedColumns,
   notDeleted,
 } from "./adapter";
@@ -536,11 +537,10 @@ export class MongoStudioAdapter {
 
   /* ---------- reading ---------- */
 
-  async query(d: QueryDetails, _opts: { count?: boolean } = {}): Promise<QueryResult> {
+  async query(d: QueryDetails, { limit }: { count?: boolean; limit?: number } = {}): Promise<QueryResult> {
     if (d.joins?.length) throw new StudioError("Joined columns aren't available for MongoDB");
     const m = this.meta(d.table);
-    const pageSize = Math.min(Math.max(1, Math.floor(d.pageSize) || 50), MAX_PAGE_SIZE);
-    const pageIndex = Math.max(0, Math.floor(d.pageIndex) || 0);
+    const { pageSize, offset } = pageOf(d, limit);
     const parts: Doc[] = [];
     if (d.filter && d.filter.filters.length) {
       const f = this.buildFilter(m, d.filter);
@@ -559,18 +559,18 @@ export class MongoStudioAdapter {
     const limits = search ? { maxTimeMS: SEARCH_TIMEOUT_MS } : {};
     const coll = this.collection(m);
     const name = shellCollection(m.tableName);
-    const findText = `${name}.find(${shellStringify(filter)}).sort(${shellStringify(sort)}).skip(${pageIndex * pageSize}).limit(${pageSize})`;
+    const findText = `${name}.find(${shellStringify(filter)}).sort(${shellStringify(sort)}).skip(${offset}).limit(${pageSize})`;
     const countText = `${name}.countDocuments(${shellStringify(filter)})`;
     const started = Date.now();
     try {
       const [docs, count] = await Promise.all([
         this.track(findText, () =>
-          coll.find(filter, { sort, skip: pageIndex * pageSize, limit: pageSize, allowDiskUse: true, ...limits }).toArray(),
+          coll.find(filter, { sort, skip: offset, limit: pageSize, allowDiskUse: true, ...limits }).toArray(),
         ),
         this.track(countText, () => coll.countDocuments(filter, limits)),
       ]);
       return {
-        rows: docs.map((doc) => this.hydrate(m, doc)),
+        rows: await inTurns(docs, (doc) => this.hydrate(m, doc)),
         filteredRowCount: count,
         sql: findText,
         durationMs: Date.now() - started,
