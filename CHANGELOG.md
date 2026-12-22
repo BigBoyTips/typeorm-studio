@@ -6,6 +6,51 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Run** procedures and functions from a form in the Objects view, with one
+  field per parameter: a value, `NULL` or the parameter's default. It shows every
+  result set, the output parameters and a SQL Server procedure's return code.
+  Read-only mode turns it off.
+- The test suite runs on MariaDB and SQL Server in CI too, and so does the browser
+  test.
+- **Roll back when done** runs a procedure or function in a transaction that is
+  rolled back at the end, on PostgreSQL and SQL Server.
+- **Cancel** stops a run: Studio asks the database to cancel the statement.
+  `--run-timeout <seconds>` (handler option `runTimeoutMs`) stops every run after
+  a time.
+- A run shows what the routine reported: PostgreSQL notices, T-SQL `PRINT` and
+  `RAISERROR` messages, and MySQL warnings.
+- The run form checks values as you type (whole numbers, numbers, booleans,
+  dates, JSON, UUIDs) and keeps the last values in the browser.
+- **Insert call** writes the values typed into the run form into the statement.
+- `db-object` replies say whether running an object may change data
+  (`changesData`) and whether it can be rolled back (`canRollback`).
+- New procedures `db-object-run-cancel` and `db-object-call`.
+- Merging a version bump into `main` releases it: GitHub Actions publishes the
+  package to npm with provenance, then creates the `vX.Y.Z` tag and a GitHub
+  release with that version's changelog section.
+
+### Changed
+
+- Running a procedure or function returns at most 1,000 rows per result set and
+  says which sets had more (`truncated`). Functions that return a table are asked
+  for no more than that.
+- Enter in the run form moves to the next field instead of running, and a run
+  that may change data asks first.
+- On PostgreSQL, a procedure's OUT and INOUT values are output parameters instead
+  of a result row, and a function run reports the rows it changed.
+
+## [2.2.2] - 2026-12-20
+
+### Fixed
+
+- Editing an object keeps the settings it was created with, which its code may
+  rely on: `QUOTED_IDENTIFIER` and `ANSI_NULLS` on SQL Server, and `sql_mode` and
+  an event's time zone on MySQL and MariaDB. Before, the edited version got the
+  settings of Studio's connection. The object's properties show these settings.
+- Procedures and functions stored with the `ANSI_QUOTES` mode can be edited.
+
 ## [2.2.1] - 2026-12-20
 
 Documentation only: Studio itself works as in 2.2.0.
