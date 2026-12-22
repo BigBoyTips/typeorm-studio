@@ -2398,6 +2398,52 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Escape");
   });
 
+  await step("JSON strings survive editing, undo, duplicating and export; a wrapped value can be unwrapped", async () => {
+    await go("#table=profile&view=table");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
+    const c = await colIndex("settings");
+    const stored = async (r) => {
+      const id = Number((await cell(r, 0).textContent()).trim());
+      return page.evaluate(async (id) => {
+        const post = (b) => fetch("/api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }).then((x) => x.json());
+        const res = await post({ procedure: "query", table: "Profile", pageIndex: 0, pageSize: 100 });
+        return JSON.stringify(res.result.rows.find((x) => x.id === id).settings);
+      }, id);
+    };
+    const edit = async (text) => {
+      await cell(0, c).dblclick();
+      await page.locator("#popover textarea").waitFor();
+      if (text !== undefined) await page.fill("#popover textarea", text);
+      await page.keyboard.press("ControlOrMeta+Enter");
+    };
+    const save = async () => { await page.click("#save-btn"); await page.waitForSelector("#save-btn", { state: "hidden" }); await settle(400); };
+    const before = await stored(0);
+    await edit(); // saved as it is: indented, but the same JSON
+    assert(await page.locator("#save-btn").isHidden(), "unchanged JSON stages nothing");
+    await edit('"just text"');
+    await save();
+    assert((await stored(0)) === '"just text"', "stored " + (await stored(0)));
+    assert((await cell(0, c).textContent()).trim() === '"just text"', "shown as JSON: " + (await cell(0, c).textContent()));
+    await edit();
+    assert(await page.locator("#save-btn").isHidden(), "a JSON string can be opened and closed unchanged");
+    // one string with JSON inside, as earlier versions stored json columns
+    await edit(JSON.stringify('{"theme":"dark"}'));
+    await save();
+    assert((await stored(0)) === JSON.stringify('{"theme":"dark"}'), "wrapped: " + (await stored(0)));
+    await cell(0, c).dblclick();
+    await page.locator("#popover button", { hasText: "Unwrap" }).click();
+    assert((await page.inputValue("#popover textarea")) === '{\n  "theme": "dark"\n}', await page.inputValue("#popover textarea"));
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await save();
+    assert((await stored(0)) === '{"theme":"dark"}', "unwrapped: " + (await stored(0)));
+    await page.locator("#toast button", { hasText: "Undo" }).click();
+    await settle(600);
+    assert((await stored(0)) === JSON.stringify('{"theme":"dark"}'), "undo restores the string: " + (await stored(0)));
+    await edit(before);
+    await save();
+    assert((await stored(0)) === before, "back to the start");
+  });
+
   await step("menus, field lists and scroll areas have valid roles", async () => {
     await go("#table=post&view=table");
     if (!(await page.isVisible("#row-panel"))) await page.click("#preview-btn");

@@ -403,6 +403,79 @@ test("timestamps are compared to the millisecond", async () => {
   }
 });
 
+test("json, time and bigint columns keep exactly the value that was sent", async () => {
+  const json = { sqlite: "json", postgres: "jsonb", mysql: "json", mariadb: "json", mssql: "simple-json" }[DB];
+  const Exact = new EntitySchema({
+    name: "StudioExact",
+    tableName: "studio_exact",
+    columns: {
+      id: { type: Number, primary: true },
+      doc: { type: json, nullable: true },
+      at: { type: "time", nullable: true },
+      big: { type: "bigint", nullable: true },
+      dec: { type: "decimal", precision: 20, scale: 6, nullable: true },
+      ...(DB === "postgres" ? { plain: { type: "json", nullable: true }, span: { type: "interval", nullable: true }, spot: { type: "point", nullable: true }, nums: { type: "int4range", nullable: true } } : {}),
+    },
+  });
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [Exact], synchronize: true });
+  await own.initialize();
+  try {
+    const repo = own.getRepository("StudioExact");
+    const run = createStudioDispatcher(own);
+    const ok = async (req) => { const r = await run(req); assert.ok(r.ok, r.error?.message); return JSON.parse(JSON.stringify(r.result)); };
+    const query = (...filters) => ok({ procedure: "query", table: "StudioExact", pageIndex: 0, pageSize: 50, sortOrder: [{ column: "id", direction: "asc" }], filter: g(filters) });
+    // ('"12"' is left out where TypeORM itself reads it as the number 12)
+    // a string is JSON text, as the editor and CSV files send it; anything else is the value
+    const docs = [['{"a": "it\'s \\\\ \\"q\\""}', { a: 'it\'s \\ "q"' }], [{ a: 1, b: [null, { c: 2 }] }, { a: 1, b: [null, { c: 2 }] }], ["[1, 2]", [1, 2]], ['"text"', "text"], ...(/mysql|mariadb/.test(DB) ? [] : [['"12"', "12"]]), ["12.5", 12.5], ["false", false]];
+    await ok({ procedure: "insert", table: "StudioExact", rows: docs.map(([doc], i) => ({ id: i + 1, doc })) });
+    // read by TypeORM itself: what an application using the entity gets
+    const stored = async () => (await repo.find({ order: { id: "ASC" } })).map((x) => x.doc);
+    assert.deepEqual(await stored(), docs.map(([, want]) => want));
+    await ok({ procedure: "update", table: "StudioExact", updates: docs.map(([doc], i) => ({ row: { id: i + 1 }, changes: { doc }, original: { doc: docs[i][1] } })) });
+    assert.deepEqual(await stored(), docs.map(([, want]) => want));
+    const bad = await run({ procedure: "update", table: "StudioExact", updates: [{ row: { id: 1 }, changes: { doc: "{oops" } }] });
+    assert.match(bad.error.message, /Invalid JSON for doc/);
+
+    // copied as SQL, the rows come back the same
+    const { sql } = await ok({ procedure: "rows-sql", table: "StudioExact", rows: docs.map((_, i) => ({ id: i + 1 })) });
+    await repo.clear();
+    await ok({ procedure: "raw", sql });
+    assert.deepEqual(await stored(), docs.map(([, want]) => want));
+
+    if (["postgres", "mysql"].includes(DB)) {
+      assert.deepEqual((await query(f("doc", "=", '{"b":[null,{"c":2}],"a":1}'))).rows.map((r) => r.id), [2]);
+      assert.deepEqual((await query(f("doc", "!=", "[1,2]"))).rows.length, docs.length - 1);
+    }
+
+    await ok({ procedure: "insert", table: "StudioExact", rows: [{ id: 50, at: "12:34:56", big: "9007199254740993", dec: "12345678901.123456" }, { id: 51, big: "7" }] });
+    const [row] = (await query(f("at", "=", "12:34:56"))).rows;
+    assert.equal(row?.id, 50, "found by its time");
+    assert.match(row.at, /^12:34:56/);
+    assert.equal(String(row.big), "9007199254740993");
+    await ok({ procedure: "update", table: "StudioExact", updates: [{ row: { id: 50 }, changes: { big: row.big, at: row.at }, original: { big: row.big, at: row.at } }] });
+    assert.deepEqual((await query(f("big", "=", "9007199254740993"), f("at", "=", "12:34:56"))).rows.map((r) => r.id), [50]);
+
+    if (DB === "postgres") {
+      const odd = { plain: '{"z": 3.10}', span: "1 day 02:00:00", spot: "(1,2.5)", nums: "[1,5)" };
+      await ok({ procedure: "insert", table: "StudioExact", rows: [{ id: 60, ...odd }] });
+      const [r] = (await query(f("id", "=", 60))).rows;
+      assert.deepEqual([r.plain, r.spot, r.nums], [{ z: 3.1 }, { x: 1, y: 2.5 }, "[1,5)"]);
+      assert.match(r.span, /^(1 days 2 hours|2 hours 1 days)$/);
+      await ok({ procedure: "update", table: "StudioExact", updates: [{ row: { id: 60 }, changes: { span: r.span, spot: '{"x":3,"y":4}' }, original: { span: r.span, spot: r.spot } }] });
+      const copy = await ok({ procedure: "rows-sql", table: "StudioExact", rows: [{ id: 60 }] });
+      await repo.delete(60);
+      await ok({ procedure: "raw", sql: copy.sql });
+      const [again] = await own.query('SELECT span::text, spot::text, nums::text FROM studio_exact WHERE id = 60');
+      assert.deepEqual(again, { span: "1 day 02:00:00", spot: "(3,4)", nums: "[1,5)" });
+      // json can be sorted, though PostgreSQL has no order for it
+      await ok({ procedure: "query", table: "StudioExact", pageIndex: 0, pageSize: 5, sortOrder: [{ column: "plain", direction: "asc" }] });
+    }
+  } finally {
+    await own.query("DROP TABLE studio_exact");
+    await own.destroy();
+  }
+});
+
 test("a date on a datetime column means that whole local day", async () => {
   const n = async (op, value) => (await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 50, filter: g([f("created", op, value)]) })).filteredRowCount;
   const first = (await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 1, sortOrder: [{ column: "created", direction: "asc" }] })).rows[0];
