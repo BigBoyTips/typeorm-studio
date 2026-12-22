@@ -86,7 +86,10 @@ was made (the time it carries in its first 4 bytes).
   (Shift adds a second sort). **Values** shows, under the current filter and
   search, the row count, nulls, distinct values, the range and the 10 most common
   values with their share. Click one to filter on it. It runs under the same
-  5 s limit as search. Primary keys come first, then columns in alphabetical order.
+  5 s limit as search. **Right-click** a header for its menu: sort ascending or
+  descending, add it to or remove it from a multi-column sort, filter by it,
+  pin, fit its width, hide it, or copy its name (Shift+right-click keeps the
+  browser's menu). Primary keys come first, then columns in alphabetical order.
 - **Filters**: pick a column from a searchable menu, then an operator from
   grouped lists (comparison, text, list: *is one of* / *is not one of*, null
   checks). The negative operators (*does not contain*, *is not one of*) keep
