@@ -50,7 +50,7 @@ const dateOnly = (offset: number | null): Read => (v) => {
 };
 
 /** The `timezone` option of the MySQL drivers: "local", "Z" or "+02:00". */
-function mysqlOffset(timezone: unknown): number | null {
+export function mysqlOffset(timezone: unknown): number | null {
   if (timezone === "Z") return 0;
   const m = /^([+-])(\d\d):?(\d\d)$/.exec(String(timezone ?? ""));
   return m ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) : null;

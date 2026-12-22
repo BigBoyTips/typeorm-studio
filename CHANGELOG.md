@@ -445,6 +445,10 @@ All notable changes to this project are listed here. The format follows
 - "Is empty" also finds empty PostgreSQL arrays; on a text array it was an error.
 - **PostgreSQL's arrays of true/false, enums and dates are lists.** A `boolean[]` was shown as `false`, and the
   editor offered one value or one date, which replaced the whole array. They're shown and edited as `[true,false]`.
+- **"Open this page's query in SQL" writes dates in the time zone the database driver uses.** Outside UTC, the
+  SQL of a view filtered by date found other rows than the view, on PostgreSQL, MySQL, MariaDB and SQL Server.
+  "Copy as INSERT" follows the driver's `timezone` and `useUTC` options too. Filters on PostgreSQL arrays are
+  written as arrays, which was an error.
 
 ## [2.2.2] - 2026-12-20
 

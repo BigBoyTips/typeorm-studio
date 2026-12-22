@@ -28,7 +28,7 @@ import { logStudioOperation } from "./insights";
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
 import { EntityIds } from "./entity-id";
 import { endSession, mssqlSession } from "./session";
-import { mssqlTable, runReadingColumns, type MssqlRecordset } from "./raw-result";
+import { mssqlTable, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
 
@@ -449,6 +449,17 @@ function joinPairs(columns: ColumnMetadata[]) {
     column: c.databaseName,
     referencedColumn: c.referencedColumn?.databaseName ?? "",
   }));
+}
+
+/** A list as PostgreSQL's own array text, as its driver sends one: {1,NULL,"a \\"b\\""}. */
+function pgArrayText(list: unknown[]): string {
+  const item = (x: unknown): string => {
+    if (x === null || x === undefined) return "NULL";
+    if (Array.isArray(x)) return pgArrayText(x);
+    const text = x instanceof Date ? x.toISOString() : Buffer.isBuffer(x) ? `\\x${x.toString("hex")}` : typeof x === "object" ? JSON.stringify(x) : String(x);
+    return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  };
+  return `{${list.map(item).join(",")}}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1046,10 +1057,19 @@ export class TypeormStudioAdapter {
     return { sql };
   }
 
+  /** A moment as the database driver writes it into a column without a time zone: 2026-01-05 13:30:00.000, in local time unless its options say otherwise. */
+  private wallClock(d: Date): string {
+    const o = this.dataSource.options as { type: string; timezone?: unknown; options?: { useUTC?: boolean } };
+    const offset = /mysql|mariadb/.test(o.type) ? mysqlOffset(o.timezone) : o.type === "mssql" && o.options?.useUTC === true ? 0 : null;
+    const at = new Date(d.getTime() + (offset ?? -d.getTimezoneOffset()) * 60_000).toISOString().replace("Z", "");
+    return o.type === "mssql" ? at : at.replace("T", " "); // with the T, SQL Server reads it the same in every language
+  }
+
   /** A query parameter as a SQL literal in this database's dialect. */
   private parameterLiteral(v: unknown): string {
     // SQL Server's typed parameters (see persist)
-    if (v && typeof v === "object" && (v as { "@instanceof"?: symbol })["@instanceof"] === Symbol.for("MssqlParameter")) v = (v as { value: unknown }).value;
+    let type = "";
+    if (v && typeof v === "object" && (v as { "@instanceof"?: symbol })["@instanceof"] === Symbol.for("MssqlParameter")) ({ value: v, type } = v as unknown as { value: unknown; type: string });
     const t = this.dataSource.options.type;
     const mysql = t === "mysql" || t === "mariadb" || t === "aurora-mysql";
     const quote = (s: string) => `${t === "mssql" ? "N" : ""}'${(mysql ? s.replace(/\\/g, "\\\\") : s).replace(/'/g, "''")}'`;
@@ -1058,7 +1078,16 @@ export class TypeormStudioAdapter {
     // bare number: write numbers as quoted literals there, which Postgres types from the column the same way
     if (typeof v === "number" || typeof v === "bigint") return t === "postgres" || t === "cockroachdb" || t === "aurora-postgres" ? `'${v}'` : String(v);
     if (typeof v === "boolean") return t === "postgres" || t === "cockroachdb" || t === "aurora-postgres" ? String(v).toUpperCase() : v ? "1" : "0";
-    if (v instanceof Date) return quote(t === "postgres" || t === "cockroachdb" ? v.toISOString() : v.toISOString().replace("T", " ").replace("Z", ""));
+    if (v instanceof Date) {
+      if (type === "datetimeoffset") return quote(v.toISOString());
+      const at = this.wallClock(v);
+      if (type === "time") return quote(at.slice(at.indexOf("T") + 1));
+      if (!/postgres|cockroach/.test(t)) return quote(at);
+      // with the offset, right for columns with and without a time zone
+      const zone = -v.getTimezoneOffset(), two = (n: number) => String(n).padStart(2, "0");
+      return quote(`${at}${zone < 0 ? "-" : "+"}${two(Math.floor(Math.abs(zone) / 60))}:${two(Math.abs(zone) % 60)}`);
+    }
+    if (Array.isArray(v) && /postgres|cockroach/.test(t)) return quote(pgArrayText(v));
     if (Buffer.isBuffer(v)) return t === "postgres" || t === "cockroachdb" ? `'\\x${v.toString("hex")}'` : t === "mssql" ? `0x${v.toString("hex")}` : `X'${v.toString("hex")}'`;
     if (typeof v === "object") return quote(JSON.stringify(v));
     return quote(String(v));
@@ -2015,9 +2044,8 @@ export class TypeormStudioAdapter {
       if (Number.isNaN(v.getTime())) return "NULL";
       // Zoned types take an instant; the others are read and written as local wall-clock time.
       if (/tz|zone|offset/i.test(String(c.type))) return str(v.toISOString());
-      const p = (n: number, w = 2) => String(n).padStart(w, "0");
-      const local = `${v.getFullYear()}-${p(v.getMonth() + 1)}-${p(v.getDate())} ${p(v.getHours())}:${p(v.getMinutes())}:${p(v.getSeconds())}.${p(v.getMilliseconds(), 3)}`;
-      return str(String(c.type) === "date" ? local.slice(0, 10) : local);
+      const at = this.wallClock(v);
+      return str(String(c.type) === "date" ? at.slice(0, 10) : at);
     }
     if (Array.isArray(v) && pg && c.isArray) {
       const items = v.map((x) => (x === null ? "NULL" : this.literal(x, c)));

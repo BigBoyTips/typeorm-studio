@@ -2930,3 +2930,50 @@ test("filters find the rows that show a value, whatever the column's type", asyn
     await own.destroy();
   }
 });
+
+test("the SQL of a view finds the rows the view shows, in any time zone", async () => {
+  const zone = process.env.TZ;
+  const pg = DB === "postgres";
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({
+    name: "StudioMoment", tableName: "studio_moment",
+    columns: { id: { type: Number, primary: true }, at: { type: Date }, day: { type: "date" }, ...(pg ? { zoned: { type: "timestamptz" }, words: { type: "text", array: true } } : {}), ...(DB === "mssql" ? { zoned: { type: "datetimeoffset" }, fine: { type: "datetime2" }, clock: { type: "time" } } : {}) },
+  })] });
+  await own.initialize();
+  try {
+    await own.query("DROP TABLE IF EXISTS studio_moment");
+    await own.synchronize();
+    for (const tz of ["Asia/Phnom_Penh", "America/St_Johns"]) {
+      process.env.TZ = tz;
+      const run = async (req) => {
+        const r = await createStudioDispatcher(own)(req);
+        if (!r.ok) throw new Error(r.error.message);
+        return JSON.parse(JSON.stringify(r.result));
+      };
+      await own.getRepository("StudioMoment").clear();
+      const row = (id, hour) => ({
+        id, at: new Date(2026, 0, id, hour, 30).toISOString(), day: `2026-01-0${id}`,
+        ...(pg ? { zoned: new Date(2026, 0, id, hour, 30).toISOString(), words: JSON.stringify([`it's "${id}"`, "a\\b, c", null]) } : {}),
+        ...(DB === "mssql" ? { zoned: new Date(2026, 0, id, hour, 30).toISOString(), fine: new Date(2026, 0, id, hour, 30).toISOString(), clock: `0${id}:15:00` } : {}),
+      });
+      await run({ procedure: "insert", table: "StudioMoment", rows: [row(1, 1), row(2, 13), row(3, 23)] });
+      const base = { table: "StudioMoment", pageIndex: 0, pageSize: 10, sortOrder: [{ column: "id", direction: "asc" }] };
+      const two = (await run({ procedure: "query", ...base })).rows[1];
+      for (const [column, value] of Object.entries(two)) {
+        const text = Array.isArray(value) ? JSON.stringify(value) : String(value);
+        for (const [operator, want] of [["=", [2]], ["in", [2]], ["not in", [1, 3]]]) {
+          const filter = g([f(column, operator, operator === "=" ? text : [text])]);
+          assert.deepEqual((await run({ procedure: "query", ...base, filter })).rows.map((r) => r.id), want, `${tz}: ${column} ${operator}`);
+          const { sql } = await run({ procedure: "view-sql", ...base, filter });
+          assert.deepEqual((await own.query(sql)).map((r) => r.id), want, `${tz}: ${sql}`);
+        }
+      }
+      const day = await run({ procedure: "view-sql", ...base, filter: g([f("at", "=", "2026-01-02")]) });
+      assert.deepEqual((await own.query(day.sql)).map((r) => r.id), [2], `${tz}: ${day.sql}`);
+    }
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+    await own.query("DROP TABLE IF EXISTS studio_moment");
+    await own.destroy();
+  }
+});
