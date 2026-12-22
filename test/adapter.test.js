@@ -553,6 +553,10 @@ test("a row added to a parent entity gets the type its type column names", async
     // a dog can't be changed as if it were a cat
     assert.equal((await run({ procedure: "update", table: "Cat", updates: [{ row: { id: 1 }, changes: { name: "no" } }] })).ok, false);
     assert.equal((await run({ procedure: "delete", table: "Cat", rows: [{ id: 1 }] })).result.affected, 0);
+    // the database knows the size of the whole table only
+    const { rows } = (await run({ procedure: "row-estimates" })).result;
+    if (DB === "sqlite") assert.deepEqual(rows, { Animal: 2, Cat: 1, Dog: 1 });
+    else assert.deepEqual(Object.keys(rows), ["Animal"]);
   } finally {
     await own.query("DROP TABLE studio_animal");
     await own.destroy();
@@ -3267,4 +3271,21 @@ test("Oracle scripts: PL/SQL blocks go up to a line with a slash, and :new and :
   assert.deepEqual(texts("SELECT q'[it's; ]' FROM dual; SELECT q'!;'!' FROM dual"), ["SELECT q'[it's; ]' FROM dual", "SELECT q'!;'!' FROM dual"]);
   assert.deepEqual(texts("CREATE TABLE t (a NUMBER); INSERT INTO t VALUES (1)"), ["CREATE TABLE t (a NUMBER)", "INSERT INTO t VALUES (1)"]);
   assert.deepEqual(namedParameters("BEGIN :new.a := :old.a + :x; END;", "oracle").map((p) => p.name), ["x"]);
+});
+
+test("the UI tells entities that are kept in one table apart, also in its links", () => {
+  const app = require("node:fs").readFileSync(require("node:path").join(__dirname, "../ui/app.js"), "utf8");
+  const from = app.indexOf("  const sharesTable = "), end = app.indexOf("\n  }\n", app.indexOf("  function findTable(")) + 5;
+  const ui = new Function("S", "schemaOf", `${app.slice(from, end)}; return { titleOf, tableParams, findTable };`);
+  const t = (id, tableName, schema = "public") => ({ id, tableName, schema });
+  const tables = [t("Content", "content"), t("Photo", "content"), t("User", "users"), t("Old", "users", "archive")];
+  const { titleOf, tableParams, findTable } = ui({ meta: { tables } }, (x) => x.schema);
+  assert.deepEqual(tables.map(titleOf), ["content (Content)", "content (Photo)", "users", "users"]);
+  assert.deepEqual(tables.map(tableParams)[2], { table: "users" }, "other links stay as they were");
+  for (const x of tables) {
+    const { table, entity } = tableParams(x);
+    assert.equal(findTable(table, x.schema, entity), x);
+  }
+  assert.equal(findTable("content", "public", undefined), tables[0], "an older link");
+  assert.equal(findTable("content", "public", "Gone"), tables[0]);
 });

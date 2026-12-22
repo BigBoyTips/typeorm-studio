@@ -1442,7 +1442,8 @@ export class TypeormStudioAdapter {
    * Rows per table from the database catalog, without scanning: PostgreSQL's planner estimate
    * (or the live-tuple count before the first ANALYZE), InnoDB's table_rows, SQL Server's
    * partition row counts. SQLite has no such statistics and is small enough to count.
-   * Views and tables the catalog doesn't list are left out.
+   * Left out: views, tables the catalog doesn't list, and
+   * entities that extend another one in its table, whose rows are some of the table's.
    */
   async rowEstimates(): Promise<RowEstimates> {
     const t: string = this.dataSource.options.type;
@@ -1450,6 +1451,7 @@ export class TypeormStudioAdapter {
     if (/sqlite|sqljs|capacitor|cordova|expo|react-native|nativescript/.test(t)) {
       return { rows: await this.count(metas.map((m) => this.ids.of(m))), exact: true };
     }
+    const whole = metas.filter((m) => m.tableType !== "entity-child"); // those are some of the rows of their parent's table
     let sql: string;
     if (t === "cockroachdb") {
       sql = `SELECT schema_name AS "schema", table_name AS "name", current_schema() AS "current", estimated_row_count AS "rows" FROM [SHOW TABLES] WHERE type = 'table'`;
@@ -1475,7 +1477,7 @@ export class TypeormStudioAdapter {
     const byKey = new Map(found.map((r) => [key(r.schema, r.name), Number(r.rows ?? 0)]));
     const current = found[0]?.current ?? "";
     const rows: Record<string, number> = {};
-    for (const m of metas) {
+    for (const m of whole) {
       // MySQL's "schema" is the database
       const schema = (t === "mysql" || t === "mariadb" || t === "aurora-mysql" ? m.database : m.schema) || current;
       const n = byKey.get(key(schema, m.tableName));

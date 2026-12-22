@@ -488,6 +488,8 @@ All notable changes to this project are listed here. The format follows
 - **Oracle was checked and fixed.** Filters on dates, CLOBs and JSON, sorting by a CLOB, "Copy as SQL" and "View SQL"
   failed. Numbers keep all their digits. The SQL view runs PL/SQL blocks (ended by a line with only `/`), checks what is
   typed, and has "Explain"; what a script sets in its session no longer reaches the application's connections.
+- Entities kept in one table (table inheritance, or two entities for the same table) are told apart: the list calls them
+  `content (Photo)`, and reloading, going back or opening a link no longer switches to another of them.
 
 ## [2.2.2] - 2026-12-20
 

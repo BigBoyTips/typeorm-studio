@@ -157,7 +157,7 @@
     S.object = S.view === "objects" ? p.get("object") : null;
     S.schema = p.get("schema");
     const t = p.get("table");
-    S.table = t ? (findTable(t, S.schema) || {}).id || null : null;
+    S.table = t ? (findTable(t, S.schema, p.get("entity")) || {}).id || null : null;
     S.page = Math.max(0, Number(p.get("page") || 1) - 1);
     // a link's size wins; otherwise the size you picked last (writeHash leaves the default out of links)
     S.size = PAGE_SIZES.includes(Number(p.get("size"))) ? Number(p.get("size")) : PAGE_SIZES.includes(store.get("page-size", 25)) ? store.get("page-size", 25) : 25;
@@ -192,7 +192,7 @@
     if (S.view === "table" && S.table) store.set(lastTableKey(), S.table);
     const p = new URLSearchParams();
     if (S.schema) p.set("schema", S.schema);
-    if (S.table && S.view === "table") p.set("table", T().tableName);
+    if (S.table && S.view === "table") setTable(p, T());
     p.set("view", S.view);
     if (S.view === "objects" && S.object) p.set("object", S.object);
     if (S.view === "table") {
@@ -217,15 +217,22 @@
   const VIEW_TITLES = { visualizer: "Visualizer", console: "Console", sql: "SQL", queries: "Queries", objects: "Objects" };
   function updateTitle() {
     if (!S.meta) return;
-    const what = S.view === "table" ? (T() ? T().tableName : "") : S.view === "objects" && S.object ? S.object.replace(/^[^:]*:/, "") : VIEW_TITLES[S.view] || "";
+    const what = S.view === "table" ? (T() ? titleOf(T()) : "") : S.view === "objects" && S.object ? S.object.replace(/^[^:]*:/, "") : VIEW_TITLES[S.view] || "";
     const db = String(S.meta.database || "").split(/[\\/]/).pop();
     const title = [what, db].filter(Boolean).join(" · ");
     const next = `${S.view === "table" && hasPending() ? "● " : ""}${title ? title + " — " : ""}TypeORM Studio`;
     if (document.title !== next) document.title = next;
   }
-  function findTable(name, schema) {
+  /** Several entities can be kept in one table: an entity and those that extend it, or two views of the same rows. */
+  const sharesTable = (t) => S.meta.tables.some((o) => o !== t && o.tableName === t.tableName && schemaOf(o) === schemaOf(t));
+  /** What a table is called on screen: with its entity where the name alone says too little. */
+  const titleOf = (t) => (sharesTable(t) ? `${t.tableName} (${t.id})` : t.tableName);
+  /** A table as links name it. */
+  const tableParams = (t) => ({ table: t.tableName, ...(sharesTable(t) ? { entity: t.id } : {}) });
+  const setTable = (p, t) => { for (const [k, v] of Object.entries(tableParams(t))) p.set(k, v); };
+  function findTable(name, schema, entity) {
     const all = S.meta.tables;
-    return all.find((t) => t.tableName === name && (!schema || schemaOf(t) === schema)) || all.find((t) => t.tableName === name) || all.find((t) => t.id === name);
+    return (entity && all.find((t) => t.id === entity && t.tableName === name)) || all.find((t) => t.tableName === name && (!schema || schemaOf(t) === schema)) || all.find((t) => t.tableName === name) || all.find((t) => t.id === name);
   }
 
   /* ================================================================ */
@@ -722,7 +729,7 @@
     const list = S.meta.tables
       .filter((t) => schemaOf(t) === S.schema)
       .filter((t) => !q || t.tableName.toLowerCase().includes(q) || t.id.toLowerCase().includes(q))
-      .sort((a, b) => Number(pins.has(b.id)) - Number(pins.has(a.id)) || a.tableName.localeCompare(b.tableName));
+      .sort((a, b) => Number(pins.has(b.id)) - Number(pins.has(a.id)) || a.tableName.localeCompare(b.tableName) || a.id.localeCompare(b.id));
     const item = (t) => {
       const pinned = pins.has(t.id);
       return el("div", { class: "t-row" + (pinned ? " pinned" : "") },
@@ -732,10 +739,10 @@
           "data-id": t.id,
           title: `${t.id} (${t.kind}${t.readOnly ? ", read-only" : ""})${t.comment ? `\n\n${t.comment}` : ""}`,
           onclick: (e) => { e.preventDefault(); openTable(t.id); },
-        }, el("span", { class: "t-name", text: t.tableName }), rowBadge(t)),
+        }, el("span", { class: "t-name", text: titleOf(t) }), rowBadge(t)),
         el("button", {
           type: "button", class: "t-pin", "data-id": t.id, "aria-pressed": String(pinned),
-          "aria-label": `${pinned ? "Unpin" : "Pin"} ${t.tableName}`, title: pinned ? "Unpin from the top" : "Pin to the top",
+          "aria-label": `${pinned ? "Unpin" : "Pin"} ${titleOf(t)}`, title: pinned ? "Unpin from the top" : "Pin to the top",
           onclick: () => togglePinTable(t.id),
         }, ico("pin")));
     };
@@ -780,7 +787,7 @@
     renderSidebar();
   }
   /** A link to a table's first page, for a new tab. */
-  const tableHref = (t) => "#" + new URLSearchParams({ schema: schemaOf(t), table: t.tableName, view: "table" }).toString();
+  const tableHref = (t) => "#" + new URLSearchParams({ schema: schemaOf(t), ...tableParams(t), view: "table" }).toString();
   /** The statement that lists a table's first rows, in the database's language. */
   function selectStatement(t) {
     if (isMongo()) return `db.getCollection(${JSON.stringify(t.tableName)}).find({}).limit(100)`;
@@ -794,7 +801,7 @@
   function openTableMenu(t, anchor) {
     const item = (icon, label, act, fn) => el("button", { class: "m-item", role: "menuitem", "data-act": act, onclick: () => { closeFloating(); fn(); } }, ico(icon), label);
     const items = [
-      el("div", { class: "m-group", text: t.tableName }),
+      el("div", { class: "m-group", text: titleOf(t) }),
       item("grid", "Open", "open", () => openTable(t.id)),
       item("open", "Open in new tab", "new-tab", () => window.open(location.pathname + location.search + tableHref(t), "_blank", "noopener")),
       S.caps.sqlEditor ? item("code", isMongo() ? "Query in the shell" : "Query in SQL", "sql", () => openSqlWith(selectStatement(t))) : null,
@@ -806,7 +813,7 @@
       el("div", { class: "m-sep" }),
       item("copy", "Copy name", "copy-name", () => navigator.clipboard.writeText(t.tableName).then(() => toast(`Copied “${t.tableName}”`), () => toast("Clipboard is not available here", true))),
     ];
-    const list = el("div", { class: "m-items", role: "menu", "aria-label": `Table ${t.tableName}` }, items);
+    const list = el("div", { class: "m-items", role: "menu", "aria-label": `Table ${titleOf(t)}` }, items);
     list.addEventListener("keydown", (e) => {
       const all = [...list.querySelectorAll(".m-item")];
       const i = all.indexOf(document.activeElement);
@@ -1169,7 +1176,7 @@
     $("#views-btn").classList.toggle("active", !!view);
     $("#columns-btn").classList.toggle("active", hiddenKeys().length > 0);
     renderToolbarFilterState();
-    $("#table-title").textContent = T().tableName;
+    $("#table-title").textContent = titleOf(T());
     $("#import-btn").classList.toggle("hidden", ro);
     $("#table-note").textContent = T().readOnly ? (T().kind === "view" ? "read-only view" : "read-only (no primary key)") : S.meta.readOnly ? "read-only" : "";
   }
@@ -1282,7 +1289,7 @@
     // row its position; the focused cell is announced through aria-activedescendant (paintFocus).
     grid.setAttribute("role", "grid");
     grid.setAttribute("aria-multiselectable", "true");
-    grid.setAttribute("aria-label", T() ? T().tableName : "Rows");
+    grid.setAttribute("aria-label", T() ? titleOf(T()) : "Rows");
     grid.setAttribute("aria-rowcount", String(S.total >= 0 ? S.total + S.newRows.length + 1 : -1));
     grid.setAttribute("aria-colcount", String(cols.length + 1));
     syncHeadCheck();
@@ -1904,7 +1911,7 @@
     const close = el("button", { class: "icon-btn sm", title: "Close preview (Esc)", "aria-label": "Close preview", onclick: () => { toggleRowPanel(false); $("#preview-btn").focus(); } }, ico("x"));
     if (!drs.length) {
       panel.key = null;
-      $("#rp-head").replaceChildren(el("div", { class: "rp-title" }, el("h2", { class: "rp-name", text: t.tableName })), close);
+      $("#rp-head").replaceChildren(el("div", { class: "rp-title" }, el("h2", { class: "rp-name", text: titleOf(t) })), close);
       $("#rp-body").replaceChildren(el("div", { class: "empty-note", text: "No row to preview" }));
       return;
     }
@@ -1921,7 +1928,7 @@
     // buttons keep the focus when the panel is redrawn for the next row
     const held = document.activeElement && document.activeElement.closest("#rp-head") ? document.activeElement.getAttribute("aria-label") : null;
     $("#rp-head").replaceChildren(
-      el("div", { class: "rp-title" }, el("h2", { class: "rp-name", text: t.tableName }), el("span", { class: "muted small", "aria-live": "polite", text: where })),
+      el("div", { class: "rp-title" }, el("h2", { class: "rp-name", text: titleOf(t) }), el("span", { class: "muted small", "aria-live": "polite", text: where })),
       el("button", { class: "icon-btn sm", title: "Previous row", "aria-label": "Previous row", disabled: r === 0, onclick: () => stepRowPanel(-1) }, ico("up")),
       el("button", { class: "icon-btn sm", title: "Next row", "aria-label": "Next row", disabled: r === drs.length - 1, onclick: () => stepRowPanel(1) }, ico("down")),
       el("button", { class: "icon-btn sm", title: "Copy row as JSON", "aria-label": "Copy row as JSON", onclick: () => copyPreviewed(dr) }, ico("copy")),
@@ -1984,7 +1991,7 @@
     panel.info = key;
     const d = tableDetails(t, (id) => openTable(id), [S.total ? plural(S.total, "row") : null]);
     $("#rp-head").replaceChildren(
-      el("div", { class: "rp-title" }, el("h2", { class: "rp-name", text: t.tableName }), el("span", { class: "muted small", text: d.subtitle })),
+      el("div", { class: "rp-title" }, el("h2", { class: "rp-name", text: titleOf(t) }), el("span", { class: "muted small", text: d.subtitle })),
       el("button", { class: "icon-btn sm", title: "Preview rows instead", "aria-label": "Preview rows", onclick: () => togglePanelMode("row") }, ico("panel")),
       el("button", { class: "icon-btn sm", title: "Close (Esc)", "aria-label": "Close table info", onclick: () => { toggleRowPanel(false); $("#info-btn").focus(); } }, ico("x")));
     const body = $("#rp-body");
@@ -2347,7 +2354,7 @@
     const summary = [S.newRows.length ? plural(S.newRows.length, "new row") : null, edits ? `${plural(edits, "changed cell")} in ${plural(S.edits.size, "row")}` : null].filter(Boolean).join(" · ");
     pop.replaceChildren(
       el("div", { class: "pv-body review", role: "dialog", "aria-label": "Staged changes" },
-        el("div", { class: "imp-head" }, `${t.tableName}: `, el("span", { class: "muted", text: summary })),
+        el("div", { class: "imp-head" }, `${titleOf(t)}: `, el("span", { class: "muted", text: summary })),
         el("div", { class: "rv-list" }, items)),
       el("div", { class: "pv-foot" },
         el("button", { type: "button", class: "btn primary", id: "review-save", onclick: () => { closeFloating(); save(); } }, `Save ${plural(pendingRows(), "row")}`),
@@ -2927,7 +2934,7 @@
     const show = (v, c) => (v === null || v === undefined ? el("span", { class: "cmp-null", text: "NULL" }) : masked(c, v) ? maskNote() : el("span", { class: "cmp-val", text: c.group === "datetime" && c.type !== "date" && !Number.isNaN(new Date(v).getTime()) ? localStamp(new Date(v)) : asText(v, c) }));
     const toggle = el("input", { type: "checkbox", id: "compare-only", checked: onlyDiff, onchange: (e) => { store.set("compare-only-diff", e.target.checked); openCompare(e.target.checked); } });
     pop.replaceChildren(el("div", { class: "pv-body compare", role: "dialog", "aria-label": "Compare two rows" },
-      el("div", { class: "imp-head" }, `${t.tableName}: `, el("span", { class: "muted", id: "compare-summary", text: diffs.length ? `${plural(diffs.length, "column")} differ` : "the rows are the same" })),
+      el("div", { class: "imp-head" }, `${titleOf(t)}: `, el("span", { class: "muted", id: "compare-summary", text: diffs.length ? `${plural(diffs.length, "column")} differ` : "the rows are the same" })),
       el("label", { class: "check" }, toggle, " Only the columns that differ"),
       el("div", { class: "cmp-wrap" }, el("table", { class: "cmp", id: "compare-table" },
         el("thead", {}, el("tr", {}, el("th", { text: "column" }), el("th", { title: label(a), text: label(a) }), el("th", { title: label(b), text: label(b) }))),
@@ -3152,7 +3159,7 @@
     });
     pop.replaceChildren(
       el("div", { class: "pv-body" },
-        el("div", { class: "imp-head", text: active ? `Update “${active.name}” or save a copy` : `Save this view of ${T().tableName}` }),
+        el("div", { class: "imp-head", text: active ? `Update “${active.name}” or save a copy` : `Save this view of ${titleOf(T())}` }),
         input,
         el("div", { class: "note", text: `Keeps: ${describeView(currentView())}.` })),
       el("div", { class: "pv-foot" }, el("button", { type: "button", class: "btn", onclick: () => closeFloating() }, "Cancel"), btn));
@@ -3187,7 +3194,7 @@
       const list = savedViews();
       const active = activeView();
       m.replaceChildren(el("div", { class: "m-items" },
-        el("div", { class: "m-group", text: list.length ? `Saved views · ${T().tableName}` : `No saved views for ${T().tableName} yet` }),
+        el("div", { class: "m-group", text: list.length ? `Saved views · ${titleOf(T())}` : `No saved views for ${titleOf(T())} yet` }),
         list.map((v) => el("div", { class: "m-row" },
           el("button", { class: "m-item" + (v.name === active?.name ? " cur" : ""), title: `Apply “${v.name}”`, onclick: () => { closeFloating(); applyView(v); } },
             ico(v.name === active?.name ? "check" : "bookmark"), el("span", { text: v.name }), el("span", { class: "hint", text: describeView(v) })),
@@ -3357,7 +3364,7 @@
       items.push({ group: "Tables", label: t.tableName, hint: [where, t.readOnly ? "view" : t.id !== t.tableName ? t.id : ""].filter(Boolean).join(" · "), icon: "grid", onSelect: () => openTable(t.id) });
     }
     if (S.view === "table" && T()) {
-      for (const v of savedViews()) items.push({ group: `Saved views of ${T().tableName}`, label: v.name, icon: "bookmark", onSelect: () => applyView(v) });
+      for (const v of savedViews()) items.push({ group: `Saved views of ${titleOf(T())}`, label: v.name, icon: "bookmark", onSelect: () => applyView(v) });
     }
     const views = [
       ["table", "grid", "Tables", true],
@@ -3407,9 +3414,9 @@
       el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable(format, { visibleOnly }); } }, ico("download"), el("span", { text: label }), el("span", { class: "hint", text: hint || file }));
     m.replaceChildren(el("div", { class: "m-items" },
       el("div", { class: "m-group", text: `Export ${what}` }),
-      item("csv", "CSV", `${T().tableName}.csv`),
+      item("csv", "CSV", `${titleOf(T())}.csv`),
       item("excel", "CSV for Excel", null, "keeps accents and emoji"),
-      item("json", "JSON", `${T().tableName}.json`),
+      item("json", "JSON", `${titleOf(T())}.json`),
       hidden > 0 ? el("label", { class: "m-item m-check", title: `${plural(hidden, "column")} hidden in the grid` },
         el("input", { type: "checkbox", id: "export-visible", checked: visibleOnly, onchange: (e) => { store.set("export-visible", e.target.checked); openExportMenu(); } }),
         el("span", { text: `Only the ${plural(shown, "visible column")}` })) : null,
@@ -3713,10 +3720,10 @@
       if (format !== "json") jsonAsText(t, r.rows);
       const cols = names.filter((c) => r.columns.includes(c));
       const objs = r.rows.map((row) => Object.fromEntries(cols.map((c) => [c, row[c] ?? null])));
-      if (format === "json") download(`${t.tableName}.json`, stringifyExact(objs.map((o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, isSentJson(v) ? exactValue(v) : v]))), 2), "application/json");
+      if (format === "json") download(`${titleOf(t)}.json`, stringifyExact(objs.map((o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, isSentJson(v) ? exactValue(v) : v]))), 2), "application/json");
       // Excel reads a CSV without a byte-order mark in the system's legacy code page, which garbles é, ß, 日本…
-      else if (format === "excel") download(`${t.tableName}.csv`, "\uFEFF" + toCsv(cols, objs, true), "text/csv;charset=utf-8");
-      else download(`${t.tableName}.csv`, toCsv(cols, objs, true), "text/csv");
+      else if (format === "excel") download(`${titleOf(t)}.csv`, "\uFEFF" + toCsv(cols, objs, true), "text/csv;charset=utf-8");
+      else download(`${titleOf(t)}.csv`, toCsv(cols, objs, true), "text/csv");
       if (r.truncated) toast(`Exported the first ${r.rows.length.toLocaleString()} of ${r.total.toLocaleString()} rows, the export limit. Add filters to export the rest.`, true);
       else toast(`Exported ${plural(r.rows.length, "row")}${visibleOnly ? ` × ${plural(cols.length, "column")}` : ""} as ${format === "excel" ? "CSV for Excel" : format.toUpperCase()}${unsaved ? " (unsaved edits not included)" : ""}`);
     } catch (e) {
@@ -3827,7 +3834,7 @@
       if (c && !matched.some((m) => m.c === c)) matched.push({ h, c });
       else ignored.push(h);
     }
-    if (!matched.length) { toast(`None of the columns in ${fileName} match ${t.tableName}. Use the column names as headers.`, true); return; }
+    if (!matched.length) { toast(`None of the columns in ${fileName} match ${titleOf(t)}. Use the column names as headers.`, true); return; }
     // values a new row can't have are left out: exports of the table hold them
     for (const m of matched.filter((x) => x.c.isInsertable === false)) { unset.push(m.h); matched.splice(matched.indexOf(m), 1); }
     const auto = matched.filter((m) => m.c.isGenerated || m.c.isManaged);
@@ -3863,7 +3870,7 @@
     };
     pop.replaceChildren(el("div", { onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); closeFloating(); } } },
       el("div", { class: "pv-body" },
-        el("div", { class: "imp-head", text: `Import ${plural(filled.length, "row")} into ${t.tableName}` }),
+        el("div", { class: "imp-head", text: `Import ${plural(filled.length, "row")} into ${titleOf(t)}` }),
         el("div", { class: "note", text: `From ${fileName}. ${matched.length} of ${headers.length} columns match:` }),
         el("div", { class: "imp-cols", text: matched.map((m) => m.c.name).join(", ") }),
         legacy ? el("div", { class: "imp-warn", text: "The file isn't UTF-8, so it was read as Western European (Windows-1252). If letters come out wrong, save it as “CSV UTF-8” and import that." }) : null,
@@ -3930,7 +3937,7 @@
     } }, "Create draft rows");
     count.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go.click(); } });
     pop.replaceChildren(el("div", { class: "pv-body sample" },
-      el("div", { class: "imp-head" }, `Sample rows for ${t.tableName}`),
+      el("div", { class: "imp-head" }, `Sample rows for ${titleOf(t)}`),
       el("label", { class: "sample-line" }, "Rows", count),
       el("label", { class: "check" }, nullable, " Fill nullable columns too"),
       el("p", { class: "note", text: "Values follow each column's type and name (emails, names, dates, enum values…). Foreign keys use rows that exist. Keys, generated and managed columns are left to the database. Nothing is written until you save." })),
@@ -4228,7 +4235,7 @@
   async function deleteSelected() {
     if (isReadOnly() || waitForSave()) return;
     const n = S.selected.size;
-    if (!n || !confirm(`Delete ${plural(n, "row")} from ${T().tableName}? This cannot be undone.`)) return;
+    if (!n || !confirm(`Delete ${plural(n, "row")} from ${titleOf(T())}? This cannot be undone.`)) return;
     const table = S.table;
     const rows = [...S.selected].map((ri) => S.rows[ri]);
     saving = true;
@@ -4323,7 +4330,7 @@
     const t = T();
     const p = new URLSearchParams();
     if (S.schema) p.set("schema", S.schema);
-    p.set("table", t.tableName);
+    setTable(p, t);
     p.set("view", "table");
     p.set("filter", JSON.stringify(eqFilter(t.primaryKeys.map((k) => [k, cellText(dr.data[k])]))));
     p.set("row", "1");
@@ -4384,7 +4391,7 @@
     if (!t) return "#";
     const p = new URLSearchParams();
     p.set("schema", schemaOf(t));
-    p.set("table", t.tableName);
+    setTable(p, t);
     p.set("view", "table");
     p.set("filter", JSON.stringify(filter));
     return "#" + p.toString();
@@ -4625,7 +4632,7 @@
       const p = vz.positions[t.id] || auto[t.id];
       const cols = [...t.columns].sort((a, b) => (b.isPrimary - a.isPrimary));
       const card = el("div", { class: "erd", "data-id": t.id, style: { left: p.x + "px", top: p.y + "px" } },
-        el("header", {}, el("span", { text: t.tableName }), el("button", { class: "open", title: `Open ${t.tableName}`, "aria-label": `Open ${t.tableName}`, onclick: () => openTable(t.id) }, ico("open"))),
+        el("header", {}, el("span", { text: titleOf(t) }), el("button", { class: "open", title: `Open ${titleOf(t)}`, "aria-label": `Open ${titleOf(t)}`, onclick: () => openTable(t.id) }, ico("open"))),
         cols.map((c) => el("div", { class: "row" + (c.isPrimary ? " pk" : "") + (c.fk ? " fk" : ""), "data-col": c.name, title: c.fk ? `→ ${c.fk.entity}.${c.fk.column}` : c.dbType || c.type },
           el("span", { class: "marks" }, c.nullable ? el("span", { class: "key nul", text: "?" }) : null, c.isPrimary ? el("span", { class: "key pk" }) : null, c.fk ? el("span", { class: "key fk" }) : null),
           el("span", { class: "n", text: c.name }),
@@ -4783,7 +4790,7 @@
         path.dataset.b = c.fk.entity;
         if (vz.sel && (vz.sel === t.id || vz.sel === c.fk.entity)) path.classList.add("sel");
         const title = document.createElementNS(NS, "title");
-        title.textContent = `${t.tableName}.${c.name} → ${c.fk.entity}.${c.fk.column}`;
+        title.textContent = `${titleOf(t)}.${c.name} → ${c.fk.entity}.${c.fk.column}`;
         path.append(title);
         svg.append(path);
         const rel = t.relations.find((r) => r.name === c.fk.relation);
@@ -5034,9 +5041,9 @@
     const d = tableDetails(t, (id) => selectErd(id, true));
     $("#ep-head").replaceChildren(
       el("div", { class: "rp-title" },
-        el("h2", { class: "rp-name", text: t.tableName }),
+        el("h2", { class: "rp-name", text: titleOf(t) }),
         el("span", { class: "muted small", text: d.subtitle })),
-      el("button", { class: "btn ep-open", title: `Open ${t.tableName} in the table view`, onclick: () => openTable(t.id) }, ico("open"), "Open"),
+      el("button", { class: "btn ep-open", title: `Open ${titleOf(t)} in the table view`, onclick: () => openTable(t.id) }, ico("open"), "Open"),
       el("button", { class: "icon-btn sm", title: "Close (Esc)", "aria-label": "Close table details", onclick: () => { selectErd(null); $("#viz").focus(); } }, ico("x")));
     const body = $("#ep-body");
     const host = structureHost();
@@ -5050,7 +5057,7 @@
    */
   function tableDetails(t, onJump, extra = []) {
     const byId = new Map(S.meta.tables.map((x) => [x.id, x]));
-    const nameOf = (id) => byId.get(id)?.tableName || id;
+    const nameOf = (id) => (byId.has(id) ? titleOf(byId.get(id)) : id);
     const jump = (id, ...kids) => byId.has(id)
       ? el("button", { class: "ep-link", title: `Show ${nameOf(id)}`, onclick: () => onJump(id) }, ...kids)
       : el("span", { class: "ep-link off" }, ...kids);
@@ -5086,7 +5093,7 @@
     const incoming = [];
     for (const o of S.meta.tables) for (const c of o.columns) if (c.fk && c.fk.entity === t.id && o.id !== t.id) incoming.push([o, c]);
     const refs = incoming.map(([o, c]) => el("li", {},
-      jump(o.id, el("span", { class: "ep-rel-name", text: `${o.tableName}.${c.name}` }), el("span", { class: "muted", text: `→ ${c.fk.column}` }), ico("arrow"))));
+      jump(o.id, el("span", { class: "ep-rel-name", text: `${titleOf(o)}.${c.name}` }), el("span", { class: "muted", text: `→ ${c.fk.column}` }), ico("arrow"))));
 
     const section = (title, n, list) => el("section", { class: "ep-sec" },
       el("h3", {}, title, el("span", { class: "ep-count", text: String(n) })), list);
