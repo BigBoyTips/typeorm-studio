@@ -1263,7 +1263,7 @@
             c.isPrimary ? ico("key", "pk") : c.fk ? ico("key", "fk") : isRequired(c) ? el("span", { class: "req", text: "*", title: "required" }) : null,
             sortMark(si),
             el("span", { class: "name" + (c.comment ? " noted" : ""), text: c.name }),
-            el("span", { class: "type", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }),
+            el("span", { class: "type", text: (c.dbType || c.type) + (c.isArray && c.type !== "set" ? "[]" : "") }),
             el("span", { class: "hctl" + (pinned || sorted ? " on" : c.isMasked ? " on eye-only" : "") },
               revealButton(c),
               el("button", { class: "stats", title: "Values in this column", "aria-label": `Values in ${c.name}`, onclick: (e) => { e.stopPropagation(); openColumnStats(c, e.currentTarget.closest("th")); } }, ico("activity")),
@@ -1430,7 +1430,7 @@
         ico("link", "jn"),
         sortMark(si),
         el("span", { class: "name" }, el("span", { class: "via", text: c.joined.path + "." }), c.joined.column),
-        el("span", { class: "type", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }),
+        el("span", { class: "type", text: (c.dbType || c.type) + (c.isArray && c.type !== "set" ? "[]" : "") }),
         el("span", { class: "hctl" + (pinned || sorted ? " on" : c.isMasked ? " on eye-only" : "") },
           revealButton(c),
           el("button", { class: pinned ? "on" : "", title: pinned ? "Unpin column" : "Pin column", "aria-label": pinned ? "Unpin column" : "Pin column", onclick: (e) => { e.stopPropagation(); togglePin(gc.key); } }, ico("pin")),
@@ -2002,7 +2002,7 @@
         c.isPrimary ? ico("key", "pk") : c.fk ? ico("key", "fk") : gc.joined ? ico("link", "jn") : null,
         el("span", { class: "n" + (c.comment ? " noted" : ""), text: c.name, title: c.comment || null }),
         edited ? el("span", { class: "rp-tag", text: "unsaved" }) : null,
-        el("span", { class: "t", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") })),
+        el("span", { class: "t", text: (c.dbType || c.type) + (c.isArray && c.type !== "set" ? "[]" : "") })),
       c.comment ? el("dd", { class: "rp-note", text: c.comment }) : null,
       el("dd", {}, cellEditable(dr, gc)
           // named by its text, so the value read out is the one shown (WCAG 2.5.3)
@@ -2451,11 +2451,26 @@
       if (c.fk && S.tables.get(c.fk.entity)) pick = fkPicker(c, input, current, (v) => commit(v));
       const formatBtn = c.group === "json" ? el("button", { type: "button", title: "Indent the JSON (Shift+Alt+F)", onclick: () => formatInput() }, "Format") : null;
       // JSON stored as one quoted string, as Studio up to 2.2.2 did in json columns: offer the JSON inside
+      // a list of an enum's values, or a SET: tick them, or type
+      const listed = () => { const v = /^\s*\[/.test(input.value) ? jsonValue(input.value) : input.value.replace(/^\s*\{|\}\s*$/g, "").split(",").map((x) => x.trim()).filter(Boolean); return Array.isArray(v) ? v.map(String) : []; };
+      const ticks = c.isArray && c.enumValues?.length && c.enumValues.length <= 100
+        ? el("div", { class: "opt-ticks", role: "group", "aria-label": `Values of ${c.name}`, onkeydown: (e) => {
+          e.stopPropagation();
+          if (e.key === "Escape") { e.preventDefault(); cancel(); } else if (e.key === "Enter") { e.preventDefault(); trySave(); }
+        } }, c.enumValues.map((v) => el("label", { class: "check" }, el("input", { type: "checkbox", value: v, onchange: (e) => {
+          const now = listed();
+          input.value = JSON.stringify(!e.target.checked ? now.filter((x) => x !== v) : c.type === "set" ? c.enumValues.filter((x) => x === v || now.includes(x)) : [...now, v]);
+          auto();
+        } }), v)))
+        : null;
+      const tick = () => ticks?.querySelectorAll("input").forEach((x) => { x.checked = listed().includes(x.value); });
+      tick();
+      input.addEventListener("input", tick);
       const inner = holdsJson(c) ? jsonValue(jsonValue(current)) : null;
       const unwrapBtn = inner !== null && typeof inner === "object" && typeof jsonValue(current) === "string"
         ? el("button", { type: "button", title: "The cell holds a string with JSON inside. Replace the string with that JSON.", onclick: () => { input.value = prettyJson(jsonValue(current)); validate(); input.focus(); } }, "Unwrap")
         : null;
-      pop.replaceChildren(el("div", { class: "pv-body" }, input, errLine, pick ? pick.el : null),
+      pop.replaceChildren(el("div", { class: "pv-body" }, input, ticks, errLine, pick ? pick.el : null),
         foot(saveBtn, formatBtn, unwrapBtn, numeric || c.group === "json" ? null : el("span", {}, el("kbd", {}, "Shift+Enter"), " newline")));
       setTimeout(auto, 0);
     }
@@ -3481,6 +3496,10 @@
       if (c.group === "numeric" && /^-?\d+(\.\d+)?$/.test(s) && !/bigint|int8|decimal|numeric|money/.test(`${c.type} ${c.dbType || ""}`)) return String(Number(s));
       if (c.group === "boolean") return String(v === true || s === "true" || s === "1");
       if (c.group === "datetime") return moment(c, s).at;
+      if (/^(simple-array|set)$/.test(c.type)) {
+        const list = s.startsWith("[") ? jsonValue(s) : null;
+        return JSON.stringify(Array.isArray(list) ? list.join(",") : s); // as it is stored
+      }
       const clock = c.group === "time" && /mssql/.test(drv) && /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(s);
       if (clock) return `new Date(1970, 0, 1, ${clock.slice(1).map((x) => Number(x || 0)).join(", ")})`; // SQL Server's driver refuses text
       return JSON.stringify(String(v));
@@ -3964,6 +3983,7 @@
       }
       if (c.fk && oneToOne(c)) return c.nullable ? null : refKeys[c.name][i % refKeys[c.name].length];
       if (c.fk) return refKeys[c.name].length ? pick(refKeys[c.name]) : null;
+      if (c.type === "set") return c.enumValues.length ? JSON.stringify(c.enumValues.filter((v, n) => n === i % c.enumValues.length || Math.random() < 0.3)) : undefined;
       if (c.isArray && c.type !== "array") {
         const items = [i, i + 1].map((n) => value({ ...c, group: c.itemGroup || c.group, isArray: false }, n));
         if (items.some((v) => v === null || v === undefined)) return undefined;
@@ -5030,7 +5050,7 @@
           c.comment ? el("span", { class: "ep-note", text: c.comment }) : null,
           m ? el("span", { class: "ep-meta", text: m, title: m }) : null,
           c.fk ? el("span", { class: "ep-ref" }, "→ ", jump(c.fk.entity, `${nameOf(c.fk.entity)}.${c.fk.column}`)) : null),
-        el("span", { class: "ep-type", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }));
+        el("span", { class: "ep-type", text: (c.dbType || c.type) + (c.isArray && c.type !== "set" ? "[]" : "") }));
     });
 
     const kindText = { "one-to-one": "1:1", "one-to-many": "1:n", "many-to-one": "n:1", "many-to-many": "n:m" };

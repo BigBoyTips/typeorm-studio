@@ -3169,3 +3169,37 @@ test("columns with a transformer: filter, edit and copy what is shown", async ()
     await own.destroy();
   }
 });
+
+test("a MySQL SET is a list of its values: filter, edit, copy", { skip: !/mysql|mariadb/.test(DB) }, async () => {
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioSet", tableName: "studio_set", columns: { id: { type: Number, primary: true }, days: { type: "set", enum: ["mon", "tue", "all day"], nullable: true } } })] });
+  await own.initialize();
+  try {
+    await own.query("DROP TABLE IF EXISTS studio_set");
+    await own.synchronize();
+    const run = async (req) => {
+      const r = await createStudioDispatcher(own)({ table: "StudioSet", ...req });
+      if (!r.ok) throw new Error(r.error.message);
+      return JSON.parse(JSON.stringify(r.result));
+    };
+    const c = (await run({ procedure: "introspect" })).tables[0].columns.find((x) => x.name === "days");
+    assert.deepEqual([c.type, c.group, c.isArray, c.enumValues], ["set", "string", true, ["mon", "tue", "all day"]]);
+    await run({ procedure: "insert", rows: [{ id: 1, days: '["all day","mon"]' }, { id: 2, days: "tue" }, { id: 3, days: "" }, { id: 4 }] });
+    const base = { procedure: "query", pageIndex: 0, pageSize: 10, sortOrder: [{ column: "id", direction: "asc" }] };
+    assert.deepEqual((await run(base)).rows.map((r) => r.days), [["mon", "all day"], ["tue"], [], null]);
+    const ids = async (operator, value) => (await run({ ...base, filter: g([f("days", operator, value)]) })).rows.map((r) => r.id);
+    assert.deepEqual(await ids("=", '["mon","all day"]'), [1]);
+    assert.deepEqual(await ids("=", "all day, mon"), [1], "in any order");
+    assert.deepEqual(await ids("!=", "tue"), [1, 3]);
+    assert.deepEqual(await ids("in", ['["tue"]', "[]"]), [2, 3]);
+    assert.deepEqual(await ids("contains", "mon"), [1]);
+    assert.deepEqual((await run({ procedure: "column-stats", column: "days" })).top.length, 3);
+    await run({ procedure: "update", updates: [{ row: { id: 2 }, changes: { days: '["tue","mon"]' }, original: { days: ["tue"] } }] });
+    assert.equal((await own.query("SELECT days FROM studio_set WHERE id = 2"))[0].days, "mon,tue");
+    await assert.rejects(run({ procedure: "update", updates: [{ row: { id: 2 }, changes: { days: "sun" } }] }), /"sun" is not one of mon, tue, all day \(days\)/);
+    const { sql } = await run({ procedure: "rows-sql", rows: [{ id: 1 }] });
+    assert.match(sql, /'mon,all day'/);
+  } finally {
+    await own.query("DROP TABLE IF EXISTS studio_set");
+    await own.destroy();
+  }
+});

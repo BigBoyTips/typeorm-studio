@@ -464,6 +464,7 @@ a.rp-rel, a.icon-btn, #grid a.go { color: inherit; text-decoration: none; }
 .popover .pv-foot button:hover { color: var(--fg); }
 kbd { font-family: var(--sans); font-size: 11px; font-weight: 600; border: 1px solid var(--border-2); border-radius: 6px; padding: 0 5px; background: var(--bg-3); color: var(--muted); }
 .opt-list { display: flex; flex-direction: column; }
+.opt-ticks { display: flex; flex-wrap: wrap; gap: 4px 14px; max-height: 180px; overflow: auto; margin-top: 8px; }
 .opt-list button { text-align: left; border: 0; background: transparent; padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; }
 .opt-list button:hover, .opt-list button.cur { background: var(--bg-3); }
 .fk-box { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 6px; }

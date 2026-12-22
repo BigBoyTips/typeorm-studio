@@ -356,6 +356,7 @@ function spatialAs(type: string, driver: string): "geojson" | "wkt" | undefined 
 }
 
 export function typeGroup(type: string, column: ColumnMetadata): DataTypeGroup {
+  if (type === "set") return "string"; // MySQL's: any number of its values, a list for TypeORM
   if (column.enum && column.enum.length) return "enum";
   const of = column.entityMetadata as unknown as { dataSource?: DataSource; connection?: DataSource } | undefined;
   const driver = String((of?.dataSource ?? of?.connection)?.options?.type ?? "");
@@ -521,7 +522,7 @@ export class TypeormStudioAdapter {
       type,
       dbType: this.dbType(c),
       group,
-      isArray: c.isArray || type === "simple-array",
+      isArray: c.isArray || type === "simple-array" || type === "set",
       nullable: c.isNullable,
       isPrimary: c.isPrimary,
       isGenerated: byDatabase,
@@ -1530,6 +1531,15 @@ export class TypeormStudioAdapter {
         // shown and exported as ["a","b"]; typed as a,b too
         const list = /^\s*\[/.test(v) ? tryJson(v) : undefined;
         return Array.isArray(list) ? list.map(String) : v.split(",");
+      }
+      if (t === "set") {
+        const list = /^\s*\[/.test(v) ? tryJson(v) : undefined;
+        const given = Array.isArray(list) ? list.map(String) : v.split(",").map((x) => x.trim()).filter((x) => x !== "");
+        // as MySQL keeps it: each once, in the order of the column's own list
+        const all = (c.enum ?? []).map(String);
+        const wrong = given.find((x) => !all.includes(x));
+        if (all.length && wrong !== undefined) throw new StudioError(`"${wrong}" is not one of ${all.join(", ")} (${c.databaseName})`);
+        return all.length ? all.filter((x) => given.includes(x)) : given;
       }
     }
     // written out here, because TypeORM 0.3 doesn't

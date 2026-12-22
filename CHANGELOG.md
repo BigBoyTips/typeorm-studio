@@ -460,6 +460,9 @@ All notable changes to this project are listed here. The format follows
   kept as `1,2` saved `undefined,undefined`. Filters on them found nothing, or the other rows. The text is read as
   the kind of value that the transformer shows, and refused if it can't be one.
 - On MongoDB, where TypeORM leaves transformers out, Studio does too: it showed values that the application doesn't.
+- **MySQL and MariaDB `SET` columns can be edited and filtered.** The editor offered one value of the set, a list of
+  several was refused, and `=`, "is one of" and a click on a common value found nothing. Its values are ticked in the
+  editor now, and those of a PostgreSQL enum array too.
 
 ## [2.2.2] - 2026-12-20
 

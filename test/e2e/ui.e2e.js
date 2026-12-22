@@ -1153,6 +1153,49 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("a SET's values are ticked in its editor", async () => {
+    // only MySQL has one: the UI is told that Post's title is
+    let saved = null;
+    await page.route("**/api", async (route) => {
+      const { procedure, ...req } = JSON.parse(route.request().postData() || "{}");
+      if (procedure === "save") { saved = req; return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: false, error: { message: "seen" } }) }); }
+      if (procedure !== "introspect" && !(procedure === "query" && req.table === "Post")) return route.fallback();
+      const response = await route.fetch();
+      const json = await response.json();
+      if (procedure === "query") for (const row of json.result.rows) row.title = ["mon"];
+      else Object.assign(json.result.tables.find((t) => t.id === "Post").columns.find((c) => c.name === "title"), { type: "set", isArray: true, enumValues: ["mon", "tue", "all day"] });
+      await route.fulfill({ response, json });
+    });
+    try {
+      await go("#table=post");
+      await page.reload();
+      await settle(900);
+      const title = cell(0, await colIndex("title"));
+      const ticked = () => page.$$eval("#popover .opt-ticks input", (x) => x.filter((i) => i.checked).map((i) => i.value).join());
+      await title.dblclick();
+      assert((await ticked()) === "mon", await ticked());
+      await page.fill("#popover textarea", "all day, mon");
+      assert((await ticked()) === "mon,all day", "ticks follow what is typed: " + (await ticked()));
+      await page.locator("#popover .opt-ticks label", { hasText: "tue" }).click();
+      assert((await page.inputValue("#popover textarea")) === '["mon","tue","all day"]', await page.inputValue("#popover textarea"));
+      await page.locator("#popover .opt-ticks label", { hasText: "mon" }).click();
+      await page.keyboard.press("Enter");
+      assert((await title.textContent()).trim() === '["tue","all day"]', await title.textContent());
+      await page.click("#save-btn");
+      await page.waitForSelector(".toast:has-text('seen')");
+      assert(saved.updates[0].changes.title === '["tue","all day"]', JSON.stringify(saved));
+      await page.click("#discard-btn");
+      await title.dblclick();
+      await page.keyboard.press("Enter");
+      assert(!(await page.isVisible("#save-btn")), "nothing changed");
+      await page.evaluate(() => document.querySelectorAll("#toast .toast").forEach((t) => t.remove()));
+    } finally {
+      await page.unroute("**/api");
+      await page.reload();
+      await settle(900);
+    }
+  });
+
   await step("compare two selected rows, differences marked", async () => {
     await go("#table=user");
     await page.locator("#grid tbody td.rowsel").nth(0).click();
