@@ -159,6 +159,7 @@
     }
     // a row link (Copy link in the row preview) opens its row in the preview once it loads
     S.openRow = S.view === "table" && p.get("row") === "1";
+    if (S.table && p.get("deleted") === "1") store.set(deletedKey(S.table), true);
     // a shared link brings its joined columns along
     if (S.table && p.has("join")) storeJoins(S.table, p.get("join").split(",").filter(Boolean));
   }
@@ -187,6 +188,7 @@
       if (S.sort.length) p.set("sort", S.sort.map((s) => `${s.column}:${s.direction}`).join(","));
       if (S.filter.filters.length) p.set("filter", JSON.stringify(S.filter));
       if (joinKeys().length) p.set("join", joinKeys().join(","));
+      if (showsDeleted()) p.set("deleted", "1");
     }
     updateTitle();
     const hash = "#" + p.toString();
@@ -374,6 +376,31 @@
     if (dr.kind === "new") return dr.data[key];
     const e = S.edits.get(dr.ri);
     return e && key in e ? e[key] : dr.data[key];
+  }
+  /* ---------- soft-deleted rows ---------- */
+  const deletedColumn = (t = T()) => (t && t.columns.find((c) => c.isDeleteDate)) || null;
+  /** Whether the open table leaves its soft-deleted rows out, as TypeORM's `find` does. MongoDB returns them always. */
+  const canHideDeleted = () => !isMongo() && !!deletedColumn();
+  const deletedKey = (id) => `show-deleted:${S.meta.driver}:${S.meta.database || ""}:${id}`;
+  const showsDeleted = () => canHideDeleted() && store.get(deletedKey(S.table), false) === true;
+  const isSoftDeleted = (dr) => { const c = dr && dr.kind === "row" && deletedColumn(); return !!c && (cellValue(dr, c.name) ?? null) !== null; };
+  function setShowDeleted(on) {
+    if (!confirmDiscard()) return;
+    resetPending();
+    store.set(deletedKey(S.table), on);
+    S.page = 0;
+    writeHash(true);
+    load();
+  }
+  function syncDeletedButton() {
+    const b = $("#deleted-btn");
+    b.classList.toggle("hidden", !canHideDeleted());
+    if (!canHideDeleted()) return;
+    const on = showsDeleted();
+    b.textContent = on ? "soft-deleted shown" : "soft-deleted hidden";
+    b.title = `Rows where ${deletedColumn().name} is set are ${on ? "shown, crossed out. Click to leave them out" : "left out, as TypeORM's find does. Click to show them"}`;
+    b.setAttribute("aria-pressed", String(on));
+    b.onclick = () => setShowDeleted(!on);
   }
   function cellEditable(dr, gc) {
     if (!gc.col || gc.joined || isReadOnly()) return false;
@@ -874,7 +901,7 @@
     if (!t) return renderEmptyTable();
     if (!append) relCounts.clear(); // rows may have been added or removed since
     const id = ++S.reqId;
-    const countKey = JSON.stringify([S.table, S.filter, S.search]);
+    const countKey = JSON.stringify([S.table, S.filter, S.search, showsDeleted()]);
     const reuseCount = (append || keepCount) && S.countKey === countKey;
     let appendFrom = -1;
     const page = append ? Math.floor(S.rows.length / S.size) : S.infinite ? 0 : S.page;
@@ -884,6 +911,7 @@
         table: S.table, pageIndex: page, pageSize: S.size,
         sortOrder: S.sort, filter: S.filter, search: S.search || undefined,
         joins: joinKeys().length ? joinKeys() : undefined,
+        withDeleted: showsDeleted() || undefined,
         count: reuseCount ? false : undefined,
       });
       if (id !== S.reqId) return;
@@ -1018,6 +1046,7 @@
     $("#pg-size-label").textContent = `${S.size} rows per page`;
     $("#infinite").checked = inf;
     const shown = S.rows.length;
+    syncDeletedButton();
     $("#row-count").textContent = S.total ? (inf ? `${shown.toLocaleString()} of ${S.total.toLocaleString()} rows` : `${(S.page * S.size + 1).toLocaleString()}–${(S.page * S.size + shown).toLocaleString()} of ${S.total.toLocaleString()} rows`) : "";
   }
 
@@ -1282,7 +1311,7 @@
     const table = S.table;
     let r;
     try {
-      r = await call("column-stats", { table, column: c.name, filter: S.filter, search: S.search || undefined });
+      r = await call("column-stats", { table, column: c.name, filter: S.filter, search: S.search || undefined, withDeleted: showsDeleted() || undefined });
     } catch (e) {
       if (pop.contains(body)) body.replaceChildren(body.firstChild, el("p", { class: "note error", text: e.message }));
       return;
@@ -1346,10 +1375,10 @@
   function syncRowState(tr, dr, r) {
     const selected = dr.kind === "row" && S.selected.has(dr.ri);
     // zebra stripes by row number: with rows coming and going, :nth-child would flicker
-    tr.className = [dr.kind === "new" ? "new" : selected ? "selected" : "", r % 2 ? "alt" : "", isPreviewed(r) ? "previewed" : ""].filter(Boolean).join(" ");
+    tr.className = [dr.kind === "new" ? "new" : selected ? "selected" : "", r % 2 ? "alt" : "", isPreviewed(r) ? "previewed" : "", isSoftDeleted(dr) ? "gone" : ""].filter(Boolean).join(" ");
     if (selected) tr.setAttribute("aria-selected", "true"); else tr.removeAttribute("aria-selected");
     const rs = tr.firstElementChild;
-    rs.title = dr.kind === "new" ? "Remove this new row" : selected ? "Deselect row" : "Select row (Shift: range)";
+    rs.title = (isSoftDeleted(dr) ? "Soft-deleted. " : "") + (dr.kind === "new" ? "Remove this new row" : selected ? "Deselect row" : "Select row (Shift: range)");
     const want = dr.kind === "new" ? "−" : selected ? "check" : "";
     if (rs.dataset.state !== want) {
       rs.dataset.state = want;
@@ -1389,6 +1418,7 @@
     // Reading a width forces a layout of the freshly built grid (~250 ms at 500 rows), so only
     // when the note is actually shown (then the grid is empty and the layout is cheap).
     if (hidden) return;
+    const showDeletedBtn = () => (canHideDeleted() && !showsDeleted() ? el("button", { class: "btn", onclick: () => setShowDeleted(true) }, "Show soft-deleted rows") : "");
     const clearAll = () => { S.pills = []; S.search = ""; syncSearchUi(); applyPills(); };
     note.style.setProperty("--wrap-w", $("#grid-wrap").clientWidth + "px");
     if (S.loadError) {
@@ -1402,8 +1432,8 @@
           S.sort.length ? el("button", { class: "btn", onclick: () => { S.sort = []; S.page = 0; writeHash(true); load(); } }, "Clear sorting") : null,
           el("button", { class: "btn primary", onclick: () => load() }, "Retry"))));
     } else if (filtered) {
-      note.replaceChildren(el("div", { text: "No rows match the current filters." }), el("button", { class: "btn", onclick: clearAll }, "Clear filters and search"));
-    } else note.replaceChildren(el("div", { text: "No rows" }));
+      note.replaceChildren(el("div", { text: "No rows match the current filters." }), el("button", { class: "btn", onclick: clearAll }, "Clear filters and search"), showDeletedBtn());
+    } else note.replaceChildren(el("div", { text: "No rows" }), showDeletedBtn());
   }
 
   // ObjectIds and UUIDs made close together share their start (time, machine) and differ at the end:
@@ -1632,6 +1662,7 @@
       items.push(el("div", { class: "m-sep" }));
       items.push(item("edit", "Edit cell", () => beginEdit(r, ci), { "data-act": "edit" }));
       if (c.nullable && v !== null) items.push(item("x", "Set to NULL", () => { setCell(dr, c.name, null); render(); }, { "data-act": "set-null" }));
+      if (isSoftDeleted(dr)) items.push(item("undo", "Restore this row", () => { setCell(dr, deletedColumn().name, null); render(); }, { "data-act": "restore", title: `Clears ${deletedColumn().name}. Save to apply.` }));
     }
     if (c.fk && v !== null && v !== undefined && saved) {
       items.push(el("div", { class: "m-sep" }));
@@ -1744,7 +1775,7 @@
     $(`#grid tbody tr[data-r="${r}"]`)?.classList.add("previewed");
 
     const at = S.newRows.length ? r - S.newRows.length : r;
-    const where = dr.kind === "new" ? "New row, not saved yet" : `Row ${((S.infinite ? 0 : S.page * S.size) + at + 1).toLocaleString()} of ${S.total.toLocaleString()}`;
+    const where = dr.kind === "new" ? "New row, not saved yet" : `Row ${((S.infinite ? 0 : S.page * S.size) + at + 1).toLocaleString()} of ${S.total.toLocaleString()}${isSoftDeleted(dr) ? " · soft-deleted" : ""}`;
     // buttons keep the focus when the panel is redrawn for the next row
     const held = document.activeElement && document.activeElement.closest("#rp-head") ? document.activeElement.getAttribute("aria-label") : null;
     $("#rp-head").replaceChildren(
@@ -3028,6 +3059,10 @@
         title: showUtc ? "Times are shown and edited in UTC" : `Times are shown and edited in local time (${tzLabel()})`,
         onclick: () => { closeFloating(); setShowUtc(!showUtc); toast(showUtc ? "Times are shown in UTC" : `Times are shown in local time (${tzLabel()})`); },
       }, ico("clock"), el("span", { text: "Show times in UTC" }), showUtc ? ico("check", "m-cur-ico") : null),
+      S.view === "table" && canHideDeleted() ? el("button", {
+        class: "m-item", role: "menuitemcheckbox", "aria-checked": String(showsDeleted()), id: "deleted-toggle",
+        onclick: () => { closeFloating(); setShowDeleted(!showsDeleted()); },
+      }, ico("eye"), el("span", { text: "Show soft-deleted rows" }), showsDeleted() ? ico("check", "m-cur-ico") : null) : null,
       S.meta.readOnly ? null : el("button", {
         class: "m-item", role: "menuitemcheckbox", "aria-checked": String(isLocked()), id: "lock-toggle",
         title: "Make the tables read-only in this browser, so nothing is changed by accident",
@@ -3358,7 +3393,7 @@
   async function openViewSql() {
     try {
       const joins = joinKeys();
-      const r = await call("view-sql", { table: S.table, pageIndex: S.infinite ? 0 : S.page, pageSize: S.infinite ? Math.max(S.size, S.rows.length) : S.size, sortOrder: S.sort, filter: S.filter, search: S.search || undefined, joins: joins.length ? joins : undefined });
+      const r = await call("view-sql", { table: S.table, pageIndex: S.infinite ? 0 : S.page, pageSize: S.infinite ? Math.max(S.size, S.rows.length) : S.size, withDeleted: showsDeleted() || undefined, sortOrder: S.sort, filter: S.filter, search: S.search || undefined, joins: joins.length ? joins : undefined });
       await openSqlWith(r.sql + ";");
     } catch (e) {
       toast(e.message, true);
@@ -3377,7 +3412,7 @@
     btn.disabled = true;
     try {
       const joins = joinKeys();
-      const r = await call("export", { table: t.id, sortOrder: S.sort, filter: S.filter, search: S.search || undefined, joins: joins.length ? joins : undefined });
+      const r = await call("export", { table: t.id, withDeleted: showsDeleted() || undefined, sortOrder: S.sort, filter: S.filter, search: S.search || undefined, joins: joins.length ? joins : undefined });
       if (format !== "json") jsonAsText(t, r.rows);
       const cols = (visibleOnly ? visibleDataColumns() : dataColumns().map((c) => c.name)).filter((c) => r.columns.includes(c));
       const objs = r.rows.map((row) => Object.fromEntries(cols.map((c) => [c, row[c] ?? null])));

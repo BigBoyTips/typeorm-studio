@@ -298,7 +298,7 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         filter = { kind: "FilterGroup", id: "export", after: "and", filters: req.filter?.filters.length ? [{ ...req.filter, after: "and" }, next] : [next] };
       }
       const page = await adapter.query(
-        { table: req.table, filter, search: req.search, sortOrder: keyset ? [] : sortOrder, joins: req.joins, pageIndex: keyset ? 0 : pageIndex, pageSize: MAX_PAGE_SIZE },
+        { table: req.table, filter, search: req.search, sortOrder: keyset ? [] : sortOrder, joins: req.joins, withDeleted: req.withDeleted, pageIndex: keyset ? 0 : pageIndex, pageSize: MAX_PAGE_SIZE },
         { count: first },
       );
       if (first) total = page.filteredRowCount;

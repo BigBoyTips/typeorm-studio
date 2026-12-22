@@ -41,6 +41,7 @@ export function checkRequest(req: StudioRequest): void {
   if (has("sortOrder") && !(Array.isArray(r.sortOrder) && r.sortOrder.every((s) => isObject(s) && typeof s.column === "string"))) {
     throw new StudioError("`sortOrder` must be a list such as [{ column: \"id\", direction: \"asc\" }]");
   }
+  if (has("withDeleted") && typeof r.withDeleted !== "boolean") throw new StudioError("`withDeleted` must be true or false");
   if (["insert", "delete", "rows-sql"].includes(String(r.procedure)) && !(Array.isArray(r.rows) && r.rows.every(isObject))) {
     throw new StudioError("`rows` must be a list of objects");
   }

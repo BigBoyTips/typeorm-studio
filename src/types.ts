@@ -37,6 +37,8 @@ export interface StudioColumn {
   generationStrategy: string | null;
   /** Created/updated/deleted-date, version or generated columns are filled by TypeORM. */
   isManaged: boolean;
+  /** `@DeleteDateColumn()`: a row where it is set is soft-deleted. */
+  isDeleteDate: boolean;
   /** `select: false` in the entity, as for password hashes: the UI hides the values until asked to show them. */
   isMasked: boolean;
   defaultValue: string | null;
@@ -154,6 +156,11 @@ export interface QueryDetails {
    * the same paths as column names. Rows carry the values under the path.
    */
   joins?: string[];
+  /**
+   * Also return soft-deleted rows. By default they are left out, as TypeORM's `find` does.
+   * (MongoDB always returns them.)
+   */
+  withDeleted?: boolean;
   /**
    * `false` skips counting the matching rows (filteredRowCount is then -1). The count is a
    * scan of every matching row, so a client that already knows the total for this filter and
@@ -360,7 +367,7 @@ export type StudioRequest =
   | { procedure: "migrations" }
   | { procedure: "table-structure"; table: string }
   | { procedure: "row-estimates" }
-  | { procedure: "column-stats"; table: string; column: string; filter?: FilterGroup; search?: string }
+  | { procedure: "column-stats"; table: string; column: string; filter?: FilterGroup; search?: string; withDeleted?: boolean }
   | { procedure: "db-objects" }
   | { procedure: "db-object"; type: DbObjectType; id: string }
   | {

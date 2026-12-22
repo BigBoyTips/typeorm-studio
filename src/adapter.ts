@@ -343,6 +343,7 @@ export class TypeormStudioAdapter {
       isGenerated: c.isGenerated,
       generationStrategy: c.generationStrategy ?? null,
       isManaged: c.isCreateDate || c.isUpdateDate || c.isDeleteDate || c.isVersion || c.isGenerated,
+      isDeleteDate: c.isDeleteDate,
       isMasked: !c.isSelect,
       defaultValue: stringifyDefault(c.default),
       enumValues: (c.enum ?? []).map(String),
@@ -452,7 +453,7 @@ export class TypeormStudioAdapter {
    * Counts, nulls, distinct values, range and most common values of one column, under the same
    * filter and search as the table view, within the search time limit.
    */
-  async columnStats(d: { table: string; column: string; filter?: FilterGroup; search?: string }): Promise<ColumnStats> {
+  async columnStats(d: { table: string; column: string; filter?: FilterGroup; search?: string; withDeleted?: boolean }): Promise<ColumnStats> {
     const m = this.meta(d.table);
     const col = this.column(m, d.column);
     const { group } = columnType(col);
@@ -461,6 +462,7 @@ export class TypeormStudioAdapter {
       const counter = { n: 0 };
       const plan = new JoinPlan(m, (n) => this.esc(n));
       let qb = this.dataSource.createQueryBuilder().from(m.target, ALIAS);
+      if (d.withDeleted === true) qb.withDeleted();
       if (runner) qb.setQueryRunner(runner);
       if (d.filter && d.filter.filters.length) qb.andWhere(new Brackets((w) => this.applyFilter(m, w, d.filter!, counter, plan)));
       if (d.search) this.applySearch(m, qb, d.search, counter, plan, []);
@@ -781,10 +783,13 @@ export class TypeormStudioAdapter {
       return terms;
     };
 
+    // TypeORM adds "deleted date IS NULL" by itself unless told otherwise
+    const rows = (start?: SelectQueryBuilder<ObjectLiteral>) => (d.withDeleted === true ? this.baseSelect(m, start).withDeleted() : this.baseSelect(m, start));
+
     let qb: SelectQueryBuilder<ObjectLiteral>;
     if (!joinKeys.length) {
       const plan = new JoinPlan(m, (n) => this.esc(n));
-      qb = this.baseSelect(m);
+      qb = rows();
       where(qb, plan, []);
       for (const o of order(plan)) qb.addOrderBy(o.ref, o.dir);
       qb = plan.apply(qb).offset(pageIndex * pageSize).limit(pageSize);
@@ -799,7 +804,7 @@ export class TypeormStudioAdapter {
       let terms: { ref: string; dir: "ASC" | "DESC" }[] = [];
       qb = this.dataSource.createQueryBuilder().from((sub) => {
         const plan = new JoinPlan(m, (n) => this.esc(n));
-        const inner = this.baseSelect(m, sub);
+        const inner = rows(sub);
         where(inner, plan, d.search ? joinKeys.map((k) => plan.resolve(k)) : []);
         terms = order(plan);
         terms.forEach((o, i) => inner.addSelect(o.ref, `sk${i}`).addOrderBy(o.ref, o.dir));
@@ -825,7 +830,7 @@ export class TypeormStudioAdapter {
     // the count, and SQLite or MySQL would otherwise join every row just to count them.
     const counting = () => {
       const plan = new JoinPlan(m, (n) => this.esc(n));
-      const cq = this.baseSelect(m);
+      const cq = rows();
       where(cq, plan, d.search ? joinKeys.map((k) => plan.resolve(k)) : []);
       return plan.apply(cq).select("COUNT(*)", "count");
     };
@@ -1145,7 +1150,7 @@ export class TypeormStudioAdapter {
   /** A row as the grid shows it, read inside a transaction and locked against other writers where the database can. */
   private async lockedRow(em: { createQueryBuilder(): SelectQueryBuilder<ObjectLiteral> }, m: EntityMetadata, pkRow: Record<string, unknown>) {
     this.pkWhere(m, pkRow); // says which key is missing
-    const qb = this.baseSelect(m, em.createQueryBuilder());
+    const qb = this.baseSelect(m, em.createQueryBuilder()).withDeleted();
     m.primaryColumns.forEach((c, i) => {
       const p = `pk${i}`;
       qb.andWhere(`${this.ref(c.databaseName)} = :${p}`, { [p]: this.persist(c, this.coerce(c, pkRow[c.databaseName])) });
@@ -1155,7 +1160,7 @@ export class TypeormStudioAdapter {
   }
 
   private async reload(m: EntityMetadata, pkRow: Record<string, unknown>) {
-    const qb = this.baseSelect(m);
+    const qb = this.baseSelect(m).withDeleted();
     m.primaryColumns.forEach((c, i) => {
       const p = `pk${i}`;
       qb.andWhere(`${this.ref(c.databaseName)} = :${p}`, { [p]: this.persist(c, this.coerce(c, pkRow[c.databaseName])) });
@@ -1223,7 +1228,7 @@ export class TypeormStudioAdapter {
         const res = await repo.update(where, this.toEntity(m, u.changes));
         // MySQL reports 0 affected rows for no-op updates, so confirm before failing.
         // count(), not exist()/exists(): those are missing from early 0.3 releases and renamed in later ones.
-        if (res.affected === 0 && (await repo.count({ where })) === 0) {
+        if (res.affected === 0 && (await repo.count({ where, withDeleted: true })) === 0) {
           throw new StudioError(`Row no longer exists in ${m.name}`);
         }
       }
@@ -1270,7 +1275,7 @@ export class TypeormStudioAdapter {
     const batches = m.primaryColumns.length === 1 ? [rows] : rows.map((r) => [r]);
     for (const batch of batches) {
       if (!batch.length) continue;
-      const qb = this.baseSelect(m, undefined, (c, ref) => this.exactText(c, ref));
+      const qb = this.baseSelect(m, undefined, (c, ref) => this.exactText(c, ref)).withDeleted();
       if (m.primaryColumns.length === 1) {
         const c = m.primaryColumns[0];
         qb.where(`${this.ref(c.databaseName)} IN (:...pks)`, { pks: batch.map((r) => this.persist(c, this.coerce(c, r[c.databaseName]))) });

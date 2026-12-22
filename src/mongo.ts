@@ -206,6 +206,7 @@ export class MongoStudioAdapter {
       isGenerated: generated,
       generationStrategy: c.isObjectId ? "objectId" : (c.generationStrategy ?? null),
       isManaged: generated || c.isCreateDate || c.isUpdateDate || c.isDeleteDate || c.isVersion,
+      isDeleteDate: c.isDeleteDate,
       isMasked: !c.isSelect,
       defaultValue: stringifyDefault(c.default),
       enumValues: (c.enum ?? []).map(String),
