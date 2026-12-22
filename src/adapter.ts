@@ -280,6 +280,7 @@ export class TypeormStudioAdapter {
       schema: m.schema ?? null,
       kind,
       readOnly: kind === "view" || m.primaryColumns.length === 0,
+      comment: m.comment || null,
       primaryKeys: m.primaryColumns.map((c) => c.databaseName),
       columns: m.columns.map((c) => this.describeColumn(c)),
       relations: m.relations.map((r) => this.describeRelation(r)),
@@ -304,6 +305,7 @@ export class TypeormStudioAdapter {
       defaultValue: stringifyDefault(c.default),
       enumValues: (c.enum ?? []).map(String),
       length: c.length ? String(c.length) : null,
+      comment: c.comment || null,
       fk:
         rel && c.referencedColumn
           ? {

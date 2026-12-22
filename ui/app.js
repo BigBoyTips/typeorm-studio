@@ -484,7 +484,7 @@
     const nav = $("#tables");
     nav.replaceChildren(...(list.length ? list.map((t) => el("a", {
       href: "#", class: S.view === "table" && t.id === S.table ? "active" : "",
-      title: `${t.id} (${t.kind}${t.readOnly ? ", read-only" : ""})`,
+      title: `${t.id} (${t.kind}${t.readOnly ? ", read-only" : ""})${t.comment ? `\n\n${t.comment}` : ""}`,
       onclick: (e) => { e.preventDefault(); openTable(t.id); },
     }, el("span", { class: "t-name", text: t.tableName }), rowBadge(t))) : [el("div", { class: "none", text: "No matching tables" })]));
   }
@@ -800,11 +800,11 @@
         const sorted = si >= 0 ? S.sort[si].direction : null;
         const pinned = !!gc.pinned;
         if (gc.joined) return joinedHeader(gc, i, pinClass(i), pinStyle(i));
-        return el("th", { class: pinClass(i), style: pinStyle(i), title: `${c.propertyPath}: ${c.type}${c.dbType && c.dbType !== c.type ? ` (${c.dbType})` : ""}${c.nullable ? " (nullable)" : ""}${c.defaultValue ? ` · default ${c.defaultValue}` : ""}${c.fk ? ` · → ${c.fk.entity}.${c.fk.column}` : ""}${c.group === "datetime" && c.type !== "date" ? ` · shown in local time (${tzLabel()})` : ""}` },
+        return el("th", { class: pinClass(i), style: pinStyle(i), title: `${c.propertyPath}: ${c.type}${c.dbType && c.dbType !== c.type ? ` (${c.dbType})` : ""}${c.nullable ? " (nullable)" : ""}${c.defaultValue ? ` · default ${c.defaultValue}` : ""}${c.fk ? ` · → ${c.fk.entity}.${c.fk.column}` : ""}${c.group === "datetime" && c.type !== "date" ? ` · shown in local time (${tzLabel()})` : ""}${c.comment ? `\n\n${c.comment}` : ""}` },
           el("div", { class: "h" },
             c.isPrimary ? ico("key", "pk") : c.fk ? ico("key", "fk") : isRequired(c) ? el("span", { class: "req", text: "*", title: "required" }) : null,
             sorted ? ico(sorted === "asc" ? "up" : "down", "sorted") : null,
-            el("span", { class: "name", text: c.name }),
+            el("span", { class: "name" + (c.comment ? " noted" : ""), text: c.name }),
             el("span", { class: "type", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }),
             el("span", { class: "hctl" + (pinned || sorted ? " on" : "") },
               el("button", { class: "stats", title: "Values in this column", "aria-label": `Values in ${c.name}`, onclick: (e) => { e.stopPropagation(); openColumnStats(c, e.currentTarget.closest("th")); } }, ico("activity")),
@@ -907,7 +907,7 @@
     const si = S.sort.findIndex((s) => s.column === c.name);
     const sorted = si >= 0 ? S.sort[si].direction : null;
     const pinned = !!gc.pinned;
-    return el("th", { class: [cls, "joined"].filter(Boolean).join(" "), style, title: `${c.name}: ${c.dbType || c.type} from ${c.joined.via.join(" → ")} (LEFT JOIN, read-only)` },
+    return el("th", { class: [cls, "joined"].filter(Boolean).join(" "), style, title: `${c.name}: ${c.dbType || c.type} from ${c.joined.via.join(" → ")} (LEFT JOIN, read-only)${c.comment ? `\n\n${c.comment}` : ""}` },
       el("div", { class: "h" },
         ico("link", "jn"),
         sorted ? ico(sorted === "asc" ? "up" : "down", "sorted") : null,
@@ -1375,9 +1375,10 @@
     return el("div", { class: "rp-field" + (edited ? " edited" : ""), "data-col": c.name },
       el("dt", {},
         c.isPrimary ? ico("key", "pk") : c.fk ? ico("key", "fk") : gc.joined ? ico("link", "jn") : null,
-        el("span", { class: "n", text: c.name }),
+        el("span", { class: "n" + (c.comment ? " noted" : ""), text: c.name, title: c.comment || null }),
         edited ? el("span", { class: "rp-tag", text: "unsaved" }) : null,
         el("span", { class: "t", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") })),
+      c.comment ? el("p", { class: "rp-note", text: c.comment }) : null,
       el("dd", {}, cellEditable(dr, gc)
           // named by its text, so the value read out is the one shown (WCAG 2.5.3)
           ? el("div", { class: "rp-val rp-edit", role: "button", tabindex: "0", title: "Click to edit" }, el("span", { class: "sr-only", text: `Edit ${c.name}: ` }), panelValue(dr, gc, v))
@@ -3677,6 +3678,7 @@
           c.nullable ? el("span", { class: "key nul", title: "Nullable", text: "?" }) : null),
         el("div", { class: "ep-col-main" },
           el("span", { class: "ep-col-name", text: c.name }),
+          c.comment ? el("span", { class: "ep-note", text: c.comment }) : null,
           m ? el("span", { class: "ep-meta", text: m, title: m }) : null,
           c.fk ? el("span", { class: "ep-ref" }, "→ ", jump(c.fk.entity, `${nameOf(c.fk.entity)}.${c.fk.column}`)) : null),
         el("span", { class: "ep-type", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }));
@@ -3695,6 +3697,7 @@
       el("h3", {}, title, el("span", { class: "ep-count", text: String(n) })), list);
     // replaceChildren would print a null as the text "null": leave empty sections out
     const sections = [
+      t.comment && el("p", { class: "ep-desc", text: t.comment }),
       section("Columns", t.columns.length, el("ul", { class: "ep-cols" }, cols)),
       rels.length && section("Relations", rels.length, el("ul", { class: "ep-list" }, rels)),
       refs.length && section("Referenced by", refs.length, el("ul", { class: "ep-list" }, refs)),

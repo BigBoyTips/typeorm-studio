@@ -1207,6 +1207,19 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.locator("#grid tbody td.rowsel").first().click();
   });
 
+  await step("entity and column comments: header tooltip, row panel, Table info", async () => {
+    await go("#table=post&view=table");
+    const th = page.locator("#grid thead th", { has: page.locator(".name.noted") });
+    assert(await th.count() === 1, "one commented column");
+    assert(/Times the post was opened/.test(await th.getAttribute("title")), await th.getAttribute("title"));
+    await page.click("#info-btn");
+    await settle(300);
+    assert(/Blog posts/.test(await page.textContent(".ep-desc")), "table comment in Table info");
+    assert(/Times the post was opened/.test(await page.locator(".ep-note").first().textContent()), "column comment in Table info");
+    await page.click("#info-btn");
+    await settle(200);
+  });
+
   await step("theme button: switches, survives a reload, then follows the system again", async () => {
     await page.emulateMedia({ colorScheme: "light" });
     await go("#table=post&view=table");

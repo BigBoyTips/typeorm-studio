@@ -42,6 +42,8 @@ export interface StudioColumn {
   length: string | null;
   /** Foreign key target when this column is a relation join column. */
   fk: { entity: string; column: string; relation: string } | null;
+  /** The column's comment from the entity (`@Column({ comment })`), or null. */
+  comment: string | null;
 }
 
 export type RelationKind = "one-to-one" | "one-to-many" | "many-to-one" | "many-to-many";
@@ -75,6 +77,8 @@ export interface StudioTable {
   primaryKeys: string[];
   columns: StudioColumn[];
   relations: StudioRelation[];
+  /** The entity's comment (`@Entity({ comment })`), or null. */
+  comment: string | null;
 }
 
 export interface IntrospectResult {

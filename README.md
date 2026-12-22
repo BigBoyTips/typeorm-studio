@@ -150,6 +150,9 @@ edits and filters them as ObjectIds.
   panel: its row count, columns with types and keys, its relations, the
   tables that reference it, and its indexes and constraints as the database
   has them. Click a related table to open it.
+- **Comments**: `@Entity({ comment })` and `@Column({ comment })` show up in
+  Table info, under the field name in the row panel, and in the column header's
+  tooltip. A commented column's name has a dotted underline.
 - **Relations**: the **→** button in a foreign-key cell (shown when you hover
   over or focus the row) opens the referenced row. Columns for the "many" side of a relation (for example `posts` on
   `user`) have a **→** that opens the related rows, with the filter shown as a
