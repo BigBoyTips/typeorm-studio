@@ -707,6 +707,82 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await api({ procedure: "delete", table: "Tag", rows: (await mine()).map((id) => ({ id })) });
   });
 
+  await step("unsaved edits outlive deleting other rows, and clearing the search or a filter asks first", async () => {
+    const api = (body) => page.evaluate(async (b) => (await (await fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) })).json()).result, body);
+    await go("#table=tag&view=table");
+    await api({ procedure: "insert", table: "Tag", rows: ["a", "b", "c", "d"].map((x) => ({ label: `keeps ${x}` })) });
+    await go("#table=tag&view=table&sort=id:desc");
+    const c = await colIndex("label");
+    const edit = async (r, text) => {
+      await page.locator(`#grid td[data-r="${r}"][data-c="${c}"]`).dblclick();
+      await page.fill("#popover textarea", text);
+      await page.keyboard.press("Enter");
+      await settle(100);
+    };
+    const staged = async () => ((await page.locator("#save-btn").isVisible()) ? page.textContent("#save-btn") : "");
+    const labels = () => page.$$eval(`#grid tbody td[data-c="${c}"]`, (t) => t.map((x) => x.textContent.trim()));
+    await edit(2, "keeps b, edited");
+    await edit(0, "goes with its row");
+    await page.locator('#grid tr[data-r="0"] td.rowsel').click();
+    const wait = async (route) => {
+      if (/^(delete|export)$/.test(route.request().postDataJSON().procedure)) await new Promise((r) => setTimeout(r, 500));
+      await route.continue();
+    };
+    await page.route("**/api", wait);
+    await page.click("#delete-btn");
+    await page.waitForTimeout(150);
+    await edit(3, "keeps a, typed meanwhile");
+    await settle(900);
+    assert(/Save 2 rows/.test(await staged()), "both other edits are still there: " + (await staged()));
+    const now = await labels();
+    assert(now[0] === "keeps c" && now[1] === "keeps b, edited" && now[2] === "keeps a, typed meanwhile", "and in their rows: " + now.slice(0, 3));
+
+    // Cancel at "Discard them?" leaves the edits, and what is asked for and shown stays the same
+    await page.evaluate(() => { window.asked = 0; window.realConfirm = window.confirm; window.confirm = () => { window.asked++; return false; }; });
+    const asked = () => page.evaluate(() => window.asked);
+    await page.click("#search-btn");
+    await page.fill("#search", "keeps");
+    await settle(500);
+    assert((await asked()) === 1 && (await staged()) && !(await page.inputValue("#search")), "searching asks");
+    await page.click("#discard-btn");
+    await page.click("#search-btn");
+    await page.fill("#search", "keeps");
+    await settle(700);
+    await edit(0, "keeps c, edited");
+    await page.evaluate(() => { window.asked = 0; window.confirm = () => { window.asked++; return false; }; });
+    await page.press("#search", "Escape");
+    await settle(300);
+    assert((await asked()) === 1 && /Save 1 row/.test(await staged()) && (await page.inputValue("#search")) === "keeps", "clearing the search asks");
+    await page.evaluate(() => (window.confirm = window.realConfirm));
+    await page.click("#discard-btn");
+    await page.click("#search-clear");
+    await settle(400);
+    const like = { kind: "FilterGroup", id: "g", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column: "label", operator: "starts with", value: "keeps", after: "and" }] };
+    await go(`#table=tag&view=table&sort=id:desc&filter=${encodeURIComponent(JSON.stringify(like))}`);
+    assert((await page.locator("#filter-bar .pill .remove").count()) === 1, "a filter from the link");
+    await edit(0, "keeps c, edited");
+    await page.evaluate(() => { window.realConfirm = window.confirm; window.confirm = () => false; });
+    await page.locator("#filter-bar .remove").click();
+    await settle(300);
+    assert((await page.locator("#filter-bar .remove").count()) === 1 && /Save 1 row/.test(await staged()), "the filter still in use is still shown");
+    await page.evaluate(() => (window.confirm = window.realConfirm));
+    await page.locator("#filter-bar .remove").click();
+    await settle(300);
+    assert(!(await page.locator("#filter-bar .remove").count()) && !(await staged()), "and goes once agreed");
+
+    // an export holds the columns of the table it was started for
+    await go("#table=post&view=table");
+    await page.click("#export-btn");
+    const file = page.waitForEvent("download");
+    await page.locator("#menu .m-item", { hasText: "CSV" }).first().click();
+    await tableLink(/^tag$/).click();
+    const head = require("node:fs").readFileSync(await (await file).path(), "utf8").split("\n")[0];
+    assert(/id/.test(head) && /title/.test(head), "the post's columns: " + head);
+    await page.unroute("**/api", wait);
+    const left = (await api({ procedure: "query", table: "Tag", pageIndex: 0, pageSize: 100 })).rows.filter((r) => /^keeps/.test(r.label));
+    await api({ procedure: "delete", table: "Tag", rows: left.map((r) => ({ id: r.id })) });
+  });
+
   await step("a slow server: another table's rows go at once, and a running query isn't run again", async () => {
     await go("#table=post");
     let ran = 0;
