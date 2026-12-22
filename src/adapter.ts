@@ -2,6 +2,7 @@ import { ExactJson, readJson, sentJson } from "./exact-json";
 import { isExactMoment, jsonArrayText, parsePgArray, pgMoment, quoteNumbers } from "./pg-array";
 import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTableForeignKey, DataSource, EntityManager, EntityMetadata, ObjectLiteral, QueryRunner, SelectQueryBuilder, WhereExpressionBuilder } from "typeorm";
 import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
+import { inShare } from "./share";
 import type { RelationMetadata } from "typeorm/metadata/RelationMetadata";
 import type {
   TableStructure,
@@ -1141,13 +1142,15 @@ export class TypeormStudioAdapter {
    * Run a query on the primary server. TypeORM sends reads to a replica where there are any, which can
    * be behind: a save would show the old values, and a new row would not be there yet.
    */
-  private async primary<T>(fn: (runner: QueryRunner) => Promise<T>): Promise<T> {
-    const runner = this.dataSource.createQueryRunner("master");
-    try {
-      return await fn(runner);
-    } finally {
-      await runner.release();
-    }
+  private primary<T>(fn: (runner: QueryRunner) => Promise<T>): Promise<T> {
+    return inShare(this.dataSource, async () => {
+      const runner = this.dataSource.createQueryRunner("master");
+      try {
+        return await fn(runner);
+      } finally {
+        await runner.release();
+      }
+    });
   }
 
   /**
@@ -1164,7 +1167,7 @@ export class TypeormStudioAdapter {
       }
       return e;
     };
-    if (t === "postgres" || t === "cockroachdb") {
+    if (t === "postgres" || t === "cockroachdb") return inShare(this.dataSource, async () => {
       const runner = this.dataSource.createQueryRunner("master");
       await runner.connect();
       try {
@@ -1180,8 +1183,8 @@ export class TypeormStudioAdapter {
       } finally {
         await runner.release();
       }
-    }
-    if (t === "mysql" || t === "mariadb" || t === "aurora-mysql") {
+    });
+    if (t === "mysql" || t === "mariadb" || t === "aurora-mysql") return inShare(this.dataSource, async () => {
       const runner = this.dataSource.createQueryRunner("master");
       await runner.connect();
       // MySQL knows max_execution_time (ms), MariaDB max_statement_time (s). The connection goes back to
@@ -1203,7 +1206,7 @@ export class TypeormStudioAdapter {
         await set(false);
         await runner.release();
       }
-    }
+    });
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([

@@ -405,6 +405,9 @@ All notable changes to this project are listed here. The format follows
   connection of its own, thousands at once after an import. With a small pool that has a time limit, some
   of these failed, and saving again added every row twice. Meanwhile the application waited for a
   connection. Rows are now read back within the save's own transaction, many with one query.
+- **Studio could bring the application to a standstill.** Each click on a locked or very large table held
+  two connections of the application's pool until its queries were done; a few clicks, and none was left.
+  Studio's reads now share half of the pool at most. The rest wait, and say why after 15 seconds.
 
 ## [2.2.2] - 2026-12-20
 

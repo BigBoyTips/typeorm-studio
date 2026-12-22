@@ -268,6 +268,50 @@ test("rejects unknown columns and entities (no SQL injection through identifiers
   await assert.rejects(call({ procedure: "query", table: "sqlite_master", pageIndex: 0, pageSize: 5 }), /Unknown entity/);
 });
 
+test("Studio leaves half of the application's connections alone", async () => {
+  const { Share, poolSize } = require("../dist/share");
+  for (const [options, size] of [
+    [{ type: "postgres" }, 10], [{ type: "postgres", poolSize: 4 }, 4], [{ type: "postgres", poolSize: 4, extra: { max: 30 } }, 30],
+    [{ type: "mysql", extra: { connectionLimit: 6 } }, 6], [{ type: "mssql", pool: { max: 3 } }, 3], [{ type: "oracle" }, 4], [{ type: "mysql", poolSize: -1 }, 10],
+  ]) assert.equal(poolSize({ options }), size, JSON.stringify(options));
+
+  // reads through the API: twenty at once, and a query that fails gives its place back
+  const create = ds.createQueryRunner;
+  let open = 0, most = 0;
+  ds.createQueryRunner = function (...args) {
+    const runner = create.apply(this, args), release = runner.release;
+    let mine = true;
+    most = Math.max(most, ++open);
+    runner.release = function () {
+      if (mine) open--;
+      mine = false;
+      return release.call(this);
+    };
+    return runner;
+  };
+  try {
+    const read = (extra) => createStudioDispatcher(ds)({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 5, ...extra });
+    const bad = { filter: g([{ kind: "SqlFilter", id: "x", sql: "no_such_column = 1", after: "and" }]) };
+    const all = await Promise.all(Array.from({ length: 20 }, (_, i) => read(i % 4 ? {} : bad)));
+    assert.deepEqual(all.map((r) => r.ok), all.map((_, i) => i % 4 !== 0));
+    assert.ok(most >= 2 && most <= 5, `${most} connections at once`);
+    assert.equal(open, 0, "all given back");
+    assert.equal((await read()).ok, true);
+  } finally {
+    delete ds.createQueryRunner;
+  }
+
+  const share = new Share(4, 60);
+  let done;
+  const held = [share.run(() => new Promise((r) => (done = r))), share.run(() => new Promise((r) => setTimeout(r, 120)))];
+  await assert.rejects(share.run(async () => 1), /2 earlier queries are still running, and Studio leaves the rest of the application's 4 connections alone/);
+  const later = share.run(async () => "its turn");
+  done();
+  assert.equal(await later, "its turn");
+  await Promise.all(held);
+  assert.deepEqual(await Promise.all([1, 2, 3].map((n) => share.run(async () => n))), [1, 2, 3], "nothing is left taken");
+});
+
 test("a save reads its rows back on its own connection, in the order they were sent", async () => {
   // one more connection per row kept the application waiting, and one that couldn't be had reported a stored save as failed
   const create = ds.createQueryRunner;
