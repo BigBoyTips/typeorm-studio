@@ -404,13 +404,15 @@
   }
   function cellEditable(dr, gc) {
     if (!gc.col || gc.joined || isReadOnly()) return false;
-    if (dr.kind === "new") return true; // any column may be set explicitly on insert
-    return !(gc.col.isGenerated && gc.col.isPrimary);
+    if (dr.kind === "new") return gc.col.isInsertable !== false; // else any column may be set explicitly on insert
+    return gc.col.isUpdatable !== false && !(gc.col.isGenerated && gc.col.isPrimary);
   }
+  /** Why a column can't be written, or not always: the entity's `insert: false` and `update: false`, or a computed value. */
+  const writeNote = (c) => (c.isUpdatable !== false && c.isInsertable !== false ? "" : c.isUpdatable !== false ? "can't be set in a new row" : c.isInsertable !== false ? "can't be changed once saved" : "can't be edited");
   /** What a draft row stores in a column that was left alone. */
   const unsetText = (c) => (c.isGenerated || c.isManaged || c.defaultValue !== null ? "(default value)" : c.nullable ? "NULL" : c.group === "string" ? "(empty string)" : "(required)");
   const hasDefault = (c) => c.defaultValue !== null || c.isGenerated || c.isManaged;
-  const isRequired = (c) => !c.nullable && !hasDefault(c);
+  const isRequired = (c) => !c.nullable && !hasDefault(c) && c.isInsertable !== false;
 
   /* ---------- value display ---------- */
   /** Whether a value is binary data, as the server sends it. */
@@ -1144,7 +1146,7 @@
         const sorted = si >= 0 ? S.sort[si].direction : null;
         const pinned = !!gc.pinned;
         if (gc.joined) return joinedHeader(gc, i, pinClass(i), pinStyle(i));
-        return el("th", { class: pinClass(i), style: pinStyle(i), ...dragColumn(c.name), "aria-sort": ariaSort(si), title: `${c.propertyPath}: ${c.type}${c.dbType && c.dbType !== c.type ? ` (${c.dbType})` : ""}${c.nullable ? " (nullable)" : ""}${c.defaultValue ? ` · default ${c.defaultValue}` : ""}${c.fk ? ` · → ${c.fk.entity}.${c.fk.column}` : ""}${c.group === "datetime" && c.type !== "date" ? ` · shown in ${zoneText()}` : ""}${c.comment ? `\n\n${c.comment}` : ""}` },
+        return el("th", { class: pinClass(i), style: pinStyle(i), ...dragColumn(c.name), "aria-sort": ariaSort(si), title: `${c.propertyPath}: ${c.type}${c.dbType && c.dbType !== c.type ? ` (${c.dbType})` : ""}${c.nullable ? " (nullable)" : ""}${c.defaultValue ? ` · default ${c.defaultValue}` : ""}${c.fk ? ` · → ${c.fk.entity}.${c.fk.column}` : ""}${c.group === "datetime" && c.type !== "date" ? ` · shown in ${zoneText()}` : ""}${writeNote(c) ? ` · ${writeNote(c)}` : ""}${c.comment ? `\n\n${c.comment}` : ""}` },
           el("div", { class: "h" },
             c.isPrimary ? ico("key", "pk") : c.fk ? ico("key", "fk") : isRequired(c) ? el("span", { class: "req", text: "*", title: "required" }) : null,
             sortMark(si),
@@ -2805,7 +2807,7 @@
   /** Selected rows become draft rows. Keys, generated and managed columns are left to the database. */
   function duplicateSelected() {
     if (isReadOnly() || !S.selected.size) return;
-    const skip = (c) => c.isPrimary || c.isGenerated || c.isManaged;
+    const skip = (c) => c.isPrimary || c.isGenerated || c.isManaged || c.isInsertable === false;
     const cols = T().columns.filter((c) => !skip(c));
     const drafts = [...S.selected].sort((a, b) => a - b).map((ri) => {
       const dr = { kind: "row", ri, data: S.rows[ri] };
@@ -3527,6 +3529,8 @@
       else ignored.push(h);
     }
     if (!matched.length) { toast(`None of the columns in ${fileName} match ${t.tableName}. Use the column names as headers.`, true); return; }
+    // values a new row can't have are left out: exports of the table hold them
+    for (const m of matched.filter((x) => x.c.isInsertable === false)) { ignored.push(m.h); matched.splice(matched.indexOf(m), 1); }
     const auto = matched.filter((m) => m.c.isGenerated || m.c.isManaged);
     const missing = t.columns.filter((c) => isRequired(c) && c.group !== "string" && !matched.some((m) => m.c === c));
     const keep = el("input", { type: "checkbox" });
@@ -3638,7 +3642,7 @@
     const words = (k) => Array.from({ length: k }, () => pick(WORDS)).join(" ");
     const tag = () => Math.random().toString(36).slice(2, 7);
     const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (ch) => { const r = Math.random() * 16 | 0; return (ch === "x" ? r : (r & 3) | 8).toString(16); }));
-    const skip = (c) => (c.isPrimary && c.isGenerated) || c.isManaged || c.group === "binary" || (!fillNullable && c.nullable && !c.isPrimary);
+    const skip = (c) => c.isInsertable === false || (c.isPrimary && c.isGenerated) || c.isManaged || c.group === "binary" || (!fillNullable && c.nullable && !c.isPrimary);
     const cols = t.columns.filter((c) => !skip(c));
     // existing keys of each referenced table, for foreign keys
     const refKeys = {};
