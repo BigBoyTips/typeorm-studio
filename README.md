@@ -153,6 +153,9 @@ edits and filters them as ObjectIds.
   Shift+right-click still opens the browser's own menu.
   While a range is selected, the footer shows how many cells and values it
   holds and, over its numbers, the sum, average, min and max (click to copy).
+  **Ctrl/⌘+Z** undoes the last unsaved change (an edit, a paste, a Delete
+  over a range, an inserted or removed draft row), one step at a time;
+  **Ctrl/⌘+Shift+Z** or **Ctrl/⌘+Y** redoes it.
 - **Rows**: click the left gutter (a checkbox appears on hover) to select a
   row; Shift+click selects a range.
 - **Fit columns**: the **Fit** button sizes every column to its header and the
