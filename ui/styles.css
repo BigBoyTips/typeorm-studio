@@ -402,6 +402,9 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
 .rp-rels .m-group { padding: 0 0 6px; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
 .rp-rel { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; text-align: left; cursor: pointer; }
 .rp-rel:hover { background: var(--bg-3); }
+/* relation and foreign-key links (anchors, so they open in a new tab too) look like the buttons they were */
+a.rp-rel, a.icon-btn, #grid a.go { color: inherit; text-decoration: none; }
+#grid a.go { color: var(--muted); }
 .rp-rel .ico { margin-left: auto; color: var(--muted); }
 #grid tbody tr.previewed:not(.selected):not(.new) td { background: var(--bg-3); }
 @media (hover: hover) {
