@@ -176,6 +176,20 @@ export function wholeDay(type: { name: string; group: DataTypeGroup }, value: un
   return { start, end: new Date(y, mo, d + 1) };
 }
 
+const TRUE_WORDS = new Set(["true", "t", "1", "yes", "y", "on"]);
+const FALSE_WORDS = new Set(["false", "f", "0", "no", "n", "off", ""]);
+/**
+ * Text typed, pasted or imported for a boolean column, in any letter case: true/false, t/f
+ * (PostgreSQL), 1/0, yes/no, y/n, on/off. Spreadsheets export TRUE/FALSE. Anything else is an
+ * error rather than a silent false. An empty string stays false, as before.
+ */
+export function parseBoolean(v: string, column: string): boolean {
+  const s = v.trim().toLowerCase();
+  if (TRUE_WORDS.has(s)) return true;
+  if (FALSE_WORDS.has(s)) return false;
+  throw new StudioError(`"${v}" is not true or false (${column})`);
+}
+
 const columnTypes = new WeakMap<ColumnMetadata, { name: string; group: DataTypeGroup }>();
 function columnType(c: ColumnMetadata): { name: string; group: DataTypeGroup } {
   let t = columnTypes.get(c);
@@ -707,7 +721,7 @@ export class TypeormStudioAdapter {
         if (v.trim() === "" || Number.isNaN(n)) throw new StudioError(`"${v}" is not a number (${c.databaseName})`);
         return n;
       }
-      if (g === "boolean") return v === "true" || v === "1";
+      if (g === "boolean") return parseBoolean(v, c.databaseName);
       if (g === "datetime") {
         const d = new Date(v);
         if (Number.isNaN(d.getTime())) throw new StudioError(`"${v}" is not a valid date (${c.databaseName})`);
