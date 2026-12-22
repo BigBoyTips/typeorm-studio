@@ -393,8 +393,16 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   await step("keyboard navigation, range copy and paste", async () => {
     const t = await colIndex("title");
     await cell(5, t).click();
+    // screen readers: the grid role and size, and the focused cell through aria-activedescendant
+    const a11y = await page.evaluate(() => {
+      const wrap = document.getElementById("grid-wrap"), grid = document.getElementById("grid");
+      const active = document.getElementById(wrap.getAttribute("aria-activedescendant") || "-");
+      return { role: grid.getAttribute("role"), rows: grid.getAttribute("aria-rowcount"), r: active && active.dataset.r, idx: active && active.parentElement.getAttribute("aria-rowindex"), focus: active && active.classList.contains("focus") };
+    });
+    assert(a11y.role === "grid" && a11y.rows === "57" && a11y.r === "5" && a11y.idx === "7" && a11y.focus, JSON.stringify(a11y));
     await page.keyboard.press("Shift+ArrowDown");
     assert((await page.locator("#grid td.in-range").count()) === 1, "range");
+    assert((await page.locator('#grid td[aria-selected="true"]').count()) === 2, "focused cell and range are aria-selected");
     await page.keyboard.press("ControlOrMeta+c");
     const clip = await page.evaluate(() => navigator.clipboard.readText());
     assert(clip.split("\n").length === 2, JSON.stringify(clip));
