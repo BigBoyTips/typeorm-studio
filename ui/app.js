@@ -4193,6 +4193,8 @@
         }
       }
       undo.inserted = r.inserted;
+      // a moment with the digits after its milliseconds, which the grid doesn't show
+      r.former?.forEach((x, i) => Object.assign(undo.revert[i].changes, x));
       if (undo.inserted.length !== rows.length) undoable = false;
       if (here()) {
         S.newRows = S.newRows.filter((d) => !drafts.includes(d));

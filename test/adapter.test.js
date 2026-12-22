@@ -3947,3 +3947,38 @@ test("a server that isn't in strict mode doesn't store a part of a value", { ski
     await own.destroy();
   }
 });
+
+test("a moment keeps its digits after the milliseconds when typed, and when an edit is undone", { skip: DB === "sqlite" || /sqljs/.test(DB) }, async () => {
+  const type = { postgres: "timestamptz", mysql: "datetime", mariadb: "timestamp", mssql: "datetime2" }[DB];
+  const precision = /mysql|mariadb/.test(DB) ? { precision: 6 } : {};
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioMicro", tableName: "studio_micro", columns: { at: { type, ...precision, primary: true }, v: { type, ...precision, nullable: true }, low: { type, precision: 0, nullable: true }, n: { type: Number, nullable: true } } })], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const go = async (request) => { const r = await run({ table: "StudioMicro", procedure: "save", ...request }); assert.equal(r.ok, true, r.error?.message); return r.result; };
+    const digits = async (column) => (await own.query(`SELECT ${DB === "mssql" ? `DATEPART(ns, ${column}) / 1000` : DB === "postgres" ? `CAST(EXTRACT(microseconds FROM ${column}) AS int) % 1000000` : `MICROSECOND(${column})`} AS d FROM studio_micro`)).map((r) => Number(r.d));
+    const at = "2026-03-05T13:30:15.123456Z", v = "2026-01-02 03:04:05.250007";
+    const { inserted: [row] } = await go({ rows: [{ at, v, low: v }] });
+    assert.deepEqual([await digits("at"), await digits("v"), await digits("low")], [[123456], [250007], [0]]);
+    assert.equal(new Date(row.at).toISOString(), "2026-03-05T13:30:15.123Z", "shown with milliseconds");
+    const shown = JSON.parse(JSON.stringify(row));
+    const edit = await go({ updates: [{ row: { at: shown.at }, changes: { v: "2020-01-01 00:00:00", n: 1 }, original: { v: shown.v, n: null } }] });
+    assert.deepEqual(await digits("v"), [0]);
+    assert.deepEqual(edit.former, [{ v: shown.v.replace(".250Z", ".250007Z") }]);
+    await go({ updates: [{ row: { at: shown.at }, changes: { ...edit.former[0], n: null } }] });
+    assert.deepEqual([await digits("at"), await digits("v")], [[123456], [250007]], "as it was");
+    assert.equal((await go({ updates: [{ row: { at: shown.at }, changes: { n: 2 } }] })).former, undefined);
+    await go({ rows: [{ at, v: "2026-01-02 03:04:05.000009" }], existing: "update" });
+    assert.deepEqual([await digits("at"), await digits("v")], [[123456], [9]], "an import that updates the row");
+    const again = await run({ table: "StudioMicro", procedure: "save", rows: [{ at: shown.at, n: 3 }] });
+    assert.equal(again.error?.name, "RowExists", "an export's key, with milliseconds");
+    await go({ rows: [{ at: shown.at, n: 3 }], existing: "update" });
+    assert.deepEqual([await digits("at"), (await own.getRepository("StudioMicro").find()).map((r) => r.n)], [[123456], [3]]);
+    const { inserted: [second] } = await go({ rows: [{ at: "2026-03-05T13:30:15.123457Z", v: "2026-01-02 03:04:05.000001" }] });
+    assert.equal(second.n, null, "the new row, not the other one");
+    assert.deepEqual((await digits("v")).sort((a, b) => a - b), [1, 9], "the other row is left alone");
+    assert.deepEqual((await digits("at")).sort(), [123456, 123457], "two in one millisecond, told apart by what was typed");
+  } finally {
+    await own.query("DROP TABLE studio_micro");
+    await own.destroy();
+  }
+});

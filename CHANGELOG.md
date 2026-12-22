@@ -554,6 +554,8 @@ All notable changes to this project are listed here. The format follows
 - **MySQL and MariaDB without strict mode**: such a server cuts text to its column's length, stores 300 as 127 in a
   `tinyint` and empties a value that an enum doesn't have, and calls it done. Studio now refuses the save, and says
   what would have been stored.
+- **Microseconds are kept.** A moment typed or imported with more than three digits after the second lost the others,
+  and undoing an edit of a `now()` default put it back with milliseconds only. They are still shown with milliseconds.
 
 ## [2.2.2] - 2026-12-20
 

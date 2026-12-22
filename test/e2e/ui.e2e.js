@@ -579,6 +579,36 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await cell(0, v).textContent()).trim() === before[0], await cell(0, v).textContent());
   });
 
+  await step("undoing an edit sends back the digits that the grid doesn't show", async () => {
+    await go("#table=tag&view=table");
+    const label = await colIndex("label");
+    const was = (await cell(0, label).textContent()).trim();
+    const saves = [];
+    await page.route("**/api", async (route) => {
+      const sent = route.request().postData() || "";
+      if (!/"procedure":"save"/.test(sent)) return route.fallback();
+      saves.push(JSON.parse(sent));
+      const response = await route.fetch();
+      const json = await response.json();
+      if (saves.length === 1) json.result.former = [{ label: `${was}.123456` }]; // as for a moment with microseconds
+      await route.fulfill({ response, json });
+    });
+    try {
+      await cell(0, label).dblclick();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type("for a moment");
+      await page.keyboard.press("Enter");
+      await page.click("#save-btn");
+      await page.click(".toast.with-action .toast-act");
+      await settle(700);
+      assert(saves.length === 2 && saves[1].updates[0].changes.label === `${was}.123456`, JSON.stringify(saves[1]));
+    } finally {
+      await page.unroute("**/api");
+      await page.evaluate(([label, was]) => fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure: "query", table: "Tag", pageIndex: 0, pageSize: 100 }) }).then((r) => r.json())
+        .then(({ result }) => fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure: "update", table: "Tag", updates: [{ row: { id: result.rows.find((x) => x.label === label).id }, changes: { label: was } }] }) })), [`${was}.123456`, was]);
+    }
+  });
+
   await step("undo asks before it takes back a change someone made after the save", async () => {
     const api = (body) => page.evaluate((b) => fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }).then((r) => r.json()), body);
     const answer = (yes) => page.evaluate((y) => { window.asked = []; window.ownConfirm ??= window.confirm; window.confirm = (m) => { window.asked.push(m); return y; }; }, yes);

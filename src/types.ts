@@ -402,7 +402,11 @@ export type StudioRequest = { timeZone?: string } & (
       asLoaded?: boolean;
     }
   | ({
-      /** New rows, edits and deletions of one entity, stored together or not at all. They run in this order. */
+      /**
+       * New rows, edits and deletions of one entity, stored together or not at all. They run in this order.
+       * The reply's `former`, where there is one, has what the changed columns of each edit held before, with
+       * the digits after the milliseconds that a row doesn't show: 2026-01-05T10:11:12.123456Z.
+       */
       procedure: "save";
       table: string;
     } & SaveDetails)

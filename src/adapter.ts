@@ -1106,8 +1106,8 @@ export class TypeormStudioAdapter {
   }
 
   /** Set columns of one row with plain SQL: no listeners, and not one more version of the row. */
-  private async writeColumns(em: { query(sql: string, params: unknown[]): Promise<unknown> }, m: EntityMetadata, row: Record<string, unknown>, set: { column: ColumnMetadata; sql: string }[], params: ObjectLiteral) {
-    const [where, key] = this.keyCondition(m, row, (c) => this.esc(c.databaseName));
+  private async writeColumns(em: { query(sql: string, params: unknown[]): Promise<unknown> }, m: EntityMetadata, row: Record<string, unknown>, set: { column: ColumnMetadata; sql: string }[], params: ObjectLiteral, by = this.keyCondition(m, row, (c) => this.esc(c.databaseName))) {
+    const [where, key] = by;
     const driver = this.dataSource.driver as unknown as { escapeQueryWithParameters(sql: string, params: ObjectLiteral, native: ObjectLiteral): [string, unknown[]] };
     const [sql, values] = driver.escapeQueryWithParameters(`UPDATE ${this.tableSql(m)} SET ${set.map((s) => `${this.esc(s.column.databaseName)} = ${s.sql}`).join(", ")} WHERE ${where}`, { ...key, ...params }, {});
     await em.query(sql, values);
@@ -1131,13 +1131,14 @@ export class TypeormStudioAdapter {
       return typeof text === "string" ? [{ column: c, sql: `CAST(:list${i} AS ${columnType(c).name}[])`, params: { [`list${i}`]: text }, near: {} }] : [];
     });
     // JSON with digits that TypeORM's JSON.stringify would not write
-    const documents = m.columns.filter((c) => c.databaseName in values && this.jsonText(c)).flatMap((c, i) => {
+    const documents: { column: ColumnMetadata; sql: string; params: ObjectLiteral; near: unknown }[] = m.columns.filter((c) => c.databaseName in values && this.jsonText(c)).flatMap((c, i) => {
       const v = this.coerce(c, values[c.databaseName]);
       if (!(v instanceof ExactJson)) return [];
       const { name } = columnType(c);
       const type = name === "simple-json" || this.dataSource.options.type === "mariadb" ? null : name;
       return [{ column: c, sql: type ? `CAST(:json${i} AS ${type})` : `:json${i}`, params: { [`json${i}`]: v.text }, near: JSON.parse(v.text) as unknown }];
     });
+    documents.push(...this.exactMoments(m, values));
     if (this.dataSource.options.type !== "mssql") return [...lists, ...documents];
     return m.columns.flatMap((c, i) => {
       if (!(c.databaseName in values)) return [];
@@ -1159,6 +1160,48 @@ export class TypeormStudioAdapter {
       const type = /money$/.test(name) ? name : `decimal(${Number(c.precision ?? 18)}, ${Number(c.scale ?? 0)})`;
       return [{ column: c, sql: `CAST(:exact${i} AS ${type})`, params: { [`exact${i}`]: text }, near: Math.sign(Number(text)) * Math.min(most, Math.abs(firstDigits(text, 15))) as unknown }];
     }).concat(documents);
+  }
+
+  /** Moments given with more digits than the milliseconds of a Date, for columns that keep them. */
+  private exactMoments(m: EntityMetadata, values: Record<string, unknown>, name = "moment") {
+    const t = this.dataSource.options.type;
+    if (t === "oracle") return [];
+    return m.columns.flatMap((c, i) => {
+      const digits = /:\d\d[.,]\d{3}(\d{1,6})/.exec(String(values[c.databaseName] ?? ""))?.[1];
+      if (!digits || !Number(digits) || c.transformer) return [];
+      const near = this.coerce(c, values[c.databaseName]);
+      if (!this.millisecond(c, near)) return [];
+      const nanoseconds = Number(digits.padEnd(6, "0")), at = `:${name}${i}`, micro = Math.floor(nanoseconds / 1000);
+      const sql = t === "mssql" ? `DATEADD(ns, ${nanoseconds}, ${at})`
+        : /mysql|mariadb/.test(t) ? `DATE_ADD(${at}, INTERVAL ${micro} MICROSECOND)`
+        : `CAST(${at} AS ${columnType(c).name}) + INTERVAL '${micro} microseconds'`;
+      return [{ column: c, sql, params: { [`${name}${i}`]: this.persist(c, near) }, near }];
+    });
+  }
+
+  /** What the changed columns of each row hold now, where that has more digits than are shown: undoing an edit puts them back. */
+  private async formerMoments(em: EntityManager, m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>): Promise<Record<string, string>[] | undefined> {
+    const t = this.dataSource.options.type;
+    const finer = t === "oracle" ? [] : m.columns.filter((c) => !c.transformer && this.millisecond(c, new Date(0)) && updates.some((u) => c.databaseName in u.changes));
+    if (!finer.length) return undefined;
+    const digits = (ref: string) => (t === "mssql" ? `DATEPART(ns, ${ref})` : /mysql|mariadb/.test(t) ? `DATE_FORMAT(${ref}, '%f')` : `CAST(EXTRACT(microseconds FROM ${ref}) AS bigint) % 1000000`);
+    const out: Record<string, string>[] = [];
+    for (const u of updates) {
+      const former: Record<string, string> = {};
+      const columns = finer.filter((c) => c.databaseName in u.changes);
+      const now = columns.length ? await this.lockedRow(em, m, u.row) : undefined;
+      if (now) {
+        const qb = em.createQueryBuilder().from(m.target, ALIAS).withDeleted().cache(false).select([]);
+        columns.forEach((c, i) => qb.addSelect(digits(`${ALIAS}.${this.esc(c.databaseName)}`), `d${i}`));
+        const row = await qb.where(...this.keyCondition(m, u.row)).getRawOne<Record<string, unknown>>();
+        columns.forEach((c, i) => {
+          const at = now[c.databaseName], fraction = String(row?.[`d${i}`] ?? "").padStart(t === "mssql" ? 9 : 6, "0").replace(/0+$/, "");
+          if (at instanceof Date && fraction.length > 3) former[c.databaseName] = at.toISOString().replace(/\.\d+Z$/, `.${fraction}Z`);
+        });
+      }
+      out.push(former);
+    }
+    return out.some((x) => Object.keys(x).length) ? out : undefined;
   }
 
   /** A column as Studio reads it. Everything but geometry and SQLite's big integers comes as it is. */
@@ -2042,7 +2085,13 @@ export class TypeormStudioAdapter {
    */
   private keyCondition(m: EntityMetadata, row: Record<string, unknown>, ref = (c: ColumnMetadata) => this.ref(c.databaseName)): [string, ObjectLiteral] {
     const params: ObjectLiteral = {};
+    const moments = this.exactMoments(m, this.pkOnly(m, row), "pkmoment");
     const parts = m.primaryColumns.map((c, i) => {
+      const exact = moments.find((x) => x.column === c);
+      if (exact) {
+        Object.assign(params, exact.params);
+        return `${ref(c)} = ${exact.sql}`;
+      }
       const v = this.coerce(c, row[c.databaseName]);
       const span = this.millisecond(c, v);
       params[`pk${i}`] = this.persist(c, span ? span.start : v);
@@ -2103,7 +2152,7 @@ export class TypeormStudioAdapter {
   private async keyTaken(em: { createQueryBuilder(): SelectQueryBuilder<ObjectLiteral> }, m: EntityMetadata, row: Record<string, unknown>): Promise<boolean> {
     if (!m.primaryColumns.length || m.primaryColumns.some((c) => row[c.databaseName] === null || row[c.databaseName] === undefined)) return false;
     const qb = em.createQueryBuilder().select("1", "taken").from(m.target, ALIAS).withDeleted().cache(false);
-    m.primaryColumns.forEach((c, i) => qb.andWhere(`${this.ref(c.databaseName)} = :pk${i}`, { [`pk${i}`]: this.persist(c, this.coerce(c, row[c.databaseName])) }));
+    qb.where(...this.keyCondition(m, row));
     return (await qb.getRawOne()) !== undefined;
   }
 
@@ -2114,6 +2163,7 @@ export class TypeormStudioAdapter {
   private async keysFree(em: { createQueryBuilder(): SelectQueryBuilder<ObjectLiteral> }, m: EntityMetadata, rows: Record<string, unknown>[]): Promise<boolean> {
     if (m.primaryColumns.length !== 1) return false;
     const [c] = m.primaryColumns;
+    if (this.millisecond(c, new Date(0))) return false;
     const keys = rows.map((r) => r[c.databaseName]).filter((v) => v !== null && v !== undefined && (v !== "" || columnType(c).group === "string")).map((v) => this.coerce(c, v));
     // many databases take "é", "E" and "e " for one key
     const alike = new Set(keys.map((k) => (k !== null && typeof k === "object" ? JSON.stringify(k) : String(k)).normalize("NFKD").replace(/[^\p{L}\p{N}\p{P}\p{S}]/gu, "").toLowerCase()));
@@ -2171,11 +2221,14 @@ export class TypeormStudioAdapter {
     return namingRow(async (busy) => {
       this.assertFits(m, rows, "rows", busy);
       this.assertFits(m, changes, "updates", busy);
-      return this.transaction(async (em) => ({
+      const done = await this.transaction(async (em) => ({
         inserted: rows.length ? await this.assertKept(em, m, rows, await this.insertRows(em, m, rows, busy, existing), "rows", busy) : [],
+        former: updates.length ? await this.formerMoments(em, m, updates) : undefined,
         updated: updates.length ? await this.assertKept(em, m, changes, await this.updateRows(em, m, updates, busy), "updates", busy) : [],
         affected: deletes.length ? await this.deleteRows(em, m, deletes, asLoaded === true) : 0,
       }));
+      if (!done.former) delete done.former;
+      return done;
     });
   }
 
@@ -2290,7 +2343,7 @@ export class TypeormStudioAdapter {
       const entity = this.toEntity(as, clean, true);
       const exact = this.exactlySaved(as, clean);
       const rounded = exact.some((e) => e.column.isPrimary) || m.primaryColumns.some((c) => (this.exactDecimal(c) || this.bigInteger(c)) && !fitsNumber(String(clean[c.databaseName])));
-      const misread = as.columns.some((c) => c.databaseName in clean && ((columnType(c).name === "date" && (c.utc || this.driverOffset() !== null)) || (columnType(c).name === "time" && this.dataSource.options.type === "mssql")));
+      const misread = as.columns.some((c) => c.databaseName in clean && ((c.isPrimary && this.millisecond(c, new Date(0)) !== undefined) || (columnType(c).name === "date" && (c.utc || this.driverOffset() !== null)) || (columnType(c).name === "time" && this.dataSource.options.type === "mssql")));
       if (existing === "update" && (rounded || misread) && (await this.keyTaken(em, m, clean))) {
         // save() would look for the rounded key, or compare with another day than the row has, or leave out a time's fraction
         const key = this.pkOnly(m, clean);
@@ -2309,7 +2362,15 @@ export class TypeormStudioAdapter {
         pkRow[c.databaseName] = this.otherClock(c) && c.databaseName in clean ? clean[c.databaseName] : c.getEntityValue(saved);
       }
       // by table name, so that this isn't one more version of the row
-      if (exact.length && !junction) await this.writeColumns(em, m, pkRow, exact.map((e) => ({ column: e.column, sql: e.sql })), params);
+      if (exact.length && !junction) {
+        // the row as it was just written, and no other of the same millisecond
+        const written = m.primaryColumns.some((c) => this.millisecond(c, new Date(0))) && m.primaryColumns.every((c) => c.databaseName in clean);
+        const by: [string, ObjectLiteral] | undefined = written
+          ? [m.primaryColumns.map((c, i) => `${this.esc(c.databaseName)} = :own${i}`).join(" AND "), Object.fromEntries(m.primaryColumns.map((c, i) => [`own${i}`, this.persist(c, this.coerce(c, pkRow[c.databaseName]))]))]
+          : undefined;
+        if (!written) await this.assertOneRow(em, m, pkRow);
+        await this.writeColumns(em, m, pkRow, exact.map((e) => ({ column: e.column, sql: e.sql })), params, by);
+      }
       for (const { column: c } of exact) if (c.isPrimary) pkRow[c.databaseName] = clean[c.databaseName];
       out.push(pkRow);
     }
