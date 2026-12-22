@@ -295,6 +295,8 @@ test("Studio leaves half of the application's connections alone", async () => {
     const all = await Promise.all(Array.from({ length: 20 }, (_, i) => read(i % 4 ? {} : bad)));
     assert.deepEqual(all.map((r) => r.ok), all.map((_, i) => i % 4 !== 0));
     assert.ok(most >= 2 && most <= 5, `${most} connections at once`);
+    // when one of a request's two queries fails, the reply doesn't wait for the other
+    for (const end = Date.now() + 2000; open && Date.now() < end; ) await new Promise((r) => setTimeout(r, 5));
     assert.equal(open, 0, "all given back");
     assert.equal((await read()).ok, true);
   } finally {
