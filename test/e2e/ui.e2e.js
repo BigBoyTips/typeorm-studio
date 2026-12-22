@@ -390,6 +390,24 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click("#info-btn");
   });
 
+  await step("visualizer: find a table or column", async () => {
+    await page.click("#viz");
+    await page.keyboard.press("Control+f");
+    assert(await page.evaluate(() => document.activeElement.id === "viz-find"), "Ctrl+F focuses the find box");
+    await page.keyboard.type("email");
+    await page.waitForFunction(() => document.querySelector("#viz-find-count").textContent === "1 of 1");
+    assert(await page.evaluate(() => document.querySelector(".erd.sel")?.dataset.id === "User"), "the only match is selected");
+    assert((await page.locator(".erd.dim").count()) === 4, "the other cards are dimmed");
+    assert((await page.locator('.erd .row.found[data-col="email"]').count()) === 1, "the matching column is marked");
+    await page.fill("#viz-find", "post");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    assert(/^2 of \d+$/.test(await page.textContent("#viz-find-count")), await page.textContent("#viz-find-count"));
+    await page.keyboard.press("Escape");
+    assert((await page.inputValue("#viz-find")) === "" && (await page.locator(".erd.dim").count()) === 0, "Esc clears it");
+    await page.keyboard.press("Escape");
+  });
+
   await step("console lists operations with their SQL", async () => {
     await openView("console");
     await settle(400);

@@ -189,6 +189,10 @@ edits and filters them as ObjectIds.
   that reference it, and the indexes and constraints (primary key, unique,
   check, exclusion) the database actually has, in a side panel. The card and its lines are highlighted,
   and clicking a related table moves the diagram to it. Esc closes the panel.
+- **Find**: type in the find box (or press Ctrl/⌘ + F) to dim every card
+  whose table and column names don't match. Matching columns are marked.
+  Enter selects the next match and moves the diagram to it (Shift+Enter goes
+  back), and Esc clears the box.
 - **Schema drift**: the SQL that `synchronize` would run to make the database
   match your entities (computed, never executed), plus which migrations have
   run.

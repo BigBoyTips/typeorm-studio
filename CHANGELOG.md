@@ -21,6 +21,9 @@ All notable changes to this project are listed here. The format follows
   spatial, partial), unique, check and exclusion constraints, read from the
   database catalog, or a MongoDB collection's indexes. New read-only procedure
   `table-structure`.
+- **Find in the Visualizer**: a find box (Ctrl/⌘ + F) that dims the tables
+  that don't match by table or column name, and steps through the matches with
+  Enter.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
