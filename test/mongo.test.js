@@ -147,6 +147,17 @@ test("relative dates in filters", { skip }, async () => {
   assert.equal((await q({ filter: g([f("created", ">", "now+1h")]) })).filteredRowCount, 0);
 });
 
+test("between: inclusive range and open ends", { skip }, async () => {
+  const all = (await q({ pageSize: 100 })).rows.map((r) => r.pages).filter((n) => typeof n === "number");
+  const expect = (lo, hi) => all.filter((n) => (lo === null || n >= lo) && (hi === null || n <= hi)).length;
+  assert.equal((await q({ filter: g([f("pages", "between", "100..200")]) })).filteredRowCount, expect(100, 200));
+  assert.equal((await q({ filter: g([f("pages", "between", [100, 200])]) })).filteredRowCount, expect(100, 200));
+  assert.equal((await q({ filter: g([f("pages", "between", "250..")]) })).filteredRowCount, expect(250, null));
+  assert.equal((await q({ filter: g([f("pages", "between", "..20")]) })).filteredRowCount, expect(null, 20));
+  assert.ok(expect(100, 200) > 0);
+  await assert.rejects(q({ filter: g([f("pages", "between", "..")]) }), /at least one end/);
+});
+
 test("in / is null / ObjectId equality", { skip }, async () => {
   assert.equal((await q({ filter: g([f("pages", "in", "10, 20, 30")]) })).filteredRowCount, 3);
   assert.equal((await q({ filter: g([f("pages", "not in", "10, 20, 30")]) })).filteredRowCount, 27);

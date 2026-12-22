@@ -88,6 +88,8 @@ edits and filters them as ObjectIds.
   rows where the column is NULL. Each filter becomes a
   **pill** with column, operator, value, ✓ and ✕. Click the join between two
   pills to switch it between AND and OR.
+  - **Is between** takes `low..high`, both ends included, for numbers, dates
+    and text. Leave one end out for an open range: `100..` or `..2026-01-31`.
   - **SQL WHERE clause** pills take a raw expression.
   - On a datetime column, a plain date such as `2026-01-31` means that whole
     local day, as the grid shows it: *=* matches the day, *>* starts after it,

@@ -103,7 +103,8 @@ export type FilterOperator =
   | "ends with"
   | "like"
   | "in"
-  | "not in";
+  | "not in"
+  | "between";
 
 export interface ColumnFilter {
   kind: "ColumnFilter";

@@ -93,6 +93,9 @@ All notable changes to this project are listed here. The format follows
 - **Auto-refresh** for tables: the clock button in the toolbar reloads the rows
   every 5 s to 1 min and shows the interval while it runs. It waits while you
   edit, have rows selected or the tab is hidden, and it always starts off.
+- **Is between** filter: `low..high`, both ends included, for numbers, dates and
+  text, on SQL databases and MongoDB. Leave one end out for an open range (`100..`).
+  Before, a range took two filters.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
