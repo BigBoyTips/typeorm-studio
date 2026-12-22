@@ -483,6 +483,10 @@ const app = express();
 app.use("/admin/studio/", createStudioHandler(AppDataSource));
 ```
 
+It works before or after `express.json()`. After it, that parser's size limit
+(100 kB unless you set one) also applies to what you save in Studio, so mounting
+Studio first is better.
+
 Options: `readOnly`, `insights` (default `true`), `dbObjects` (default
 `true`, the Objects view), `runTimeoutMs` (default: no limit), `allowedHosts`,
 `token`, `authenticated`.

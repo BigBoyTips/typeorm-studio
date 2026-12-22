@@ -701,6 +701,34 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await api({ procedure: "delete", table: "Tag", rows: [{ id: gone.id }] });
   });
 
+  await step("when something in front of Studio answers, the message says so and the edits are kept", async () => {
+    await go("#table=post");
+    await go("#table=tag&view=table&sort=id:asc");
+    const label = await colIndex("label");
+    await cell(0, label).dblclick();
+    await page.waitForSelector("#popover textarea");
+    await page.fill("#popover textarea", "not stored");
+    await page.keyboard.press("Enter");
+    let reply;
+    const front = (route) => (route.request().postDataJSON().procedure === "save" ? route.fulfill(reply) : route.continue());
+    await page.route("**/api", front);
+    for (const [r, says] of [
+      [{ status: 413, contentType: "text/html", body: "<h1>Too large</h1>" }, "because it is too large (413"],
+      [{ status: 200, contentType: "text/html", body: "<title>Sign in</title>" }, "If you were signed out"],
+      [{ status: 401, contentType: "application/json", body: '{"statusCode":401,"message":"Unauthorized"}' }, "If you were signed out"],
+      [{ status: 502, contentType: "text/html", body: "<h1>Bad Gateway</h1>" }, "answered 502"],
+      [{ status: 200, contentType: "application/json", body: "null" }, "answered this request itself"],
+    ]) {
+      reply = r;
+      await page.click("#save-btn");
+      await page.waitForSelector(`.toast:has-text('${says}')`);
+      assert((await cell(0, label).textContent()).trim() === "not stored" && /1/.test(await page.textContent("#save-btn")), "still staged");
+      await page.evaluate(() => document.querySelectorAll("#toast .toast").forEach((t) => t.remove()));
+    }
+    await page.unroute("**/api", front);
+    await page.click("#discard-btn");
+  });
+
   await step("infinite scroll: no row twice or left out when others add and delete, and a save keeps your place", async () => {
     await go("#table=tag&view=table&size=25&sort=id:desc");
     const api = (body) => page.evaluate(async (b) => (await (await fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) })).json()).result, body);

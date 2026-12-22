@@ -1757,6 +1757,45 @@ test("export works in read-only mode, but not with SQL filters, and rejects unkn
   await assert.rejects(call({ procedure: "export", table: "Nope" }), /Unknown entity/);
 });
 
+test("the handler also answers when the app has read the request's body already", async () => {
+  const http = require("node:http");
+  const { createStudioHandler } = require("../dist");
+  const handler = createStudioHandler(ds, { authenticated: true });
+  // what the app's body parser leaves in req.body: express.json(), express.text(), express.raw(), or nothing
+  const parsers = { json: (b) => JSON.parse(b), text: (b) => String(b), raw: (b) => b, none: () => undefined, unread: null };
+  const server = http.createServer(async (req, res) => {
+    const parse = parsers[req.headers["x-parser"]];
+    if (parse) {
+      const parts = [];
+      for await (const c of req) parts.push(c);
+      req.body = parse(Buffer.concat(parts));
+    }
+    handler(req, res);
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const ask = async (parser, body, type = "application/json") => {
+      const r = await fetch(`http://127.0.0.1:${server.address().port}/api`, { method: "POST", headers: { "content-type": type, "x-parser": parser }, body, signal: AbortSignal.timeout(5000) });
+      return { status: r.status, ...(await r.json()) };
+    };
+    const good = JSON.stringify({ procedure: "table-structure", table: ds.entityMetadatas.find((m) => m.tableType === "regular").name });
+    for (const p of ["json", "text", "raw", "unread"]) {
+      const r = await ask(p, good);
+      assert.ok(r.ok, `${p}: ${r.error?.message}`);
+      assert.ok(r.result.primaryKey, p);
+      assert.equal((await ask(p, good, "text/plain")).status, 415, `${p}: still only JSON requests`);
+    }
+    const none = await ask("none", good);
+    assert.equal(none.ok, false);
+    assert.match(none.error.message, /read this request before Studio/);
+    assert.match((await ask("json", "[1]")).error.message, /must be a JSON object/);
+    assert.equal((await ask("text", "{oops")).error.name, "BadRequest");
+  } finally {
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+  }
+});
+
 test("HTTP security: Host allowlist by default (DNS rebinding), page headers, 413, read-only insights", async () => {
   const http = require("http");
   const { createStudioHandler, startStudio } = require("../dist");

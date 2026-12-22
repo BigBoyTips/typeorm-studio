@@ -360,6 +360,16 @@ function readBody(req: http.IncomingMessage): Promise<string> {
   });
 }
 
+/** The request's JSON, also when a body parser of the app (`express.json()`) has read it already. */
+async function readRequest(req: http.IncomingMessage): Promise<unknown> {
+  // nothing more comes from a stream that has ended: waiting for it would leave the request unanswered
+  if (!req.readableEnded) return JSON.parse(await readBody(req));
+  const body = (req as { body?: unknown }).body;
+  if (typeof body === "string" || Buffer.isBuffer(body)) return JSON.parse(body.toString("utf8"));
+  if (body !== null && typeof body === "object") return body;
+  throw new Error("Something in the app read this request before Studio, and left no `req.body`. Mount Studio before the body parser");
+}
+
 /**
  * A Node `(req, res)` handler you can mount in Express/Fastify/http:
  *   app.use("/studio", createStudioHandler(dataSource))
@@ -414,7 +424,7 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
       if (!sameOrigin(req)) return fail(403, "Cross-origin requests are not allowed");
       let body: StudioResponse;
       try {
-        body = await dispatch(JSON.parse(await readBody(req)) as StudioRequest);
+        body = await dispatch((await readRequest(req)) as StudioRequest);
       } catch (e) {
         if (e instanceof BodyTooLarge) return fail(413, e.message, { connection: "close" });
         body = { ok: false, error: { name: "BadRequest", message: (e as Error).message } };
