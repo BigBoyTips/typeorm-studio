@@ -1186,6 +1186,64 @@ test("saves at the same moment each succeed or fail by themselves", async () => 
   }
 });
 
+test("PostgreSQL arrays keep every element when one changes, and copy as SQL that runs back", { skip: DB !== "postgres" }, async () => {
+  const { parsePgArray } = require("../dist/pg-array");
+  assert.equal(parsePgArray("{a,b", String), undefined);
+  assert.equal(parsePgArray('{"a}', String), undefined);
+  assert.deepEqual(parsePgArray("[0:1]={a, b }", String), ["a", "b"]);
+  // as text in the database, as shown, and after its last element is changed
+  const cases = {
+    num: ["numeric", "{1.10,12345678901234567890.5,3}", ["1.10", "12345678901234567890.5", 3], [4, "{1.10,12345678901234567890.5,4}"]],
+    grid: ["numeric", "{{1.10,2},{3,4.00}}", [["1.10", 2], [3, "4.00"]], [[5, 6], "{{1.10,2},{5,6}}"]],
+    at: ["timestamptz", '{"2024-01-01 00:00:00.123456+00","2024-01-01 00:00:00.5+00"}', ["2024-01-01 00:00:00.123456+00", "2024-01-01T00:00:00.500Z"], ["2024-01-02T00:00:00.000Z", '{"2024-01-01 00:00:00.123456+00","2024-01-02 00:00:00+00"}']],
+    day: ["date", "{2024-02-29,NULL}", ["2024-02-29", null], ["2024-03-01", "{2024-02-29,2024-03-01}"]],
+    doc: ["jsonb", '{"{\\"a\\": \\"x,y\\"}",[2],"\\"s\\""}', [{ a: "x,y" }, [2], "s"], [[1, { b: null }], '{"{\\"a\\": \\"x,y\\"}",[2],"[1, {\\"b\\": null}]"}']],
+    kind: ["enum", '{a,"n,m","q\\"x"}', ["a", "n,m", 'q"x'], ["a", '{a,"n,m",a}']],
+    uid: ["uuid", "{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}", ["a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"], [null, "{NULL}"]],
+    span: ["int4range", '{"[1,5)"}', ["[1,5)"], ["[2,3)", '{"[2,3)"}']],
+    wait: ["interval", '{"1 day"}', ["1 day"], ["2 days", '{"2 days"}']],
+  };
+  const list = (type) => ({ type, array: true, nullable: true, ...(type === "enum" ? { enum: ["a", "n,m", 'q"x'], enumName: "studio_kind" } : {}) });
+  const A = new EntitySchema({ name: "StudioArray", tableName: "studio_array", columns: { id: { type: Number, primary: true }, ...Object.fromEntries(Object.entries(cases).map(([k, [type]]) => [k, list(type)])) } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [A], synchronize: true }).initialize();
+  try {
+    await own.query("SET TIME ZONE 'UTC'");
+    const run = createStudioDispatcher(own);
+    const ok = async (req) => { const r = await run(req); assert.ok(r.ok, r.error?.message); return JSON.parse(JSON.stringify(r.result, jsonReplacer)); };
+    const table = "StudioArray";
+    const utc = (text) => text?.replace(/\+00/g, "+00");
+    for (const [i, [k, [, text, shown, [last, changed]]]] of Object.entries(cases).entries()) {
+      const id = i + 1;
+      const stored = async () => utc((await own.query(`SELECT ${k}::text AS v FROM studio_array WHERE id = ${id}`))[0].v);
+      await own.query(`INSERT INTO studio_array (id, ${k}) VALUES (${id}, $1)`, [text]);
+      const [row] = (await ok({ procedure: "query", table, pageIndex: 0, pageSize: 50 })).rows.filter((r) => r.id === id);
+      assert.deepEqual(row[k], shown, k);
+      const { sql } = await ok({ procedure: "rows-sql", table, rows: [{ id }] });
+      await ok({ procedure: "delete", table, rows: [{ id }] });
+      const back = await ok({ procedure: "raw", sql });
+      assert.equal(back.error, null, `${k}: ${back.error}`);
+      assert.equal(await stored(), text, k);
+      const next = [...shown.slice(0, -1), last];
+      for (const value of [next, JSON.stringify(next)]) {
+        await ok({ procedure: "update", table, updates: [{ row: { id }, changes: { [k]: shown } }] });
+        assert.equal(await stored(), text, k);
+        await ok({ procedure: "update", table, updates: [{ row: { id }, changes: { [k]: value }, original: { [k]: shown } }] });
+        assert.equal(await stored(), changed, k);
+      }
+      const fresh = await ok({ procedure: "insert", table, rows: [{ id: id + 100, [k]: shown }] });
+      assert.deepEqual(fresh.rows[0][k], shown, k);
+    }
+    // digits typed into the editor are not read as a JavaScript number on the way
+    const typed = await ok({ procedure: "insert", table, rows: [{ id: 99, num: '[12345678901234567890.5, -0.10, null]' }] });
+    assert.deepEqual(typed.rows[0].num, ["12345678901234567890.5", "-0.10", null]);
+    assert.match((await run({ procedure: "update", table, updates: [{ row: { id: 99 }, changes: { num: "{1,2" } }] })).error.message, /Invalid array for num/);
+  } finally {
+    await own.query("DROP TABLE studio_array");
+    await own.query("DROP TYPE studio_kind");
+    await own.destroy();
+  }
+});
+
 test("geometry is read, saved, filtered and copied as TypeORM reads it", { skip: !/postgres|mysql|mariadb|mssql/.test(DB) }, async (t) => {
   if (DB === "postgres") {
     const [ext] = await ds.query("SELECT 1 FROM pg_available_extensions WHERE name = 'postgis'");
