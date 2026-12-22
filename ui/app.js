@@ -449,7 +449,7 @@
     const [y, mo, day, h, mi, s, ms] = utc
       ? [d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()]
       : [d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds()];
-    return `${y}-${pad2(mo + 1)}-${pad2(day)} ${pad2(h)}:${pad2(mi)}:${pad2(s)}${ms ? "." + String(ms).padStart(3, "0") : ""}`;
+    return `${y < 0 ? y : String(y).padStart(4, "0")}-${pad2(mo + 1)}-${pad2(day)} ${pad2(h)}:${pad2(mi)}:${pad2(s)}${ms ? "." + String(ms).padStart(3, "0") : ""}`;
   }
   /** "UTC" or "local time (UTC+02:00)": the zone shown. */
   const zoneText = () => (showUtc ? "UTC" : `local time (${tzLabel()})`);
@@ -2234,7 +2234,7 @@
     const d = new Date(typeof v === "string" && v.length === 10 ? v + "T00:00:00" : v);
     if (Number.isNaN(d.getTime())) return "";
     if (!withTime) return localStamp(d, false).slice(0, 10);
-    return localStamp(d).slice(0, 19).replace(" ", "T");
+    return localStamp(d).replace(" ", "T");
   }
 
   /** Cell editor in a popover under the cell (Prisma Studio style). Enter saves, Esc cancels. */
@@ -2301,8 +2301,8 @@
       // a datetime-local value has no zone: read it in the zone it was shown in
       read = () => (input.value ? (dateOnly ? input.value : new Date(input.value + (showUtc ? "Z" : "")).toISOString()) : c.nullable ? null : "");
       pop.replaceChildren(el("div", { class: "pv-body" }, el("div", { class: "small", text: asText(current) || "NULL" }), input,
-        el("div", { class: "note", text: dateOnly ? "" : `Editing in ${zoneText()}` })),
-        foot(el("button", { type: "button", onclick: () => commit(dateOnly ? toLocalInput(new Date(), false) : new Date().toISOString()) }, "Now"), el("button", { type: "button", onclick: () => commit(read()) }, el("kbd", {}, "Enter"), "Save")));
+        el("div", { class: "note", text: dateOnly ? "" : `Editing in ${zoneText()}` }), errLine),
+        foot(el("button", { type: "button", onclick: () => commit(dateOnly ? toLocalInput(new Date(), false) : new Date().toISOString()) }, "Now"), el("button", { type: "button", onclick: () => trySave() }, el("kbd", {}, "Enter"), "Save")));
     } else {
       const numeric = c.group === "numeric" && !c.isArray; // an int[] is edited as a list: [1, 2] or {1,2}
       input = numeric
@@ -2333,6 +2333,8 @@
         if (!holdsJson(c)) return ""; // hstore has its own notation
         try { JSON.parse(raw); return ""; } catch (e) { return "Invalid JSON: " + e.message; }
       }
+      // a date with a part missing reads as empty, which would be saved as NULL
+      if (c.group === "datetime") return input.validity.badInput ? `Enter the whole date${c.type === "date" ? "" : " and time"}, or clear all of it` : "";
       if (c.group === "numeric" && !c.isArray) {
         if (!raw) return c.nullable || dr.kind === "new" ? "" : "Enter a number";
         if (!/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(raw)) return `“${raw}” is not a number`;
@@ -2369,7 +2371,13 @@
       input.scrollTop = 0;
       input.focus();
     }
+    // Opening an editor and leaving it as it was changes nothing: not a time that is shown the same for
+    // two instants (when the clocks go back), and not a new row's default.
+    const start = input.value;
+    let touched = false;
+    input.addEventListener("input", () => { touched = true; if (c.group === "datetime" && errLine.textContent) validate(); });
     const trySave = (leaving = false) => {
+      if (initialText === undefined && input.value === start && (!touched || (c.group === "datetime" && !input.validity.badInput))) return onCommit ? commit(current ?? read()) : cancel();
       if (!validate()) {
         if (leaving) toast(`${c.name} was not changed: ${problem()}`, true);
         else { input.focus(); showJsonError(); }
