@@ -2421,6 +2421,8 @@
     // undo / redo staged changes; with nothing to undo, Ctrl/Cmd+Z is left to other handlers
     if (mod && !e.altKey && k.toLowerCase() === "z" && !e.shiftKey && undoStack.length) { e.preventDefault(); undoStaged(); return; }
     if (mod && !e.altKey && ((k.toLowerCase() === "z" && e.shiftKey) || k.toLowerCase() === "y") && redoStack.length) { e.preventDefault(); redoStaged(); return; }
+    // Ctrl/Cmd+D: fill down, as in spreadsheets (instead of the browser's bookmark)
+    if (mod && !e.shiftKey && !e.altKey && k.toLowerCase() === "d") { e.preventDefault(); fillDown(); return; }
     if (k === " " && e.shiftKey && !mod) { e.preventDefault(); togglePanelMode("row"); return; }
     // Ctrl+Space selects the focused column, as in spreadsheets
     if (k === " " && e.ctrlKey && !e.shiftKey && !e.altKey && S.focus) { e.preventDefault(); selectColumn(S.focus.c, false); return; }
@@ -2498,6 +2500,30 @@
    *   a header, generated and managed columns are skipped, so copied rows insert as new ones.
    * - Over saved rows, lines past the loaded rows are not pasted and the toast says so.
    */
+  /** Copies the top cell of each selected column into the selected cells below it, as staged edits. */
+  function fillDown() {
+    if (isReadOnly()) return;
+    const range = selectionRange();
+    if (!range || range.r2 === range.r1) { toast("Select the value and the cells below it (Shift+↓), then fill down"); return; }
+    const rows = displayRows();
+    const cols = gridColumns();
+    let n = 0;
+    for (let c = range.c1; c <= range.c2; c++) {
+      const gc = cols[c];
+      const top = rows[range.r1];
+      if (!gc || !gc.col || !top) continue;
+      const v = cellValue(top, gc.col.name);
+      if (v === undefined) continue; // an unset cell of a new row: nothing to copy
+      for (let r = range.r1 + 1; r <= range.r2; r++) {
+        const dr = rows[r];
+        if (!dr || !cellEditable(dr, gc)) continue;
+        setCell(dr, gc.col.name, v && typeof v === "object" ? JSON.parse(JSON.stringify(v)) : v);
+        n++;
+      }
+    }
+    render();
+    toast(n ? `Filled ${plural(n, "cell")} — review and save` : "Nothing to fill: those cells can't be edited");
+  }
   function onPaste(e) {
     if (S.view !== "table" || document.activeElement !== $("#grid-wrap") || !S.focus || isReadOnly()) return;
     const text = e.clipboardData.getData("text/plain");
