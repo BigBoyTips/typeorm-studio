@@ -697,6 +697,12 @@ export class TypeormStudioAdapter {
           const all = Object.keys(params).map((k) => this.wktParameter(col, k)).join(", ");
           return [not ? `${ref} IS NULL OR ${this.comparable(cr)} NOT IN (${all})` : `${this.comparable(cr)} IN (${all})`, params];
         }
+        const spans = list.map((v) => this.millisecond(col, this.coerce(col, this.relative(col, v))));
+        if (spans.length && spans.every(Boolean)) {
+          const params = Object.fromEntries(spans.flatMap((s, i) => [[`${p}a${i}`, this.persist(col, s!.start)], [`${p}b${i}`, this.persist(col, s!.end)]]));
+          const any = spans.map((_, i) => `${ref} >= :${p}a${i} AND ${ref} < :${p}b${i}`).join(" OR ");
+          return [not ? `${ref} IS NULL OR NOT (${any})` : any, params];
+        }
         const params = { [p]: list.map((v) => this.persist(col, this.coerce(col, this.relative(col, v)))) };
         // like "not contains", NULLs count as "not one of these" (SQL's NOT IN alone would drop them)
         return [not ? `${ref} IS NULL OR ${this.comparable(cr)} NOT IN (:...${p})` : `${this.comparable(cr)} IN (:...${p})`, params];
@@ -715,9 +721,9 @@ export class TypeormStudioAdapter {
       case ">=":
       case "<":
       case "<=": {
-        const day = wholeDay(columnType(col), relativeDay(value) ?? value);
+        const day = wholeDay(columnType(col), relativeDay(value) ?? value) ?? this.millisecond(col, this.coerce(col, this.relative(col, value)));
         if (day) {
-          // a date on a datetime column means that whole (local) day, as the grid shows it
+          // a date on a datetime column means that whole (local) day, as the grid shows it, and a moment its millisecond
           const [a, b] = [`${p}a`, `${p}b`];
           const params = { [a]: this.persist(col, day.start), [b]: this.persist(col, day.end) };
           const sql = {
@@ -1367,6 +1373,42 @@ export class TypeormStudioAdapter {
     return this.toEntity(m, pk);
   }
 
+  /**
+   * The condition that finds a row by its primary key. TypeORM's own compares a SQL Server datetime2
+   * with a datetime, which is never equal, so update() and delete() would do nothing without a word.
+   */
+  private keyCondition(m: EntityMetadata, row: Record<string, unknown>, ref = (c: ColumnMetadata) => this.ref(c.databaseName)): [string, ObjectLiteral] {
+    const params: ObjectLiteral = {};
+    const parts = m.primaryColumns.map((c, i) => {
+      const v = this.coerce(c, row[c.databaseName]);
+      const span = this.millisecond(c, v);
+      params[`pk${i}`] = this.persist(c, span ? span.start : v);
+      if (!span) return `${ref(c)} = :pk${i}`;
+      params[`pk${i}end`] = this.persist(c, span.end);
+      return `${ref(c)} >= :pk${i} AND ${ref(c)} < :pk${i}end`;
+    });
+    return [parts.join(" AND "), params];
+  }
+
+  /**
+   * The millisecond a moment stands for, in a column that keeps finer time: 10:11:12.123456 is read as
+   * 10:11:12.123, which equals no row. Undefined where the value itself can be compared.
+   */
+  private millisecond(c: ColumnMetadata, v: unknown): { start: Date; end: Date } | undefined {
+    if (!(v instanceof Date) || Number.isNaN(v.getTime()) || c.isArray) return undefined;
+    const t = String(this.dataSource.options.type);
+    const { name } = columnType(c);
+    const finer = /postgres|cockroach/.test(t) ? /^timestamp/.test(name) : t === "mssql" ? /^(datetime2|datetimeoffset)$/.test(name) : /mysql|mariadb/.test(t) && /^(datetime|timestamp)$/.test(name) && Number(c.precision ?? 0) > 3;
+    return finer ? { start: v, end: new Date(v.getTime() + 1) } : undefined;
+  }
+
+  /** Two rows whose keys differ by less than a millisecond look the same here: neither is touched. */
+  private async assertOneRow(em: { createQueryBuilder(): SelectQueryBuilder<ObjectLiteral> }, m: EntityMetadata, row: Record<string, unknown>) {
+    if (!m.primaryColumns.some((c) => this.millisecond(c, this.coerce(c, row[c.databaseName])))) return;
+    const n = await em.createQueryBuilder().from(m.target, ALIAS).withDeleted().cache(false).where(...this.keyCondition(m, row)).select("COUNT(*)", "n").getRawOne<{ n: unknown }>();
+    if (Number(n?.n) > 1) throw new StudioError(`${n?.n} rows of ${m.name} have the key ${describeKey(this.pkOnly(m, row))}: they differ by less than a millisecond, which Studio can't tell apart. Use the SQL view for them.`);
+  }
+
   private pkOnly(m: EntityMetadata, row: Record<string, unknown>): Record<string, unknown> {
     return Object.fromEntries(m.primaryColumns.map((c) => [c.databaseName, row[c.databaseName]]));
   }
@@ -1375,10 +1417,7 @@ export class TypeormStudioAdapter {
   private async lockedRow(em: { createQueryBuilder(): SelectQueryBuilder<ObjectLiteral> }, m: EntityMetadata, pkRow: Record<string, unknown>) {
     this.pkWhere(m, pkRow); // says which key is missing
     const qb = this.baseSelect(m, em.createQueryBuilder()).withDeleted();
-    m.primaryColumns.forEach((c, i) => {
-      const p = `pk${i}`;
-      qb.andWhere(`${this.ref(c.databaseName)} = :${p}`, { [p]: this.persist(c, this.coerce(c, pkRow[c.databaseName])) });
-    });
+    qb.andWhere(...this.keyCondition(m, pkRow));
     if (/postgres|cockroach|mysql|mariadb|mssql|oracle/.test(this.dataSource.options.type)) qb.setLock("pessimistic_write");
     return this.hydrate(m, await qb.getRawOne());
   }
@@ -1412,10 +1451,7 @@ export class TypeormStudioAdapter {
 
   private async reload(m: EntityMetadata, pkRow: Record<string, unknown>) {
     const qb = this.baseSelect(m).withDeleted();
-    m.primaryColumns.forEach((c, i) => {
-      const p = `pk${i}`;
-      qb.andWhere(`${this.ref(c.databaseName)} = :${p}`, { [p]: this.persist(c, this.coerce(c, pkRow[c.databaseName])) });
-    });
+    qb.andWhere(...this.keyCondition(m, pkRow));
     return this.hydrate(m, await this.primary((r) => qb.setQueryRunner(r).getRawOne()));
   }
 
@@ -1494,7 +1530,8 @@ export class TypeormStudioAdapter {
       }
       for (const u of updates) {
         if (!Object.keys(u.changes).length) continue;
-        const where = this.pkWhere(m, u.row);
+        this.pkWhere(m, u.row); // says which key is missing
+        await this.assertOneRow(em, m, u.row);
         if (m.treeParentRelation?.joinColumns.some((c) => c.databaseName in u.changes)) {
           // update() writes the parent's key alone; save() also moves the row, and those below it, in
           // the closure table, path or nested set that TypeORM's tree queries read
@@ -1505,10 +1542,9 @@ export class TypeormStudioAdapter {
           await repo.save(repo.create(this.toEntity(m, { ...this.pkOnly(m, u.row), ...u.changes })));
           continue;
         }
-        const res = await repo.update(where, this.toEntity(m, u.changes));
+        const res = await em.createQueryBuilder().update(m.target).set(this.toEntity(m, u.changes)).where(...this.keyCondition(m, u.row, (c) => this.esc(c.databaseName))).execute();
         // MySQL reports 0 affected rows for no-op updates, so confirm before failing.
-        // count(), not exist()/exists(): those are missing from early 0.3 releases and renamed in later ones.
-        if (res.affected === 0 && (await repo.count({ where, withDeleted: true, cache: false })) === 0) {
+        if (res.affected === 0 && !(await this.lockedRow(em, m, u.row))) {
           throw new StudioError(`Row no longer exists in ${m.name}`);
         }
       }
@@ -1527,9 +1563,10 @@ export class TypeormStudioAdapter {
     this.assertWritable(m);
     let affected = 0;
     await this.dataSource.transaction(async (em) => {
-      const repo = em.getRepository(m.target);
       for (const row of rows) {
-        const res = await repo.delete(this.pkWhere(m, row));
+        this.pkWhere(m, row); // says which key is missing
+        await this.assertOneRow(em, m, row);
+        const res = await em.createQueryBuilder().delete().from(m.target).where(...this.keyCondition(m, row, (c) => this.esc(c.databaseName))).execute();
         affected += res.affected ?? 0;
       }
     });
@@ -1550,22 +1587,22 @@ export class TypeormStudioAdapter {
     if (!m.primaryColumns.length) throw new StudioError(`${m.name} has no primary key`);
     for (const row of rows) for (const c of m.primaryColumns) if (!(c.databaseName in row)) throw new StudioError(`Row is missing primary key ${c.databaseName}`);
     const keyOf = (r: Record<string, unknown>) => JSON.stringify(m.primaryColumns.map((c) => { const v = r[c.databaseName]; return v instanceof Date ? v.toISOString() : String((Buffer.isBuffer(v) ? v : sentBinary(v)?.data)?.toString("hex") ?? v); }));
-    // One query for a single-column key; a composite key reads row by row.
+    // One query for a single-column key; a composite key, or one with a moment in it, reads row by row.
+    const single = m.primaryColumns.length === 1 && columnType(m.primaryColumns[0]).group !== "datetime";
     const found = new Map<string, Record<string, unknown>>();
-    const batches = m.primaryColumns.length === 1 ? [rows] : rows.map((r) => [r]);
+    const batches = single ? [rows] : rows.map((r) => [r]);
     for (const batch of batches) {
       if (!batch.length) continue;
-      const qb = this.baseSelect(m, undefined, (c, ref) => this.exactText(c, ref)).withDeleted();
-      if (m.primaryColumns.length === 1) {
+      const qb = this.baseSelect(m, undefined, (c, ref) => this.exactText(c, ref, single)).withDeleted();
+      if (single) {
         const c = m.primaryColumns[0];
         qb.where(`${this.ref(c.databaseName)} IN (:...pks)`, { pks: batch.map((r) => this.persist(c, this.coerce(c, r[c.databaseName]))) });
       } else {
-        m.primaryColumns.forEach((c, i) => {
-          qb.andWhere(`${this.ref(c.databaseName)} = :pk${i}`, { [`pk${i}`]: this.persist(c, this.coerce(c, batch[0][c.databaseName])) });
-        });
+        await this.assertOneRow(this.dataSource, m, batch[0]);
+        qb.where(...this.keyCondition(m, batch[0]));
       }
       const got = await this.primary((r) => qb.setQueryRunner(r).getRawMany());
-      if (m.primaryColumns.length === 1) for (const raw of got) found.set(keyOf(this.hydrate(m, raw)), raw);
+      if (single) for (const raw of got) found.set(keyOf(this.hydrate(m, raw)), raw);
       else if (got[0]) found.set(keyOf(batch[0]), got[0]);
     }
     const lines = rows.map((row) => {
@@ -1586,13 +1623,18 @@ export class TypeormStudioAdapter {
    * so 3.10 becomes 3.1 and a JSON string loses its quotes) and SQL Server's decimals (read as
    * JavaScript numbers, which hold about 15 digits). Key columns stay as they are: rows are matched by them.
    */
-  private exactText(c: ColumnMetadata, ref: string): string {
+  private exactText(c: ColumnMetadata, ref: string, readsKey = true): string {
     const spatial = this.spatial(c);
     if (spatial === "geojson") return ref; // PostGIS gives and takes its own hexadecimal form, SRID included
     if (spatial) return `CASE WHEN ${ref} IS NULL THEN NULL ELSE CONCAT(${this.dataSource.options.type === "mssql" ? `${ref}.STSrid` : `ST_SRID(${ref})`}, ';', ${this.readAs(c, ref)}) END`;
-    if (c.isPrimary || c.isArray) return this.exactInteger(c, ref);
+    if ((c.isPrimary && readsKey) || c.isArray) return this.exactInteger(c, ref);
     const t = String(this.dataSource.options.type);
-    const { name } = columnType(c);
+    const { name, group } = columnType(c);
+    // a moment as the database has it, with its microseconds
+    if (group === "datetime" && name !== "date") {
+      if (/postgres|cockroach|mysql|mariadb/.test(t)) return this.textCast(ref);
+      if (t === "mssql" && /^(datetime2|datetimeoffset)$/.test(name)) return `CONVERT(VARCHAR(40), ${ref}, 126)`;
+    }
     if (/^jsonb?$/.test(name) && /postgres|cockroach|mysql|mariadb/.test(t)) return this.textCast(ref);
     if (t === "mssql" && /^(decimal|numeric|dec)$/.test(name)) return `CAST(${ref} AS VARCHAR(41))`;
     if (t === "mssql" && /money$/.test(name)) return `CONVERT(VARCHAR(41), ${ref}, 2)`;
