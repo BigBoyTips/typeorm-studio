@@ -579,6 +579,33 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await cell(0, v).textContent()).trim() === before[0], await cell(0, v).textContent());
   });
 
+  await step("undo asks before it takes back a change someone made after the save", async () => {
+    const api = (body) => page.evaluate((b) => fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }).then((r) => r.json()), body);
+    const answer = (yes) => page.evaluate((y) => { window.asked = []; window.ownConfirm ??= window.confirm; window.confirm = (m) => { window.asked.push(m); return y; }; }, yes);
+    await go("#table=tag&view=table&sort=id:asc");
+    const label = await colIndex("label"), id = Number((await cell(0, await colIndex("id")).textContent()).trim());
+    const was = (await cell(0, label).textContent()).trim();
+    const now = async () => (await api({ procedure: "query", table: "Tag", pageIndex: 0, pageSize: 1, sortOrder: [{ column: "id", direction: "asc" }] })).result.rows[0].label;
+    for (const yes of [false, true]) {
+      await cell(0, label).dblclick();
+      await page.waitForSelector("#popover textarea");
+      await page.fill("#popover textarea", `mine ${yes}`);
+      await page.keyboard.press("Enter");
+      await page.click("#save-btn");
+      await page.waitForSelector(".toast.with-action:has-text('Saved 1 row')");
+      await settle(400);
+      await api({ procedure: "update", table: "Tag", updates: [{ row: { id }, changes: { label: "theirs" } }] });
+      await answer(yes);
+      await page.click(".toast.with-action .toast-act");
+      await settle(600);
+      const asked = await page.evaluate(() => window.asked);
+      assert(asked.length === 1 && /changed after you saved it: id \d+ \(label\)/.test(asked[0]), asked.join(" | "));
+      assert((await now()) === (yes ? was : "theirs"), await now());
+      if (!yes) { await api({ procedure: "update", table: "Tag", updates: [{ row: { id }, changes: { label: was } }] }); await go("#table=post"); await go("#table=tag&view=table&sort=id:asc"); }
+    }
+    await page.evaluate(() => { window.confirm = window.ownConfirm; });
+  });
+
   await step("review staged changes: old → new per cell, revert one, save from the panel", async () => {
     await go("#table=post");
     const v = await colIndex("views");

@@ -86,6 +86,16 @@ function tryJson(text: string): unknown {
 }
 
 /** Whether a value read now is the one a client was sent earlier (compared as the JSON it was sent as). */
+/** What differs in a row that was loaded as `sent`: " (name, price)", or "" when nothing does or the row is gone. */
+export function changedColumns(now: Record<string, unknown> | undefined | null, sent: Record<string, unknown>): string {
+  const changed = now ? Object.keys(sent).filter((k) => k in now && !sameSentValue(now[k], sent[k])) : [];
+  return changed.length ? ` (${changed.join(", ")})` : "";
+}
+
+export function notDeleted(entity: string, conflicts: string[]): EditConflict {
+  return new EditConflict(`Not deleted: ${conflicts.length === 1 ? "a row" : `${conflicts.length} rows`} of ${entity} changed since you loaded ${conflicts.length === 1 ? "it" : "them"}: ${conflicts.join("; ")}.`);
+}
+
 export function sameSentValue(now: unknown, sent: unknown): boolean {
   return JSON.stringify(now ?? null, jsonReplacer) === JSON.stringify(sent ?? null);
 }
@@ -1698,11 +1708,17 @@ export class TypeormStudioAdapter {
     return { rows: await Promise.all(keys.map((k) => this.reload(m, k))) };
   }
 
-  async delete(table: string, rows: Record<string, unknown>[]) {
+  async delete(table: string, rows: Record<string, unknown>[], asLoaded = false) {
     const m = this.meta(table);
     this.assertWritable(m);
     let affected = 0;
     await this.dataSource.transaction(async (em) => {
+      const conflicts: string[] = [];
+      for (const row of asLoaded ? rows : []) {
+        const changed = changedColumns(await this.lockedRow(em, m, row), row);
+        if (changed) conflicts.push(`${describeKey(this.pkOnly(m, row))}${changed}`);
+      }
+      if (conflicts.length) throw notDeleted(m.name, conflicts);
       for (const row of rows) {
         this.pkWhere(m, row); // says which key is missing
         await this.assertOneRow(em, m, row);

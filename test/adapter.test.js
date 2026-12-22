@@ -1078,6 +1078,14 @@ test("a new row never overwrites the row that has its key", async () => {
     await ok({ procedure: "insert", table, rows: [{ id: 1, name: "changed" }, { id: 3, name: "new" }], existing: "update" });
     assert.deepEqual(await names(), ["1 changed", "2 deleted", "3 new"]);
     assert.match((await run({ procedure: "insert", table, rows: [], existing: "yes" })).error.message, /`existing`/);
+    // deleting rows as they were loaded, as Undo does with new ones
+    const loaded = JSON.parse(JSON.stringify((await ok({ procedure: "query", table, pageIndex: 0, pageSize: 9 })).rows, jsonReplacer));
+    await ok({ procedure: "update", table, updates: [{ row: { id: 3 }, changes: { name: "theirs" } }] });
+    const kept = await run({ procedure: "delete", table, rows: loaded, asLoaded: true });
+    assert.deepEqual([kept.ok, kept.error?.name], [false, "EditConflict"]);
+    assert.match(kept.error.message, /^Not deleted: a row of StudioTaken changed since you loaded it: id 3 \(name\)\.$/);
+    assert.equal((await names()).length, 3);
+    assert.equal((await ok({ procedure: "delete", table, rows: [loaded[0]], asLoaded: true })).affected, 1);
   } finally {
     for (const t of ["studio_taken", "studio_taken_pair"]) await own.query(`DROP TABLE ${t}`);
     await own.destroy();

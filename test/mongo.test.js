@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const { DataSource, EntitySchema } = require("typeorm");
 const { createStudioDispatcher } = require("../dist");
 const { parseShell } = require("../dist/mongo-shell");
+const { jsonReplacer } = require("../dist/adapter");
 
 const ENABLED = process.env.TEST_DB === "mongodb" || !!process.env.MONGO_URL;
 const URL = process.env.MONGO_URL || "mongodb://127.0.0.1:27018/studio_test";
@@ -357,6 +358,11 @@ test("a new document never overwrites the one that has its _id", { skip }, async
     assert.equal((await q({ filter: g([f("title", "in", ["not saved", "second"])]) })).rows.length, 0);
     const { rows: [now] } = await call({ procedure: "insert", table: "Book", rows: [{ _id, title: "second" }], existing: "update" });
     assert.deepEqual([String(now._id), now.title], [_id, "second"]);
+    const loaded = JSON.parse(JSON.stringify(now, jsonReplacer));
+    await call({ procedure: "update", table: "Book", updates: [{ row: { _id }, changes: { title: "theirs" } }] });
+    const kept = await createStudioDispatcher(ds)({ procedure: "delete", table: "Book", rows: [loaded], asLoaded: true });
+    assert.deepEqual([kept.ok, kept.error?.name], [false, "EditConflict"]);
+    assert.match(kept.error.message, /\(title/);
   } finally {
     await call({ procedure: "delete", table: "Book", rows: [{ _id }] });
   }

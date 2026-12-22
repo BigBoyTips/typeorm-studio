@@ -364,7 +364,16 @@ export type StudioRequest =
        */
       updates: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[];
     }
-  | { procedure: "delete"; table: string; rows: Record<string, unknown>[] }
+  | {
+      procedure: "delete";
+      table: string;
+      rows: Record<string, unknown>[];
+      /**
+       * True when `rows` hold more than keys: nothing is deleted (error name "EditConflict") if any
+       * of their values changed since.
+       */
+      asLoaded?: boolean;
+    }
   | { procedure: "raw"; sql: string; params?: Record<string, unknown> }
   | { procedure: "sql-schema" }
   | { procedure: "table-ddl"; table: string }
