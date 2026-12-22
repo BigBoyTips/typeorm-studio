@@ -183,6 +183,12 @@ edits and filters them as ObjectIds.
 - **Export** every row that matches the current filters, search and sort (not
   just the page you see) as CSV or JSON, with all columns. One export stops at
   100,000 rows and says so.
+- **TypeORM code**: **Export → TypeORM find() code** writes the table's filters,
+  sort order and page as a `repository.find({ where, order, relations, skip,
+  take })` call, ready to paste into your app. OR filters become an array of
+  `where` objects, foreign-key and joined columns nest under their relation, and
+  what `find()` can't express (SQL clauses, search across columns) is listed in
+  comments. SQL databases only.
 - **Import** a CSV, TSV (header row first) or JSON (array of objects) file.
   Headers are matched to columns by database name or property path, and Studio
   lists any it ignores. Rows are added as **draft rows**, so you can review and

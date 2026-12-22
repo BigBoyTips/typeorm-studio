@@ -862,3 +862,6 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 #menu.palette .m-items { max-height: min(60vh, 440px); }
 #menu.palette .m-search input { font-size: 15px; }
 .m-item .m-kbd { margin-left: auto; font-size: 11px; color: var(--muted); font-family: inherit; }
+
+/* the table view as a TypeORM find() call */
+.find-code pre.code { margin: 8px 0 4px; padding: 10px 12px; max-height: 50vh; overflow: auto; background: var(--bg-3); border: 1px solid var(--border); border-radius: 8px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; }

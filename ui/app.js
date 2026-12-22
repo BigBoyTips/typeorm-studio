@@ -2371,9 +2371,156 @@
     m.replaceChildren(el("div", { class: "m-items" },
       el("div", { class: "m-group", text: `Export ${what}` }),
       el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable("csv"); } }, ico("download"), el("span", { text: "CSV" }), el("span", { class: "hint", text: `${T().tableName}.csv` })),
-      el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable("json"); } }, ico("download"), el("span", { text: "JSON" }), el("span", { class: "hint", text: `${T().tableName}.json` }))));
+      el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable("json"); } }, ico("download"), el("span", { text: "JSON" }), el("span", { class: "hint", text: `${T().tableName}.json` })),
+      isMongo() ? null : el("div", { class: "m-sep" }),
+      isMongo() ? null : el("button", { class: "m-item", id: "find-code-item", onclick: showFindCode }, ico("code"), el("span", { text: "TypeORM find() code" }), el("span", { class: "hint", text: "this view" }))));
     floatingOnClose = null;
     place(m, $("#export-btn"), { width: 300 });
+  }
+  /* ---------- the open table as TypeORM code ---------- */
+  /**
+   * The open table's filters, sort and page as a `repository.find()` call to paste into an app.
+   * OR joiners become an array of `where` objects, two conditions on one column `And(...)`, and
+   * foreign-key and joined columns nest under their relation. What `find()` can't express (SQL
+   * clauses, search across columns) is listed as comments rather than left out silently.
+   */
+  function findCode() {
+    const t = T();
+    const ops = new Set();
+    const notes = [];
+    const relations = new Set();
+    const key = (k) => (/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k));
+    /** Property path of a filter/sort column: ["author", "id"] for a foreign key, ["author", "name"] for a joined column. */
+    const pathOf = (name) => {
+      const own = t.columns.find((c) => c.name === name);
+      if (own) {
+        if (own.fk && own.propertyPath === own.fk.relation) {
+          const ref = S.tables.get(own.fk.entity)?.columns.find((x) => x.name === own.fk.column);
+          return { col: own, path: [own.fk.relation, ref ? ref.propertyPath : own.fk.column] };
+        }
+        return { col: own, path: own.propertyPath.split(".") };
+      }
+      const parts = String(name).split(".");
+      const dbName = parts.pop();
+      let cur = t;
+      for (const part of parts) {
+        const r = joinableRelations(cur).find((x) => x.name === part);
+        cur = r && S.tables.get(r.target);
+        if (!cur) return null;
+      }
+      const c = cur.columns.find((x) => x.name === dbName);
+      if (!c) return null;
+      relations.add(parts.join("."));
+      return { col: c, path: [...parts, ...c.propertyPath.split(".")] };
+    };
+    const lit = (c, v) => {
+      if (v === null || v === undefined) return "null";
+      const s = String(v).trim();
+      if (c.group === "numeric" && /^-?\d+(\.\d+)?$/.test(s) && !/bigint|int8|decimal|numeric|money/.test(`${c.type} ${c.dbType || ""}`)) return String(Number(s));
+      if (c.group === "boolean") return String(v === true || s === "true" || s === "1");
+      if (c.group === "datetime") return `new Date(${JSON.stringify(s)})`;
+      return JSON.stringify(String(v));
+    };
+    const use = (op, inner) => { ops.add(op); return `${op}(${inner})`; };
+    // PostgreSQL and MySQL escape LIKE wildcards with a backslash by default, SQL Server with
+    // brackets; SQLite has no default escape character, so there they stay wildcards.
+    const drv = S.meta.driver || "";
+    const likeEsc = (v) => {
+      const s = String(v ?? "");
+      if (/mssql/.test(drv)) return s.replace(/[%_[]/g, (ch) => `[${ch}]`);
+      if (/sqlite|sqljs|capacitor|cordova|expo|nativescript|react-native/.test(drv)) {
+        if (/[%_]/.test(s)) notes.push(`On SQLite, % and _ in "${s}" match any characters (LIKE has no default escape)`);
+        return s;
+      }
+      return s.replace(/[\\%_]/g, (ch) => "\\" + ch);
+    };
+    /** One column filter as a FindOperator expression (or a plain value for "="). */
+    const operand = (f, c) => {
+      const v = f.value;
+      switch (f.operator) {
+        case "=": return lit(c, v);
+        case "!=": return use("Not", lit(c, v));
+        case ">": return use("MoreThan", lit(c, v));
+        case ">=": return use("MoreThanOrEqual", lit(c, v));
+        case "<": return use("LessThan", lit(c, v));
+        case "<=": return use("LessThanOrEqual", lit(c, v));
+        case "is null": return use("IsNull", "");
+        case "is not null": return use("Not", use("IsNull", ""));
+        case "contains": return use("ILike", JSON.stringify(`%${likeEsc(v)}%`));
+        case "not contains": return use("Not", use("ILike", JSON.stringify(`%${likeEsc(v)}%`)));
+        case "starts with": return use("ILike", JSON.stringify(`${likeEsc(v)}%`));
+        case "ends with": return use("ILike", JSON.stringify(`%${likeEsc(v)}`));
+        case "like": return use("Like", JSON.stringify(String(v ?? "")));
+        case "in": {
+          const list = Array.isArray(v) ? v : String(v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+          return use("In", `[${list.map((x) => lit(c, x)).join(", ")}]`);
+        }
+        default: return null;
+      }
+    };
+    /** A filter tree as OR-ed lists of AND-ed column filters (SQL precedence: AND before OR), or null if too big. */
+    const dnf = (g) => {
+      let out = [];
+      let run = [[]];
+      const items = g.filters.filter((f) => !(f.kind === "FilterGroup" && !f.filters.length) && !(f.kind === "SqlFilter" && !f.sql.trim()) && !(f.kind === "ColumnFilter" && !f.operator));
+      items.forEach((f, i) => {
+        let alts;
+        if (f.kind === "ColumnFilter") alts = [[f]];
+        else if (f.kind === "SqlFilter") { notes.push(`SQL filter not included: ${f.sql.replace(/\s+/g, " ")}`); alts = [[]]; }
+        else alts = dnf(f) || [[]];
+        run = run.flatMap((a) => alts.map((b) => [...a, ...b]));
+        if (i === items.length - 1 || f.after === "or") { out = out.concat(run); run = [[]]; }
+      });
+      return out.length > 24 ? (notes.push("Filter too complex for find(); only part of it is shown"), out.slice(0, 24)) : out;
+    };
+    const indent = (txt, n) => txt.replace(/\n/g, "\n" + " ".repeat(n));
+    /** Nested object literal from [path, expression] pairs. */
+    const objLit = (pairs, depth = 1) => {
+      const tree = new Map();
+      for (const [path, expr] of pairs) {
+        let node = tree;
+        path.slice(0, -1).forEach((p) => { if (!(node.get(p) instanceof Map)) node.set(p, new Map()); node = node.get(p); });
+        const last = path[path.length - 1];
+        const prev = node.get(last);
+        node.set(last, prev === undefined ? [expr] : prev instanceof Map ? prev : [...prev, expr]);
+      }
+      const render = (node) => `{ ${[...node].map(([k, v]) => `${key(k)}: ${v instanceof Map ? render(v) : v.length > 1 ? use("And", v.join(", ")) : v[0]}`).join(", ")} }`;
+      return render(tree);
+    };
+    const conj = dnf(S.filter).map((list) => list.map((f) => {
+      const p = pathOf(f.column);
+      const expr = p && operand(f, p.col);
+      if (!p || expr === null) { notes.push(`Filter on ${f.column} not included`); return null; }
+      return [p.path, expr];
+    }).filter(Boolean)).filter((l) => l.length);
+    const lines = [];
+    if (conj.length === 1) lines.push(`where: ${objLit(conj[0])},`);
+    else if (conj.length > 1) lines.push(`where: [\n${conj.map((l) => "  " + objLit(l) + ",").join("\n")}\n],`);
+    const order = S.sort.map((s) => { const p = pathOf(s.column); return p && [p.path, JSON.stringify(s.direction.toUpperCase())]; }).filter(Boolean);
+    if (order.length) lines.push(`order: ${objLit(order)},`);
+    if (relations.size) lines.push(`relations: { ${[...relations].map((r) => r.split(".").reduceRight((acc, k) => `${key(k)}: ${acc === "true" ? "true" : `{ ${acc} }`}`, "true")).join(", ")} },`);
+    if (S.search) notes.push(`Search "${S.search}" not included: it matches any text column, which find() can't express in one condition`);
+    const page = S.infinite ? 0 : S.page;
+    if (page) lines.push(`skip: ${page * S.size},`);
+    lines.push(`take: ${S.size},`);
+    const entity = /^[A-Za-z_$][\w$]*$/.test(t.id) ? t.id : JSON.stringify(t.id);
+    const head = ops.size ? `import { ${[...ops].sort().join(", ")} } from "typeorm";\n\n` : "";
+    const comments = notes.length ? [...new Set(notes)].map((n) => `// ${n}`).join("\n") + "\n" : "";
+    return `${head}${comments}const rows = await dataSource.getRepository(${entity}).find({\n  ${indent(lines.join("\n"), 2)}\n});\n`;
+  }
+  function showFindCode() {
+    const code = findCode();
+    const pop = $("#popover");
+    closeFloating();
+    const copy = el("button", { type: "button", class: "btn primary", id: "find-code-copy", onclick: () => navigator.clipboard.writeText(code).then(() => { toast("Copied the find() call"); closeFloating(); }, () => toast("Clipboard is not available here", true)) }, ico("copy"), "Copy");
+    pop.replaceChildren(el("div", { class: "pv-body find-code" },
+      el("div", { class: "imp-head" }, "TypeORM ", el("code", { text: "find()" }), " for this view"),
+      el("pre", { class: "code", id: "find-code", text: code }),
+      el("p", { class: "note", text: "The filters, sort order and page of the table as they are now. Unsaved edits are not part of it." })),
+      el("div", { class: "pv-foot" }, copy, el("button", { type: "button", onclick: () => closeFloating() }, el("kbd", {}, "Esc"), "Close")));
+    floatingOnClose = null;
+    place(pop, $("#export-btn"), { width: Math.min(560, window.innerWidth - 16) });
+    copy.focus();
   }
   function pickImportFile() {
     if (isReadOnly()) return;
