@@ -13,6 +13,9 @@ All notable changes to this project are listed here. The format follows
   box and can remove single entries.
 - A **Keyboard shortcuts** list: press `?` outside a text field, or choose it
   in the ••• menu.
+- A **cell menu** in the grid (right-click, Shift+F10 or the menu key): filter by
+  the cell's value or leave it out, copy it, edit it, set it to NULL, or open
+  the referenced row.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
