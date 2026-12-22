@@ -989,6 +989,57 @@ test("columns with insert: false or update: false say so instead of dropping the
   }
 });
 
+test("geometry is read, saved, filtered and copied as TypeORM reads it", { skip: !/postgres|mysql|mariadb|mssql/.test(DB) }, async (t) => {
+  if (DB === "postgres") {
+    const [ext] = await ds.query("SELECT 1 FROM pg_available_extensions WHERE name = 'postgis'");
+    if (!ext) return t.skip("no PostGIS on this server");
+  }
+  const point = (...coordinates) => ({ type: "Point", coordinates });
+  // [column options, a value as the application has it, another one, one the database can't read]
+  const cases = {
+    postgres: { at: [{ type: "geometry" }, { type: "LineString", coordinates: [[0, 0], [1.123456789012, 1]] }, point(1, 2), { type: "Pt" }], spot: [{ type: "geography", spatialFeatureType: "Point", srid: 4326 }, point(-122.3, 47.6), point(3, 4), { type: "Pt" }], map: [{ type: "geometry", srid: 3857 }, point(1, 2), point(5, 6), { type: "Pt" }] },
+    mssql: { at: [{ type: "geometry" }, "LINESTRING (0 0, 1 1)", "POINT (1 2)", "POINT(1)"], spot: [{ type: "geography", srid: 4326 }, "POINT (-122.3 47.6)", "POINT (3 4)", "POINT(1)"] },
+  }[DB] ?? { at: [{ type: "geometry" }, "LINESTRING(0 0,1 1)", "POINT(1 2)", "POINT(1)"], spot: [{ type: "point" }, "POINT(-122.3 47.6)", "POINT(3 4)", "nowhere"], area: [{ type: "polygon" }, "POLYGON((0 0,1 0,1 1,0 0))", "POLYGON((0 0,2 0,2 2,0 0))", "POLYGON(0 0)"], way: [{ type: "linestring" }, "LINESTRING(0 0,1 1)", "LINESTRING(0 0,2 2)", "LINESTRING(1)"] };
+  const names = Object.keys(cases);
+  const of = (i) => Object.fromEntries(names.map((n) => [n, cases[n][i]]));
+  const Place = new EntitySchema({ name: "StudioPlace", tableName: "studio_place", columns: { id: { type: Number, primary: true }, ...Object.fromEntries(names.map((n) => [n, { ...cases[n][0], nullable: true }])) } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], legacySpatialSupport: false, entities: [Place], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const ok = async (req) => { const r = await run(req); assert.ok(r.ok, r.error?.message); return JSON.parse(JSON.stringify(r.result, jsonReplacer)); };
+    await own.query("DELETE FROM studio_place");
+    await own.getRepository("StudioPlace").save({ id: 1, ...of(1) });
+    const read = async (extra) => (await ok({ procedure: "query", table: "StudioPlace", pageIndex: 0, pageSize: 5, ...extra })).rows;
+    const where = (column, operator, value) => ({ filter: { kind: "FilterGroup", id: "root", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column, operator, value, after: "and" }] } });
+    const [row] = await read();
+    for (const n of names) assert.deepEqual({ ...row[n], crs: undefined }, { ...cases[n][1], crs: undefined }, n);
+    for (const n of names) {
+      assert.equal((await read(where(n, "=", row[n]))).length, 1, `${n} =`);
+      assert.equal((await read(where(n, "!=", row[n]))).length, 0, `${n} !=`);
+      assert.equal((await read(where(n, "in", [row[n], cases[n][2]]))).length, 1, `${n} in`);
+      assert.equal((await read(where(n, "contains", "1"))).length, /122/.test(JSON.stringify(row[n])) || /1/.test(JSON.stringify(row[n])) ? 1 : 0, `${n} contains`);
+      assert.equal((await read({ sortOrder: [{ column: n, direction: "desc" }] })).length, 1, `${n} sorted`);
+      const save = (value) => run({ procedure: "update", table: "StudioPlace", updates: [{ row, changes: { [n]: value }, original: { [n]: row[n] } }] });
+      assert.equal((await save(cases[n][3])).ok, false, `${n}: a value the database can't read is refused`);
+      assert.deepEqual((await read())[0][n], row[n], `${n} is kept`);
+      const same = await save(row[n]);
+      assert.ok(same.ok, same.error?.message);
+    }
+    const { sql } = await ok({ procedure: "rows-sql", table: "StudioPlace", rows: [row] });
+    await own.query("DELETE FROM studio_place");
+    await ok({ procedure: "raw", sql });
+    assert.deepEqual((await read())[0], row, "copied as SQL");
+    await ok({ procedure: "update", table: "StudioPlace", updates: [{ row, changes: of(2) }] });
+    const now = await own.getRepository("StudioPlace").findOneByOrFail({ id: 1 });
+    for (const n of names) assert.deepEqual({ ...now[n], crs: undefined }, { ...cases[n][2], crs: undefined }, `${n} as the application reads it`);
+    await ok({ procedure: "update", table: "StudioPlace", updates: [{ row, changes: Object.fromEntries(names.map((n) => [n, null])) }] });
+    assert.deepEqual((await read())[0], { id: 1, ...Object.fromEntries(names.map((n) => [n, null])) });
+  } finally {
+    await own.query("DROP TABLE studio_place");
+    await own.destroy();
+  }
+});
+
 test("PostgreSQL: infinite dates and floats are shown, copied, filtered and saved", { skip: DB !== "postgres" }, async () => {
   const Far = new EntitySchema({ name: "StudioFar", tableName: "studio_far", columns: {
     id: { type: Number, primary: true }, at: { type: "timestamp", nullable: true }, tz: { type: "timestamptz", nullable: true },

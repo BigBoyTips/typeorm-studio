@@ -3669,6 +3669,11 @@
         if (/decimal|numeric|money|float|double|real/.test(`${c.type} ${c.dbType || ""}`)) return (Math.random() * 1000).toFixed(2);
         return String(c.isPrimary ? Date.now() % 1e6 * 100 + i : int(0, 1000));
       }
+      if (/^(geometry|geography|point)$/.test(c.type) && c.group !== "string") { // sample points on dry land, whatever the column takes
+        const [lon, lat] = pick([[-0.12, 51.5], [139.69, 35.68], [36.82, -1.29], [-79.38, 43.65], [10.75, 59.91]]);
+        if (c.group === "json") return JSON.stringify({ type: "Point", coordinates: [lon, lat] });
+        return `POINT(${lon} ${lat})`;
+      }
       if (c.group === "json") return c.isArray || c.type === "array" ? JSON.stringify([words(1), words(1)]) : JSON.stringify({ sample: true, n: i + 1 });
       // MongoDB references carry no relation metadata, and a made-up id would point nowhere: leave them unset
       if (c.type === "objectid") return undefined;

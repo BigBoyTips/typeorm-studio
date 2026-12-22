@@ -249,6 +249,18 @@ const isMysqlBits = (c: ColumnMetadata, driver: string) =>
 const isRowVersion = (type: string, driver: string) => driver === "mssql" && /^(rowversion|timestamp)$/.test(type);
 
 /** Same idea as Prisma Studio's datatype→group table, but over TypeORM's type vocabulary. */
+/** The types of MySQL, MariaDB, SQL Server and PostGIS that hold geometry. */
+const SPATIAL = /^(geometry|geography|point|linestring|polygon|multipoint|multilinestring|multipolygon|geometrycollection|geomcollection)$/;
+
+/**
+ * How a geometry column is read and written, the same way TypeORM does it: as GeoJSON in PostGIS and
+ * as WKT, such as POINT(1 2), elsewhere. PostgreSQL's own point and polygon are not geometry.
+ */
+function spatialAs(type: string, driver: string): "geojson" | "wkt" | undefined {
+  if (/postgres|cockroach/.test(driver)) return /^(geometry|geography)$/.test(type) ? "geojson" : undefined;
+  return /mysql|mariadb|mssql/.test(driver) && SPATIAL.test(type) ? "wkt" : undefined;
+}
+
 export function typeGroup(type: string, column: ColumnMetadata): DataTypeGroup {
   if (column.enum && column.enum.length) return "enum";
   const of = column.entityMetadata as unknown as { dataSource?: DataSource; connection?: DataSource } | undefined;
@@ -262,6 +274,8 @@ export function typeGroup(type: string, column: ColumnMetadata): DataTypeGroup {
   if (/^(date|datetime|datetime2|datetimeoffset|timestamp|timestamptz|timestamp with(out)? time zone|smalldatetime)$/.test(type))
     return "datetime";
   if (/^(time|timetz|time with(out)? time zone)$/.test(type)) return "time";
+  const spatial = spatialAs(type, driver);
+  if (spatial) return spatial === "geojson" ? "json" : "raw"; // not text, as "linestring" would be below
   // names that only contain "int": interval, point, int4range…
   if (type === "interval" || type.startsWith("interval ")) return "string";
   if (/point|range$/.test(type)) return "raw";
@@ -440,6 +454,8 @@ export class TypeormStudioAdapter {
    * Everything else is returned as it is.
    */
   private comparable({ col, ref }: ColumnRef): string {
+    // as it is read: a geometry's own bytes also hold its SRID, and SQL Server's can't be compared
+    if (this.spatial(col)) return this.spatial(col) === "geojson" ? `CAST(${this.readAs(col, ref)} AS jsonb)` : this.readAs(col, ref);
     // PostgreSQL can't compare or sort json, only jsonb
     if (/postgres|cockroach/.test(this.dataSource.options.type) && columnType(col).name === "json" && !col.isArray) return `CAST(${ref} AS jsonb)`;
     if (this.dataSource.options.type !== "mssql") return ref;
@@ -587,7 +603,7 @@ export class TypeormStudioAdapter {
   }
 
   /** Raw (non-hydrating) select of every column keyed by its database name. */
-  private baseSelect(m: EntityMetadata, start: SelectQueryBuilder<ObjectLiteral> = this.dataSource.createQueryBuilder(), read: (c: ColumnMetadata, ref: string) => string = (c, ref) => this.exactInteger(c, ref)): SelectQueryBuilder<ObjectLiteral> {
+  private baseSelect(m: EntityMetadata, start: SelectQueryBuilder<ObjectLiteral> = this.dataSource.createQueryBuilder(), read: (c: ColumnMetadata, ref: string) => string = (c, ref) => this.readAs(c, ref)): SelectQueryBuilder<ObjectLiteral> {
     const qb = start.from(m.target, ALIAS);
     m.columns.forEach((c, i) => {
       const sel = read(c, this.ref(c.databaseName));
@@ -635,7 +651,7 @@ export class TypeormStudioAdapter {
     const special = this.dataSource.options.type === "mssql" ? /[\\%_[]/g : /[\\%_]/g;
     const likeEsc = (s: string) => s.replace(special, (ch) => "\\" + ch);
     const ilike = (pattern: string): [string, ObjectLiteral] => [
-      `LOWER(${this.textCast(ref)}) LIKE LOWER(:${p})${this.escapeClause()}`,
+      `LOWER(${this.textCast(this.readAs(col, ref))}) LIKE LOWER(:${p})${this.escapeClause()}`,
       { [p]: pattern },
     ];
     switch (f.operator) {
@@ -661,12 +677,17 @@ export class TypeormStudioAdapter {
       case "ends with":
         return ilike(`%${likeEsc(str)}`);
       case "like":
-        return [`${this.textCast(ref)} LIKE :${p}`, { [p]: str }];
+        return [`${this.textCast(this.readAs(col, ref))} LIKE :${p}`, { [p]: str }];
       case "in":
       case "not in": {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         const not = f.operator === "not in";
         if (!list.length) return [not ? "1 = 1" : "1 = 0", {}];
+        if (this.spatial(col) === "wkt") {
+          const params = Object.fromEntries(list.map((v, i) => [`${p}i${i}`, this.persist(col, this.coerce(col, v))]));
+          const all = Object.keys(params).map((k) => this.wktParameter(col, k)).join(", ");
+          return [not ? `${ref} IS NULL OR ${this.comparable(cr)} NOT IN (${all})` : `${this.comparable(cr)} IN (${all})`, params];
+        }
         const params = { [p]: list.map((v) => this.persist(col, this.coerce(col, this.relative(col, v)))) };
         // like "not contains", NULLs count as "not one of these" (SQL's NOT IN alone would drop them)
         return [not ? `${ref} IS NULL OR ${this.comparable(cr)} NOT IN (:...${p})` : `${this.comparable(cr)} IN (:...${p})`, params];
@@ -702,7 +723,7 @@ export class TypeormStudioAdapter {
         }
         const op = f.operator === "!=" ? "<>" : f.operator;
         // MySQL compares a JSON column with text as a JSON string, which never equals an object
-        const bound = this.dataSource.options.type === "mysql" && columnType(col).name === "json" ? `CAST(:${p} AS JSON)` : `:${p}`;
+        const bound = this.dataSource.options.type === "mysql" && columnType(col).name === "json" ? `CAST(:${p} AS JSON)` : this.spatial(col) === "wkt" ? this.wktParameter(col, p) : `:${p}`;
         return [`${this.comparable(cr)} ${op} ${bound}`, { [p]: this.persist(col, this.coerce(col, this.relative(col, value))) }];
       }
       default:
@@ -735,6 +756,41 @@ export class TypeormStudioAdapter {
   private emptyText(col: ColumnMetadata, ref: string): string {
     const plain = this.dataSource.options.type !== "mssql" && /(char|text|string|clob|simple-array)/.test(columnType(col).name) && !/^(xml|uuid)$/.test(columnType(col).name);
     return `${plain ? ref : this.textCast(ref)} = ''`;
+  }
+
+  private spatial(c: ColumnMetadata) {
+    return c.isArray ? undefined : spatialAs(columnType(c).name, String(this.dataSource.options.type));
+  }
+
+  /** A geometry given as WKT, written the way the database writes it: `point(1.0  2)` is `POINT(1 2)`. */
+  private wktParameter(c: ColumnMetadata, name: string): string {
+    if (this.dataSource.options.type !== "mssql") return `ST_AsText(ST_GeomFromText(:${name}))`;
+    const { name: type } = columnType(c);
+    return `${type}::STGeomFromText(:${name}, ${type === "geography" ? 4326 : 0}).ToString()`;
+  }
+
+  /** A column as Studio reads it. Everything but geometry and SQLite's big integers comes as it is. */
+  private readAs(c: ColumnMetadata, ref: string): string {
+    const spatial = this.spatial(c);
+    if (!spatial) return this.exactInteger(c, ref);
+    if (spatial === "wkt") return this.dataSource.options.type === "mssql" ? `${ref}.ToString()` : `ST_AsText(${ref})`;
+    // GeoJSON has no curves or surfaces, and asking for them fails the whole query: those are shown as text
+    const g = `CAST(${ref} AS geometry)`;
+    return `CASE WHEN GeometryType(${g}) IN ('POINT', 'LINESTRING', 'POLYGON', 'MULTIPOINT', 'MULTILINESTRING', 'MULTIPOLYGON', 'GEOMETRYCOLLECTION') THEN CAST(ST_AsGeoJSON(${ref}, 15) AS json) ELSE to_json(ST_AsEWKT(${ref})) END`;
+  }
+
+  /** MariaDB turns WKT that it can't read into NULL without a word, and the value would be gone. */
+  private async assertGeometry(em: { query(sql: string, params: unknown[]): Promise<unknown> }, m: EntityMetadata, rows: Record<string, unknown>[]) {
+    if (this.dataSource.options.type !== "mariadb") return;
+    for (const c of m.columns) {
+      if (!this.spatial(c)) continue;
+      for (const row of rows) {
+        const v = this.persist(c, this.coerce(c, row[c.databaseName]));
+        if (typeof v !== "string") continue;
+        const [r] = (await em.query("SELECT ST_GeomFromText(?) IS NULL AS bad", [v])) as { bad: unknown }[];
+        if (Number(r.bad)) throw new StudioError(`"${v}" is not a ${columnType(c).name} (${c.databaseName})`);
+      }
+    }
   }
 
   /** Cast to text so LIKE works on non-text columns (numbers, uuids, dates). */
@@ -885,7 +941,7 @@ export class TypeormStudioAdapter {
         if (i === 0) qb.select(sel, c.databaseName);
         else qb.addSelect(sel, c.databaseName);
       });
-      for (const j of joined) qb.addSelect(j.ref.ref, j.as);
+      for (const j of joined) qb.addSelect(this.readAs(j.ref.col, j.ref.ref), j.as);
       terms.forEach((o, i) => qb.addOrderBy(`${this.esc(R)}.${this.esc(`sk${i}`)}`, o.dir));
       qb = outerPlan.apply(qb);
     }
@@ -1131,6 +1187,10 @@ export class TypeormStudioAdapter {
     if (v === null || v === undefined) return v;
     const { name: t, group: g } = columnType(c);
     // before anything else: TypeORM takes an object for a foreign key as the related entity, and stores NULL
+    if (this.spatial(c) === "wkt") {
+      if (typeof v !== "string") throw new StudioError(`Write ${c.databaseName} as text, such as POINT(1 2)`);
+      return v.trim() === "" && c.isNullable ? null : v.trim();
+    }
     if (t === "bit" && g === "boolean") v = bitAsBoolean(v);
     if (g === "binary") {
       const data = sentBinary(v)?.data;
@@ -1305,6 +1365,7 @@ export class TypeormStudioAdapter {
     assertSaved(m.columns, rows, "insert");
     const inserted = await this.dataSource.transaction(async (em) => {
       const out: Record<string, unknown>[] = [];
+      await this.assertGeometry(em, m, rows);
       for (const given of rows) {
         const as = this.insertedAs(m, given);
         const repo = em.getRepository(as.target);
@@ -1346,6 +1407,7 @@ export class TypeormStudioAdapter {
     await this.dataSource.transaction(async (em) => {
       const repo = em.getRepository(m.target);
       const conflicts: string[] = [];
+      await this.assertGeometry(em, m, updates.map((u) => u.changes));
       for (const u of updates) {
         if (!u.original || typeof u.original !== "object" || !Object.keys(u.changes).length) continue;
         const now = await this.lockedRow(em, m, u.row);
@@ -1453,6 +1515,9 @@ export class TypeormStudioAdapter {
    * JavaScript numbers, which hold about 15 digits). Key columns stay as they are: rows are matched by them.
    */
   private exactText(c: ColumnMetadata, ref: string): string {
+    const spatial = this.spatial(c);
+    if (spatial === "geojson") return ref; // PostGIS gives and takes its own hexadecimal form, SRID included
+    if (spatial) return `CASE WHEN ${ref} IS NULL THEN NULL ELSE CONCAT(${this.dataSource.options.type === "mssql" ? `${ref}.STSrid` : `ST_SRID(${ref})`}, ';', ${this.readAs(c, ref)}) END`;
     if (c.isPrimary || c.isArray) return this.exactInteger(c, ref);
     const t = String(this.dataSource.options.type);
     const { name } = columnType(c);
@@ -1484,6 +1549,10 @@ export class TypeormStudioAdapter {
       return `${ms ? "N" : ""}'${q}'`;
     };
     if (v === null || v === undefined) return "NULL";
+    if (this.spatial(c) === "wkt") {
+      const [srid, wkt] = String(v).split(/;(.*)/s); // see exactText
+      return ms ? `${columnType(c).name}::STGeomFromText(${str(wkt)}, ${srid})` : `ST_GeomFromText(${str(wkt)}${srid === "0" ? "" : `, ${srid}`})`;
+    }
     if (typeof v === "boolean") return pg ? (v ? "TRUE" : "FALSE") : v ? "1" : "0";
     if (typeof v === "number") return Number.isFinite(v) ? String(v) : str(String(v));
     if (typeof v === "bigint") return String(v);
