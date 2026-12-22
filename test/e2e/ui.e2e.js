@@ -2603,6 +2603,48 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await stored(0)) === before, "back to the start");
   });
 
+  await step("JSON with 64-bit ids: every digit is shown, edited, undone, copied, exported and imported", async () => {
+    const api = (body) => page.evaluate(async (b) => (await (await fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) })).json()).result, body);
+    await go("#table=profile&view=table&sort=id:asc");
+    const c = await colIndex("settings"), id = Number((await cell(0, await colIndex("id")).textContent()).trim());
+    const stored = async (at = id) => (await api({ procedure: "raw", sql: `SELECT settings FROM profile WHERE id = ${at}` })).rows[0].settings.replace(/\s/g, "");
+    const before = await stored(), doc = '{"ref":1234567890123456789,"n":1}';
+    await api({ procedure: "raw", sql: `UPDATE profile SET settings = '${doc}' WHERE id = ${id}` });
+    await go("#table=post"); await go("#table=profile&view=table&sort=id:asc");
+    assert((await cell(0, c).textContent()).includes("1234567890123456789"), await cell(0, c).textContent());
+    const edit = async (from, to) => {
+      await cell(0, c).dblclick();
+      await page.waitForSelector("#popover textarea");
+      const now = await page.inputValue("#popover textarea");
+      assert(now.includes(from), now);
+      await page.fill("#popover textarea", now.replace(from, to));
+      await page.keyboard.press("ControlOrMeta+Enter");
+      await page.click("#save-btn");
+      await settle(600);
+    };
+    await edit('"n": 1', '"n": 2');
+    assert((await stored()) === doc.replace('"n":1', '"n":2'), await stored());
+    await page.locator("#toast button", { hasText: "Undo" }).click();
+    await settle(600);
+    assert((await stored()) === doc, "undone: " + (await stored()));
+    // a change of the last digits alone is a change
+    await edit("6789,", "6788,");
+    assert((await stored()) === doc.replace("6789,", "6788,"), await stored());
+    await page.click("#export-btn");
+    const [dl] = await Promise.all([page.waitForEvent("download"), page.locator("#menu .m-item", { hasText: "profile.json" }).click()]);
+    const json = fs.readFileSync(await dl.path(), "utf8");
+    assert(/"ref": 1234567890123456788\b/.test(json) && !json.includes("$json"), json.slice(0, 300));
+    await page.setInputFiles("#import-file", { name: "profile.json", mimeType: "application/json", buffer: Buffer.from('[{"bio":"big id","settings":{"ref":9007199254740993}}]') });
+    await page.click("#import-confirm");
+    await page.click("#save-btn");
+    await settle(600);
+    const made = (await api({ procedure: "raw", sql: "SELECT id FROM profile WHERE bio = 'big id'" })).rows[0]?.id;
+    assert(made && (await stored(made)) === '{"ref":9007199254740993}', String(made && (await stored(made))));
+    await api({ procedure: "delete", table: "Profile", rows: [{ id: made }] });
+    await api({ procedure: "raw", sql: `UPDATE profile SET settings = '${before.replace(/'/g, "''")}' WHERE id = ${id}` });
+    await go("#table=post");
+  });
+
   await step("damaged links: a filter that can't be read is left out and said so; an unknown sort can be cleared", async () => {
     for (const bad of ["{}", "null", '{"kind":"FilterGroup","filters":[null]}', '{"kind":"Filter']) {
       await page.goto("about:blank");

@@ -635,6 +635,10 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 
 Filters are a tree of `ColumnFilter`, `SqlFilter` and `FilterGroup` nodes.
 
+A JSON column whose document holds a number that JavaScript would round, such as a 64-bit id,
+is sent as `{ "$json": "<the document's text>" }`, and can be sent back that way. Bytes are
+`{ "$binary": "<base64>" }`.
+
 `withDeleted: true` on `query`, `export`, `view-sql` and `column-stats` includes
 soft-deleted rows (entities with a `@DeleteDateColumn()`), which are otherwise left out.
 
