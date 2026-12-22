@@ -136,6 +136,24 @@ test("row-estimates reads table sizes from the catalog", async () => {
   else assert.deepEqual([r.rows.Book, r.rows.Author], [30, 2]);
 });
 
+test("column-stats: counts, range and most common values under the filter", async () => {
+  const pages = await call({ procedure: "column-stats", table: "Book", column: "pages" });
+  assert.deepEqual([pages.rows, pages.nulls, pages.distinct, Number(pages.min), Number(pages.max)], [30, 0, 30, 0, 290]);
+  assert.equal(pages.top.length, 10);
+  assert.ok(pages.top.every((t) => t.count === 1));
+  // the filter applies; true/false can't be ordered everywhere, so no range
+  const pub = await call({ procedure: "column-stats", table: "Book", column: "published", filter: g([f("pages", ">=", 200)]) });
+  assert.deepEqual([pub.rows, pub.distinct, pub.top.map((t) => t.count)], [10, 2, [5, 5]]);
+  assert.equal(pub.min, undefined);
+  const author = await call({ procedure: "column-stats", table: "Book", column: "authorId", search: "book 2" });
+  assert.equal(author.rows, 11);
+  assert.equal(author.top.reduce((n, t) => n + t.count, 0), 11);
+  // JSON: counted, not grouped
+  const meta = await call({ procedure: "column-stats", table: "Author", column: "meta" });
+  assert.deepEqual([meta.rows, meta.nulls, meta.distinct, meta.top], [2, 2, null, []]);
+  await assert.rejects(call({ procedure: "column-stats", table: "Book", column: "nope" }), /nope/);
+});
+
 test("query pages with a stable order and reports filtered count", async () => {
   const r = await call({ procedure: "query", table: "Book", pageIndex: 2, pageSize: 7 });
   assert.equal(r.filteredRowCount, 30);

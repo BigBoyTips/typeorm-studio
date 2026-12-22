@@ -4,6 +4,7 @@ import type { RelationMetadata } from "typeorm/metadata/RelationMetadata";
 import type {
   TableStructure,
   RowEstimates,
+  ColumnStats,
   ColumnFilter,
   SqlFilter,
   DataTypeGroup,
@@ -399,6 +400,72 @@ export class TypeormStudioAdapter {
 
   private ref(column: string) {
     return `${this.esc(ALIAS)}.${this.esc(column)}`;
+  }
+
+  /**
+   * Counts, nulls, distinct values, range and most common values of one column, under the same
+   * filter and search as the table view, within the search time limit.
+   */
+  async columnStats(d: { table: string; column: string; filter?: FilterGroup; search?: string }): Promise<ColumnStats> {
+    const m = this.meta(d.table);
+    const col = this.column(m, d.column);
+    const { group } = columnType(col);
+    const ref = this.ref(col.databaseName);
+    const scoped = (runner?: QueryRunner) => {
+      const counter = { n: 0 };
+      const plan = new JoinPlan(m, (n) => this.esc(n));
+      let qb = this.dataSource.createQueryBuilder().from(m.target, ALIAS);
+      if (runner) qb.setQueryRunner(runner);
+      if (d.filter && d.filter.filters.length) qb.andWhere(new Brackets((w) => this.applyFilter(m, w, d.filter!, counter, plan)));
+      if (d.search) this.applySearch(m, qb, d.search, counter, plan, []);
+      qb = plan.apply(qb);
+      return qb;
+    };
+    // what every supported database can group (GROUP BY, COUNT DISTINCT) and order (MIN, MAX)
+    const typeName = columnType(col).name.toLowerCase();
+    const legacyText = this.dataSource.options.type === "mssql" && /^(text|ntext|image|xml)$/.test(typeName);
+    const groupable = !col.isArray && !["json", "binary", "raw"].includes(group) && !legacyText && !/^(xml|clob|simple-array)$/.test(typeName);
+    const comparable = groupable && (["numeric", "datetime", "time"].includes(group)
+      || (group === "string" && /^(varchar|character varying|char|character|nvarchar|nchar|citext|string|text|tinytext|mediumtext|longtext|varchar2|nvarchar2)$/.test(typeName)));
+    const run = async (runner?: QueryRunner) => {
+      // not COUNT(col): SQL Server refuses it for ntext and image columns
+      const q = scoped(runner).select("COUNT(*)", "rows").addSelect(`SUM(CASE WHEN ${ref} IS NULL THEN 0 ELSE 1 END)`, "nonnull");
+      if (groupable) q.addSelect(`COUNT(DISTINCT ${ref})`, "distinct");
+      if (comparable) q.addSelect(`MIN(${ref})`, "min").addSelect(`MAX(${ref})`, "max");
+      const s = (await q.getRawOne<Record<string, unknown>>()) ?? {};
+      let top: { value: unknown; count: number }[] = [];
+      if (groupable) {
+        const raw = await scoped(runner)
+          .select(ref, "value")
+          .addSelect("COUNT(*)", "n")
+          .andWhere(`${ref} IS NOT NULL`)
+          .groupBy(ref)
+          .orderBy("COUNT(*)", "DESC")
+          .addOrderBy(ref, "ASC")
+          .limit(10)
+          .getRawMany<{ value: unknown; n: unknown }>();
+        top = raw.map((r) => ({ value: r.value, count: Number(r.n) }));
+      }
+      return { s, top };
+    };
+    const { s, top } = await this.guarded(run);
+    // values as the grid shows them (dates, booleans, numbers the driver returns as text)
+    const value = (v: unknown) => {
+      if (v === null || v === undefined) return null;
+      try {
+        return this.dataSource.driver.prepareHydratedValue(v, col);
+      } catch {
+        return v;
+      }
+    };
+    const rows = Number(s.rows ?? 0);
+    return {
+      rows,
+      nulls: rows - Number(s.nonnull ?? 0),
+      distinct: groupable ? Number(s.distinct ?? 0) : null,
+      ...(comparable ? { min: value(s.min), max: value(s.max) } : {}),
+      top: top.map((t) => ({ value: value(t.value), count: t.count })),
+    };
   }
 
   /** Raw (non-hydrating) select of every column keyed by its database name. */

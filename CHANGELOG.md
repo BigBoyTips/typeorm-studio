@@ -30,6 +30,9 @@ All notable changes to this project are listed here. The format follows
   errors only, download the log as JSON, and open a statement in the SQL view.
 - **Row counts in the sidebar**, from catalog estimates that need no table scan
   (exact on SQLite). New read-only procedure `row-estimates`.
+- **Column values**: a header button shows a column's nulls, distinct values,
+  range and 10 most common values under the current filter, and filters on a
+  value when you click it. New read-only procedure `column-stats`.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
