@@ -63,6 +63,20 @@ export async function namingRow<T>(work: (busy: { at?: SentRow }) => Promise<T>)
   }
 }
 
+/** A number written without an exponent or needless zeros: "1.50e3" is "1500". Nothing for what is no number, or a huge one. */
+export function plainNumber(text: string): string | undefined {
+  const m = /^\s*([-+]?)(\d*)\.?(\d*)(?:e([-+]?\d+))?\s*$/i.exec(text);
+  if (!m || !(m[2] + m[3])) return undefined;
+  const shift = Number(m[4] ?? 0);
+  if (Math.abs(shift) > 400) return undefined;
+  const at = m[2].length + shift;
+  const all = "0".repeat(Math.max(0, -at)) + m[2] + m[3] + "0".repeat(Math.max(0, at - m[2].length - m[3].length));
+  const whole = all.slice(0, Math.max(0, at)).replace(/^0+/, "") || "0";
+  const fraction = all.slice(Math.max(0, at)).replace(/0+$/, "");
+  const plain = whole + (fraction && `.${fraction}`);
+  return m[1] === "-" && plain !== "0" ? `-${plain}` : plain;
+}
+
 /** JSON-safe encoding for driver values (bigint, Buffer), as replies send them. */
 export function jsonReplacer(_key: string, value: unknown) {
   if (typeof value === "bigint") return value.toString();
@@ -859,10 +873,11 @@ export class TypeormStudioAdapter {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         const not = f.operator === "not in";
         if (!list.length) return [not ? "1 = 1" : "1 = 0", {}];
-        if (this.parameter(col, p) !== `:${p}` || this.singleFloat(col) || (this.dataSource.options.type === "oracle" && columnType(col).name === "json")) {
+        if (this.parameter(col, p) !== `:${p}` || this.singleFloat(col) || list.some((v) => this.wide(col, v)) || (this.dataSource.options.type === "oracle" && columnType(col).name === "json")) {
           // MySQL and Oracle have no IN for JSON
-          const params = Object.fromEntries(list.map((v, i) => [`${p}i${i}`, this.compared(col, v)]));
-          const any = Object.keys(params).map((k) => this.comparison(cr, "=", k)).join(" OR ");
+          const wide = list.map((v) => this.wide(col, v));
+          const params = Object.fromEntries(list.map((v, i) => [`${p}i${i}`, wide[i]?.value ?? this.compared(col, v)]));
+          const any = Object.keys(params).map((k, i) => (wide[i] ? `${ref} = CAST(:${k} AS ${wide[i].type})` : this.comparison(cr, "=", k))).join(" OR ");
           return [not ? `${ref} IS NULL OR NOT (${any})` : any, params];
         }
         // as with "=": a date on a datetime column is that whole day, and a moment its millisecond
@@ -913,6 +928,8 @@ export class TypeormStudioAdapter {
           }[f.operator];
           return [sql, params];
         }
+        const wide = this.wide(col, value);
+        if (wide) return [`${ref} ${f.operator === "!=" ? "<>" : f.operator} CAST(:${p} AS ${wide.type})`, { [p]: wide.value }];
         return [this.comparison(cr, f.operator, p), { [p]: this.compared(col, value) }];
       }
       default:
@@ -942,6 +959,31 @@ export class TypeormStudioAdapter {
     const v = this.persist(c, this.coerce(c, this.relative(c, value)));
     // SQL Server's driver sends a whole number as a bigint, and refuses 1e20 as one
     return this.dataSource.options.type === "mssql" && typeof v === "number" && Number.isInteger(v) && !Number.isSafeInteger(v) ? String(v) : v;
+  }
+
+  /**
+   * A number that the column's own type can't hold, such as 1.5 for an integer, and the type to compare it as.
+   * PostgreSQL refuses it otherwise, and SQL Server rounds it: 2.999 would be 3.00.
+   */
+  private wide(c: ColumnMetadata, value: unknown): { value: string; type: string } | undefined {
+    const t = this.dataSource.options.type;
+    if (!/^(postgres|aurora-postgres|cockroachdb|mssql)$/.test(t) || c.isArray) return;
+    const type = this.dataSource.driver.normalizeType(c);
+    const bits = { tinyint: 8, smallint: 16, int2: 16, int: 32, int4: 32, integer: 32, bigint: 64, int8: 64 }[type];
+    // PostgreSQL compares its numeric columns with any number as it is
+    const exact = t === "mssql" && /^(decimal|numeric|dec|money|smallmoney)$/.test(type);
+    if (!bits && !exact) return;
+    const v = this.compared(c, value);
+    const text = typeof v === "string" || typeof v === "number" || typeof v === "bigint" ? plainNumber(String(v)) : undefined;
+    if (text === undefined) return;
+    const [whole, fraction = ""] = text.replace("-", "").split(".");
+    if (text === String(v).trim()) {
+      const scale = /money/.test(type) ? 4 : c.scale ?? 0;
+      const digits = type === "money" ? 14 : type === "smallmoney" ? 5 : (c.precision ?? 18) - scale;
+      if (bits ? !fraction && BigInt(text) === BigInt.asIntN(bits === 8 ? 16 : bits, BigInt(text)) : whole.length <= digits && fraction.length <= scale) return;
+    }
+    if (t !== "mssql") return { value: text, type: "numeric" };
+    return whole.length + fraction.length > 38 ? undefined : { value: text, type: `decimal(38, ${fraction.length})` };
   }
 
   /** A column compared with the parameter `p`. */

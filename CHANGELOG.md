@@ -545,6 +545,9 @@ All notable changes to this project are listed here. The format follows
   be that; the message was about a "tabular data stream".
 - **A save that fails says which row is wrong and goes to its cell**: "New row 45 of 60: "1,234" is not a number (views).
   Nothing was saved." In the API's reply, `error.at` has the row's place in what was sent.
+- **Filters by a number that the column can't hold.** SQL Server rounded it to the column's decimals first, so `= 2.999`
+  on a `decimal(12,2)` found 3.00 and `< 1.004` missed 1.00; `1e3` was an error. On PostgreSQL `> 1.5` on an integer
+  column was an error, as was a number beyond the type's range.
 
 ## [2.2.2] - 2026-12-20
 

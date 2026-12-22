@@ -3860,3 +3860,31 @@ test("an error in a save says which of the rows it is about", async () => {
     await own.destroy();
   }
 });
+
+test("a filter by a number that the column can't hold compares with that number", async () => {
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioWide", tableName: "studio_wide", columns: { id: { type: "bigint", primary: true }, i: { type: "int" }, n: { type: "decimal", precision: 12, scale: 2 } } })], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const find = async (column, operator, value) => {
+      const r = await run({ procedure: "query", table: "StudioWide", pageIndex: 0, pageSize: 9, sortOrder: [], filter: g([f(column, operator, value)]) });
+      return r.ok ? r.result.rows.map((x) => Number(x.i)).sort().join("") : r.error.message;
+    };
+    const saved = await run({ procedure: "insert", table: "StudioWide", rows: [0, 1, 2, 3].map((x) => ({ id: x + 1, i: x, n: x })) });
+    assert.equal(saved.ok, true, saved.error?.message);
+    const is = { "=": (a, b) => a === b, "!=": (a, b) => a !== b, ">": (a, b) => a > b, ">=": (a, b) => a >= b, "<": (a, b) => a < b, "<=": (a, b) => a <= b };
+    for (const column of ["i", "n"]) for (const value of ["1.5", "2.999", "-0.5", "1.004", "2.0", "1e0", "99999999999", "-99999999999"]) for (const operator in is) {
+      assert.equal(await find(column, operator, value), [0, 1, 2, 3].filter((x) => is[operator](x, Number(value))).join(""), `${column} ${operator} ${value}`);
+    }
+    for (const column of ["i", "n"]) {
+      assert.equal(await find(column, "in", "1,2.999"), "1");
+      assert.equal(await find(column, "not in", "1,2.999"), "023");
+      assert.equal(await find(column, "between", ["0.999", "2.001"]), "12");
+    }
+    assert.equal(await find("id", "<=", "1.5"), "0");
+    const { result } = await run({ procedure: "query", table: "StudioWide", pageIndex: 0, pageSize: 9, sortOrder: [], filter: g([f("id", "=", "9007199254740993123")]) });
+    assert.doesNotMatch(result.sql, /CAST\(:/, "a key is compared as it is, so that its index is used");
+  } finally {
+    await own.query("DROP TABLE studio_wide");
+    await own.destroy();
+  }
+});

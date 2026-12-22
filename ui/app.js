@@ -3660,7 +3660,10 @@
         ? (/contains|with$|^like$/.test(f.operator) && !isText(p.col)) || (!/empty$/.test(f.operator) && /^(json|xml|point|line|lseg|box|path|polygon|circle)$/.test(p.col.type))
         : /mssql/.test(drv) ? /^(text|ntext|xml|simple-array|simple-json)$/.test(p.col.type)
         : /mysql|mariadb/.test(drv) && /^(float|json)$/.test(p.col.type) && /=|in$|^between$/.test(f.operator));
-      const expr = p && !uncast ? operand(f, p.col) : null;
+      // PostgreSQL refuses 1.5 for an integer, and SQL Server rounds what has more digits than its column
+      const more = p && /postgres|cockroach|mssql/.test(drv) && (INT_TYPE.test(p.col.type) || INT_TYPE.test(p.col.dbType || "") || (drv === "mssql" && p.col.scale != null))
+        && [f.value].flat().some((v) => (/^-?\d*\.(\d*[1-9])0*$/.exec(String(v ?? "").trim())?.[1].length ?? 0) > (p.col.scale ?? 0));
+      const expr = p && !uncast && !more ? operand(f, p.col) : null;
       if (expr === null) { notes.push(`Filter on ${f.column} not included`); return null; }
       return [p.path, expr];
     }).filter(Boolean)).filter((l) => l.length);
