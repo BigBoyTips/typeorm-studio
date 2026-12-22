@@ -140,6 +140,10 @@ All notable changes to this project are listed here. The format follows
   values, which are bound by the driver (`$1`, `?`, `@0`) and remembered by name.
   The API's `raw` procedure takes them as `params`. Live error checking ignores
   placeholders.
+- **SQL results**: click a column header to sort the result in the browser
+  (numbers by value, text numeric-aware, NULLs last; a third click restores the
+  statement's order). **Export** is now a menu: CSV, JSON, Copy as TSV and Copy
+  as Markdown, all in the sorted order.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.

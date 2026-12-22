@@ -906,6 +906,27 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(!(await page.locator(".sql-params").count()), "Esc closes");
   });
 
+  await step("SQL view: sort the result by a header, copy it as TSV", async () => {
+    await page.locator("#sql-editor .cm-content").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("select title, views from post");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await settle(600);
+    const views = () => page.$$eval("#sql-grid tbody td:nth-child(2)", (tds) => tds.map((t) => Number(t.textContent)));
+    await page.click("#sql-grid th:nth-child(2)");
+    const asc = await views();
+    assert(asc.every((v, i) => !i || asc[i - 1] <= v), "ascending");
+    await page.click("#sql-grid th:nth-child(2)");
+    const desc = await views();
+    assert(desc.every((v, i) => !i || desc[i - 1] >= v), "descending");
+    await page.click("#sql-export");
+    await page.locator("#menu .m-item", { hasText: "TSV" }).click();
+    await settle(200);
+    const tsv = (await page.evaluate(() => navigator.clipboard.readText())).split("\n");
+    assert(tsv[0] === "title\tviews" && Number(tsv[1].split("\t")[1]) === desc[0], tsv.slice(0, 2).join(" / "));
+  });
+
   await step("Queries view shows grouped statements", async () => {
     await openView("queries");
     await settle(800);
