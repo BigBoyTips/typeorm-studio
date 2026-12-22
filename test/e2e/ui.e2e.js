@@ -662,6 +662,31 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await api({ procedure: "update", table: "Tag", updates: [top, next].map((r) => ({ row: { id: r.id }, changes: { label: r.label } })) });
   });
 
+  await step("a slow server: another table's rows go at once, and a running query isn't run again", async () => {
+    await go("#table=post");
+    let ran = 0;
+    const wait = async (route) => {
+      const { procedure } = route.request().postDataJSON();
+      if (procedure === "raw") ran++;
+      if (/^(query|raw)$/.test(procedure)) await new Promise((r) => setTimeout(r, 700));
+      await route.continue();
+    };
+    await page.route("**/api", wait);
+    await tableLink(/^tag$/).click();
+    await page.waitForTimeout(400); // not settle(): that would wait for the rows
+    assert((await rowCount()) === 0 && /Loading/.test(await page.textContent("#view-table")), `the posts are gone while the tags load: ${await rowCount()} ${(await page.textContent("#grid-wrap")).slice(0, 300)}`);
+    await page.waitForSelector("#grid tbody tr[data-r]");
+    await openView("sql");
+    await page.click("#sql-editor .cm-content");
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("SELECT 1 AS one");
+    await page.keyboard.press("Escape");
+    for (let i = 0; i < 3; i++) await page.keyboard.press("ControlOrMeta+Enter");
+    await settle(1200);
+    assert(ran === 1, `ran ${ran} times`);
+    await page.unroute("**/api", wait);
+  });
+
   await step("review staged changes: old → new per cell, revert one, save from the panel", async () => {
     await go("#table=post");
     const v = await colIndex("views");

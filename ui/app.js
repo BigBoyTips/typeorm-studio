@@ -987,6 +987,15 @@
     let appendFrom = -1;
     const page = append ? Math.floor(S.rows.length / S.size) : S.infinite ? 0 : S.page;
     $("#refresh-btn").disabled = true;
+    if (!append && S.rowsOf !== S.table) {
+      // another table's rows: deleting or editing one of them now would reach this table's row with that key
+      S.rows = [];
+      S.rowsOf = S.table;
+      S.total = 0;
+      S.loadError = null;
+      S.loadingRows = true;
+      render();
+    }
     try {
       const r = await call("query", {
         table: S.table, pageIndex: page, pageSize: S.size,
@@ -1026,7 +1035,7 @@
         renderFilterBar();
       }
     } finally {
-      if (id === S.reqId) { $("#refresh-btn").disabled = false; S.loadingMore = false; }
+      if (id === S.reqId) { $("#refresh-btn").disabled = false; S.loadingMore = false; S.loadingRows = false; }
     }
     if (S.focus && S.focus.r >= rowCount()) S.focus = null;
     if (appendFrom >= 0) { renderToolbar(); appendGridRows(appendFrom); renderPager(); }
@@ -1513,6 +1522,8 @@
           // a link or a saved view may sort by a column that has been renamed since
           S.sort.length ? el("button", { class: "btn", onclick: () => { S.sort = []; S.page = 0; writeHash(true); load(); } }, "Clear sorting") : null,
           el("button", { class: "btn primary", onclick: () => load() }, "Retry"))));
+    } else if (S.loadingRows) {
+      note.replaceChildren(el("div", { class: "late", text: "Loading…" }));
     } else if (filtered) {
       note.replaceChildren(el("div", { text: "No rows match the current filters." }), el("button", { class: "btn", onclick: clearAll }, "Clear filters and search"), showDeletedBtn());
     } else note.replaceChildren(el("div", { text: "No rows" }), showDeletedBtn());
@@ -5402,6 +5413,7 @@
   }
   async function runSql({ atCursor = false, params = null } = {}) {
     if (!editor) return; // still loading
+    if ($("#sql-run").disabled) return toast("Still running"); // Ctrl+Enter again would run it again
     const sel = editor.getSelection();
     let sql = (sel && sel.trim()) || editor.getValue().trim();
     let scope = sel && sel.trim() ? " · selection" : "";
