@@ -1617,8 +1617,8 @@ export class TypeormStudioAdapter {
     }
     // for a property of type Number, TypeORM would cut the decimals off
     if (this.dataSource.options.type === "oracle" && this.exactDecimal(c) && !c.transformer) return v;
-    // for one of type Number it would round what exactInteger() read as text
-    if (typeof v === "string" && c.type === Number && !c.transformer && /^-?\d{16,}$/.test(v) && SQLITE.test(String(this.dataSource.options.type))) return v;
+    // SQLite stores the 19.99 of a property of type Number, whose column is an integer. TypeORM reads 19, and rounds what exactInteger() gives as text.
+    if (c.type === Number && !c.transformer && SQLITE.test(String(this.dataSource.options.type)) && (typeof v === "number" || (typeof v === "string" && /^-?\d{16,}$/.test(v)))) return v;
     const value: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
     return columnType(c).name === "bit" && columnType(c).group === "boolean" ? bitAsBoolean(value) : value;
   }
@@ -2372,7 +2372,8 @@ export class TypeormStudioAdapter {
       const entity = this.toEntity(as, clean, true);
       const exact = this.exactlySaved(as, clean);
       const rounded = exact.some((e) => e.column.isPrimary) || m.primaryColumns.some((c) => (this.exactDecimal(c) || this.bigInteger(c) || (SQLITE.test(String(this.dataSource.options.type)) && columnType(c).group === "numeric")) && !fitsNumber(String(clean[c.databaseName])));
-      const misread = as.columns.some((c) => c.databaseName in clean && ((c.isPrimary && this.millisecond(c, new Date(0)) !== undefined) || (columnType(c).name === "date" && (c.utc || this.driverOffset() !== null)) || (columnType(c).name === "time" && this.dataSource.options.type === "mssql")));
+      const misread = as.columns.some((c) => c.databaseName in clean && ((c.isPrimary && this.millisecond(c, new Date(0)) !== undefined) || (columnType(c).name === "date" && (c.utc || this.driverOffset() !== null)) || (columnType(c).name === "time" && this.dataSource.options.type === "mssql")
+        || (c.type === Number && !c.isPrimary && SQLITE.test(String(this.dataSource.options.type))))); // 19.99 read as 19: see hydrated()
       if (existing === "update" && (rounded || misread) && (await this.keyTaken(em, m, clean))) {
         // save() would look for the rounded key, or compare with another day than the row has, or leave out a time's fraction
         const key = this.pkOnly(m, clean);

@@ -566,6 +566,8 @@ All notable changes to this project are listed here. The format follows
 - **SQLite: a whole number beyond 2^53 is exact in every number column.** Only `bigint` columns were read with every
   digit. In an `integer` one 9007199254740993 was shown as …992, and with such a key an edit or a delete went to the
   neighbouring row.
+- **SQLite: `@Column() price: number` shows 19.99, not 19.** SQLite keeps the decimals in such a column. TypeORM cuts
+  them off when it reads, so Studio did too, and undoing an edit wrote 19. An import that updates such a row to 19 left it at 19.99.
 
 ## [2.2.2] - 2026-12-20
 

@@ -4086,3 +4086,25 @@ test("SQLite: a whole number beyond 2^53 is exact in any number column, and find
     }
   }
 });
+
+test("SQLite: a property of type Number shows the number that is stored, with its decimals", { skip: DB !== "sqlite" }, async () => {
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioPrice", tableName: "studio_price", columns: { id: { type: Number, primary: true }, price: { type: Number, nullable: true } } })], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const go = async (request) => { const r = await run({ table: "StudioPrice", ...request }); assert.equal(r.ok, true, r.error?.message); return JSON.parse(JSON.stringify(r.result)); };
+    const stored = async () => (await own.query("SELECT price FROM studio_price ORDER BY id")).map((x) => x.price);
+    await own.getRepository("StudioPrice").save([{ id: 1, price: 19.99 }, { id: 2, price: 1e21 }, { id: 3, price: 3 }, { id: 4, price: null }]);
+    const page = (filter) => go({ procedure: "query", pageIndex: 0, pageSize: 9, sortOrder: [{ column: "id", direction: "asc" }], filter });
+    assert.deepEqual((await page()).rows.map((x) => x.price), [19.99, 1e21, 3, null]);
+    assert.deepEqual((await page(g([f("price", "=", 19.99)]))).rows.map((x) => x.id), [1]);
+    await go({ procedure: "save", updates: [{ row: { id: 1 }, changes: { price: 5 }, original: { price: 19.99 } }] });
+    const { updated } = await go({ procedure: "save", updates: [{ row: { id: 1 }, changes: { price: 19.99 }, original: { price: 5 } }] });
+    assert.equal(updated[0].price, 19.99);
+    assert.deepEqual(await stored(), [19.99, 1e21, 3, null]);
+    await go({ procedure: "insert", existing: "update", rows: [{ id: 1, price: "19" }, { id: 5, price: "2.5" }] });
+    assert.deepEqual(await stored(), [19, 1e21, 3, null, 2.5], "an import that takes the decimals off");
+  } finally {
+    await own.query("DROP TABLE studio_price");
+    await own.destroy();
+  }
+});
