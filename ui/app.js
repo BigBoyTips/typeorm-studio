@@ -575,6 +575,7 @@
       return el("div", { class: "t-row" + (pinned ? " pinned" : "") },
         el("a", {
           href: "#", class: S.view === "table" && t.id === S.table ? "active" : "",
+          "aria-current": S.view === "table" && t.id === S.table ? "page" : null,
           title: `${t.id} (${t.kind}${t.readOnly ? ", read-only" : ""})${t.comment ? `\n\n${t.comment}` : ""}`,
           onclick: (e) => { e.preventDefault(); openTable(t.id); },
         }, el("span", { class: "t-name", text: t.tableName }), rowBadge(t)),
@@ -588,7 +589,11 @@
     // a line between the pinned tables and the rest
     const split = list.findIndex((t) => !pins.has(t.id));
     if (split > 0) rows.splice(split, 0, el("div", { class: "t-split", role: "separator" }));
-    $("#tables").replaceChildren(...(rows.length ? rows : [el("div", { class: "none", text: "No matching tables" })]));
+    const nav = $("#tables");
+    // the links are rebuilt: a keyboard user on one stays on the list instead of being dropped on the page
+    const held = nav.contains(document.activeElement) && !isNarrow() ? [...nav.querySelectorAll("a")].indexOf(document.activeElement) : -1;
+    nav.replaceChildren(...(rows.length ? rows : [el("div", { class: "none", text: "No matching tables" })]));
+    if (held >= 0) (nav.querySelector("a.active") || nav.querySelectorAll("a")[held] || nav.querySelector("a"))?.focus({ preventScroll: true });
   }
   /* ---------- row counts in the sidebar ---------- */
   // catalog estimates ({ rows: {entity: n}, exact }, exact on SQLite), refreshed after writes,
@@ -3659,13 +3664,6 @@
     }
     return fkLabels.get(key);
   }
-  const relationTarget = (r, row) => r.junction
-    ? [r.junction.entity, eqFilter(r.junction.ownerColumns.map((p) => [p.column, row[p.referencedColumn]]))]
-    : [r.target, eqFilter(r.inverseJoinColumns.map((p) => [p.column, row[p.referencedColumn]]))];
-  function followRelation(r, row) {
-    const [id, filter] = relationTarget(r, row);
-    openTable(id, { filter });
-  }
   /** The link a table view with this filter has (as writeHash writes it), for opening it in a new tab. */
   function tableLink(id, filter) {
     const t = S.tables.get(id);
@@ -3678,7 +3676,7 @@
     return "#" + p.toString();
   }
   const fkLink = (c, value) => tableLink(c.fk.entity, eqFilter([[c.fk.column, value]]));
-  const relationLink = (r, row) => tableLink(...relationTarget(r, row));
+  const relationLink = (r, row) => { const { table, filter } = relationTarget(r, row); return tableLink(table, filter); };
   /** Ctrl/Cmd, Shift or a middle click on a link: the browser opens it elsewhere, Studio stays. */
   const newTabClick = (e) => e.ctrlKey || e.metaKey || e.shiftKey || e.button === 1;
 
@@ -5934,7 +5932,26 @@
     pickerKeys($("#schema"), openSchemaMenu);
     $("#tables-search-btn").onclick = () => { const w = $("#tables-search-wrap"); w.classList.toggle("hidden"); if (!w.classList.contains("hidden")) $("#tables-search").focus(); else { $("#tables-search").value = ""; renderSidebar(); } };
     $("#tables-search").addEventListener("input", renderSidebar);
-    $("#tables-search").addEventListener("keydown", (e) => { if (e.key === "Escape") { $("#tables-search").value = ""; $("#tables-search-wrap").classList.add("hidden"); renderSidebar(); } });
+    $("#tables-search").addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { $("#tables-search").value = ""; $("#tables-search-wrap").classList.add("hidden"); renderSidebar(); $("#tables-search-btn").focus(); }
+      // Enter opens the first match; ArrowDown goes into the list
+      else if (e.key === "Enter") { e.preventDefault(); $("#tables a")?.click(); }
+      else if (e.key === "ArrowDown") { e.preventDefault(); $("#tables a")?.focus(); }
+    });
+    // arrow keys, Home and End move through the table list; ArrowUp from the top goes back to the search box
+    $("#tables").addEventListener("keydown", (e) => {
+      const links = [...$("#tables").querySelectorAll("a")];
+      const i = links.indexOf(document.activeElement);
+      if (i < 0 || e.altKey || e.ctrlKey || e.metaKey) return;
+      let to = null;
+      if (e.key === "ArrowDown") to = links[Math.min(links.length - 1, i + 1)];
+      else if (e.key === "ArrowUp") to = i === 0 && !$("#tables-search-wrap").classList.contains("hidden") ? $("#tables-search") : links[Math.max(0, i - 1)];
+      else if (e.key === "Home") to = links[0];
+      else if (e.key === "End") to = links[links.length - 1];
+      else return;
+      e.preventDefault();
+      to.focus();
+    });
     $("#tables-refresh").onclick = async () => { fkLabels.clear(); await bootMeta(); renderSchemas(); renderSidebar(); toast("Tables refreshed"); };
 
     $("#search-btn").onclick = () => { $("#search-field").classList.remove("hidden"); $("#search-btn").classList.add("hidden"); $("#search").focus(); };
