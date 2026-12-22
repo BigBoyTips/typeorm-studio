@@ -587,3 +587,32 @@ test("a column's transformer is left out, as TypeORM does on MongoDB", { skip },
     await own.destroy();
   }
 });
+
+test("documents are read alike whatever the application has its driver make of numbers and buffers", { skip }, async () => {
+  const { Int32, Double, Binary } = require("mongodb");
+  const own = await new DataSource({ type: "mongodb", url: URL, promoteValues: false, promoteBuffers: true, entities: [new EntitySchema({
+    name: "Wrapped", tableName: "studio_wrapped",
+    columns: { _id: { type: "string", objectId: true, primary: true, generated: true }, n: { type: Number }, ok: { type: Boolean }, more: { type: "json" } },
+  })] }).initialize();
+  const raw = own.driver.queryRunner.databaseConnection.db(own.driver.database).collection("studio_wrapped");
+  const run = async (req) => {
+    const r = await createStudioDispatcher(own)({ table: "Wrapped", ...req });
+    if (!r.ok) throw new Error(r.error.message);
+    return JSON.parse(JSON.stringify(r.result, jsonReplacer));
+  };
+  try {
+    await raw.deleteMany({});
+    await raw.insertMany([1, 2, 3].map((n) => ({ n: new Int32(n), ok: true, more: { bin: new Binary(Buffer.from([1, 2])), x: new Double(1.5) } })));
+    const page = await run({ procedure: "query", pageIndex: 0, pageSize: 2, sortOrder: [{ column: "n", direction: "asc" }], filter: g([f("n", ">", "1")]) });
+    assert.equal(page.filteredRowCount, 2);
+    assert.deepEqual(page.rows.map((r) => [r.n, r.ok, r.more]), [2, 3].map((n) => [n, true, { bin: { $binary: { base64: "AQI=", subType: "00" } }, x: 1.5 }]));
+    const [row] = page.rows;
+    await run({ procedure: "update", updates: [{ row, changes: { n: 5 }, original: { n: 2 } }] });
+    assert.deepEqual((await run({ procedure: "raw", sql: 'db.studio_wrapped.find({ n: 5 }, { _id: 0, n: 1 })' })).rows, [{ n: 5 }]);
+    const stats = await run({ procedure: "column-stats", column: "n" });
+    assert.deepEqual([stats.min, stats.max], [1, 5]);
+  } finally {
+    await raw.deleteMany({});
+    await own.destroy();
+  }
+});

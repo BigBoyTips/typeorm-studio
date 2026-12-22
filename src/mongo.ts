@@ -154,9 +154,10 @@ export class MongoStudioAdapter {
   }
 
   private db(name?: string): Db {
-    const driver = this.dataSource.driver as unknown as { database?: string; queryRunner?: { databaseConnection: { db(n?: string): Db } } };
+    const driver = this.dataSource.driver as unknown as { database?: string; queryRunner?: { databaseConnection: { db(n?: string, options?: Doc): Db } } };
     if (!driver.queryRunner) throw new StudioError("The MongoDB connection is not initialized");
-    return driver.queryRunner.databaseConnection.db(name ?? driver.database);
+    // whatever the application has its own queries read
+    return driver.queryRunner.databaseConnection.db(name ?? driver.database, { promoteValues: true, promoteLongs: true, promoteBuffers: false });
   }
 
   private collection(m: EntityMetadata): Collection {
