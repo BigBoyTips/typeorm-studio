@@ -3504,3 +3504,51 @@ test("a decimal key of more digits than a number holds is stored as typed, also 
     await own.destroy();
   }
 });
+
+test("a row whose key the database makes by default is added and found again", async () => {
+  const made = { postgres: "gen_random_uuid()", mssql: "newid()" }[DB] ?? (DB === "sqlite" || DB === "sqljs" ? "(lower(hex(randomblob(8))))" : "(uuid())");
+  const E = new EntitySchema({
+    name: "StudioMade",
+    tableName: "studio_made",
+    columns: {
+      id: { type: { postgres: "uuid", mssql: "uniqueidentifier" }[DB] ?? String, primary: true, default: () => made, ...(DB === "postgres" || DB === "mssql" ? {} : { length: 40 }) },
+      part: { type: Number, primary: true, default: 7 },
+      name: { type: String, nullable: true },
+    },
+  });
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [E], synchronize: true });
+  await own.initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const r = await run({ procedure: "insert", table: "StudioMade", rows: [{ name: "a" }, { name: "b" }, { part: "8", name: "c" }] });
+    assert.equal(r.ok, true, r.error?.message);
+    assert.deepEqual(r.result.rows.map((x) => [x.part, x.name]), [[7, "a"], [7, "b"], [8, "c"]]);
+    assert.equal(new Set(r.result.rows.map((x) => x.id)).size, 3);
+    const all = await run({ procedure: "query", table: "StudioMade", pageIndex: 0, pageSize: 9, sortOrder: [{ column: "name", direction: "asc" }] });
+    assert.deepEqual(all.result.rows, r.result.rows);
+  } finally {
+    await own.query("DROP TABLE studio_made");
+    await own.destroy();
+  }
+});
+
+test("rows of a table whose identity is always generated can be copied as SQL and run again", { skip: DB !== "postgres" && "PostgreSQL only" }, async () => {
+  const E = new EntitySchema({
+    name: "StudioAlways",
+    tableName: "studio_always",
+    columns: { id: { type: Number, primary: true, generated: "identity", generatedIdentity: "ALWAYS" }, name: { type: String } },
+  });
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [E], synchronize: true });
+  await own.initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const { rows } = (await run({ procedure: "insert", table: "StudioAlways", rows: [{ name: "a" }] })).result;
+    const { sql } = (await run({ procedure: "rows-sql", table: "StudioAlways", rows })).result;
+    await run({ procedure: "delete", table: "StudioAlways", rows });
+    await own.query(sql);
+    assert.deepEqual(await own.getRepository("StudioAlways").find(), rows);
+  } finally {
+    await own.query("DROP TABLE studio_always");
+    await own.destroy();
+  }
+});

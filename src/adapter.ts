@@ -1902,6 +1902,20 @@ export class TypeormStudioAdapter {
     return this.hydrate(m, await qb.getRawOne());
   }
 
+  /**
+   * Fill in the parts of a new row's key that the database makes by default, like (uuid()), where it doesn't
+   * say which key it made: TypeORM's save() refuses such a row, and nobody could find it afterwards.
+   */
+  private async makeKeys(em: EntityManager, m: EntityMetadata, row: Record<string, unknown>) {
+    const { driver } = this.dataSource;
+    if (!/sqlite|sqljs|mysql|mariadb/.test(this.dataSource.options.type) || driver.isReturningSqlSupported("insert")) return;
+    for (const c of m.primaryColumns) {
+      if ((row[c.databaseName] ?? null) !== null || c.isGenerated || c.referencedColumn || c.default === undefined || c.default === null) continue;
+      const [made] = await em.query(`SELECT ${driver.normalizeDefault(c)} AS ${this.esc("made")}`).catch(() => []); // one that needs the row's other columns
+      if ((made?.made ?? null) !== null) row[c.databaseName] = made.made;
+    }
+  }
+
   /** Whether the table has a row with this primary key, deleted or not. A key the database fills in is not taken. */
   private async keyTaken(em: { createQueryBuilder(): SelectQueryBuilder<ObjectLiteral> }, m: EntityMetadata, row: Record<string, unknown>): Promise<boolean> {
     if (!m.primaryColumns.length || m.primaryColumns.some((c) => row[c.databaseName] === null || row[c.databaseName] === undefined)) return false;
@@ -1995,6 +2009,7 @@ export class TypeormStudioAdapter {
       const clean = Object.fromEntries(
         Object.entries(row).filter(([k, v]) => v !== undefined && (v !== "" || columnType(this.column(m, k)).group === "string")),
       );
+      await this.makeKeys(em, as, clean);
       // also finds a key given twice in `rows`
       if (check && (await this.keyTaken(em, m, clean))) {
         taken.push(this.pkOnly(m, clean));
@@ -2128,7 +2143,9 @@ export class TypeormStudioAdapter {
     // Computed columns can't be written, and property-only columns aren't in the table.
     const cols = m.columns.filter((c) => !c.generatedType && !c.isVirtualProperty && !isRowVersion(typeName(c), this.dataSource.options.type));
     const target = this.tableSql(m);
-    const head = `INSERT INTO ${target} (${cols.map((c) => this.esc(c.databaseName)).join(", ")}) VALUES`;
+    // PostgreSQL refuses a value for an identity column that is always generated unless told so
+    const always = this.dataSource.options.type === "postgres" && cols.some((c) => c.generatedIdentity === "ALWAYS");
+    const head = `INSERT INTO ${target} (${cols.map((c) => this.esc(c.databaseName)).join(", ")})${always ? " OVERRIDING SYSTEM VALUE" : ""} VALUES`;
     if (!m.primaryColumns.length) throw new StudioError(`${m.name} has no primary key`);
     for (const row of rows) for (const c of m.primaryColumns) if (!(c.databaseName in row)) throw new StudioError(`Row is missing primary key ${c.databaseName}`);
     const keyOf = (r: Record<string, unknown>) => JSON.stringify(m.primaryColumns.map((c) => { const v = r[c.databaseName]; return v instanceof Date ? v.toISOString() : String((v instanceof Uint8Array ? Buffer.from(v) : sentBinary(v)?.data)?.toString("hex") ?? v); }));
