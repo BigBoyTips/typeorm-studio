@@ -390,6 +390,10 @@ SQL (or Query) view with one click.
   in the History menu) names the editor's query and keeps it until you delete it.
   The History menu lists saved queries above recent ones, searches both as you
   type, and removes single entries. Clearing the history keeps saved queries.
+- **Files**: open a `.sql` file (`.js` for MongoDB) with the upload button or
+  by dropping it on the editor. Download the editor's text with the download
+  button or Ctrl/⌘+S; it keeps the name of the file you opened. Files over
+  5 MB are refused.
 
 ### Queries
 ![Queries](docs/screenshot-insights.png)
