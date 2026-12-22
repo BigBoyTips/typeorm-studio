@@ -347,6 +347,23 @@ test("shell parser: literals, helpers and errors (no server needed)", () => {
   assert.throws(() => parseShell("db.x.find({ a: 'x })", bson), /Unterminated string/);
 });
 
+test("!= leaves out documents without a value, as on the SQL databases", { skip }, async () => {
+  const { rows: made } = await call({ procedure: "insert", table: "Book", rows: [{ title: "no pages", pages: null }] });
+  // createDate fills it in: take it out, as in a document written by something else
+  await ds.mongoManager.mongoQueryRunner.databaseConnection.db().collection("book").updateOne({ title: "no pages" }, { $unset: { created: "" } });
+  try {
+    const titles = async (column, value) => (await q({ pageSize: 200, filter: g([f(column, "!=", value)]) })).rows.map((r) => r.title);
+    assert.ok(!(await titles("pages", 10)).includes("no pages"));
+    const total = (await q({ filter: g([f("pages", "is not null", null)]) })).filteredRowCount;
+    assert.equal((await titles("pages", 10)).length, total - 1);
+    // a full timestamp and a whole day agree about them
+    assert.ok(!(await titles("created", "2000-01-01T00:00:00Z")).includes("no pages"));
+    assert.ok(!(await titles("created", "2000-01-01")).includes("no pages"));
+  } finally {
+    await call({ procedure: "delete", table: "Book", rows: made.map((r) => ({ _id: r._id })) });
+  }
+});
+
 test("table-structure lists the collection's indexes", { skip }, async () => {
   const coll = ds.mongoManager.mongoQueryRunner.databaseConnection.db().collection("book");
   await coll.createIndex({ title: 1, pages: -1 }, { name: "title_pages" });

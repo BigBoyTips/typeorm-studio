@@ -698,6 +698,8 @@ export class TypeormStudioAdapter {
 
   /** A query parameter as a SQL literal in this database's dialect. */
   private parameterLiteral(v: unknown): string {
+    // SQL Server's typed parameters (see persist)
+    if (v && typeof v === "object" && (v as { "@instanceof"?: symbol })["@instanceof"] === Symbol.for("MssqlParameter")) v = (v as { value: unknown }).value;
     const t = this.dataSource.options.type;
     const mysql = t === "mysql" || t === "mariadb" || t === "aurora-mysql";
     const quote = (s: string) => `${t === "mssql" ? "N" : ""}'${(mysql ? s.replace(/\\/g, "\\\\") : s).replace(/'/g, "''")}'`;
@@ -1063,11 +1065,19 @@ export class TypeormStudioAdapter {
   /** Entity-space value -> driver storage format (dates, booleans, transformers), for raw query parameters. */
   private persist(c: ColumnMetadata, v: unknown): unknown {
     if (v === null || v === undefined) return v;
+    let out: unknown;
     try {
-      return this.dataSource.driver.preparePersistentValue(v, c);
+      out = this.dataSource.driver.preparePersistentValue(v, c);
     } catch {
       return v;
     }
+    if (out instanceof Date && this.dataSource.options.type === "mssql") {
+      // an untyped date goes to SQL Server as `datetime`, which rounds to 1/300 s: 23:59:59.999
+      // becomes the next day. The precision is left out, so nothing is rounded to the column's.
+      const driver = this.dataSource.driver as unknown as { parametrizeValue(c: { type: unknown }, v: unknown): unknown };
+      if (/^datetime(2|offset)$/.test(columnType(c).name)) return driver.parametrizeValue({ type: c.type }, out);
+    }
+    return out;
   }
 
   /** Build an entity-shaped partial from a db-column keyed record. */

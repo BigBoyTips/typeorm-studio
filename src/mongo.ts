@@ -437,7 +437,8 @@ export class MongoStudioAdapter {
       case "=":
         return { [path]: val() };
       case "!=":
-        return { [path]: { $ne: val() } };
+        // $ne alone also matches a missing or null field: leave those out, as the SQL databases do
+        return { [path]: { $nin: [val(), null] } };
       case ">":
         return { [path]: { $gt: val() } };
       case ">=":
