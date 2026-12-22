@@ -167,6 +167,8 @@ was made (the time it carries in its first 4 bytes).
   **Ctrl/⌘+Z** undoes the last unsaved change (an edit, a paste, a Delete
   over a range, an inserted or removed draft row), one step at a time;
   **Ctrl/⌘+Shift+Z** or **Ctrl/⌘+Y** redoes it.
+  **Ctrl/⌘+Enter** on a foreign-key or relation cell follows it, like its
+  arrow button.
 - **Rows**: click the left gutter (a checkbox appears on hover) to select a
   row; Shift+click selects a range.
 - **Fit columns**: the **Fit** button sizes every column to its header and the
