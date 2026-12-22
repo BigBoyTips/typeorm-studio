@@ -33,6 +33,8 @@ All notable changes to this project are listed here. The format follows
 - **Column values**: a header button shows a column's nulls, distinct values,
   range and 10 most common values under the current filter, and filters on a
   value when you click it. New read-only procedure `column-stats`.
+- **Edit N rows**: set one column to the same value in every selected row,
+  with that column's own editor; the edits are staged like any other.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
