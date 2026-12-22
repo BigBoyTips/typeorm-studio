@@ -1,6 +1,7 @@
 import type { DataSource, QueryRunner } from "typeorm";
 import { StudioError } from "./adapter";
 import { logStudioOperation } from "./insights";
+import { endSession, mssqlSession, type MssqlRequest, type MssqlTransaction } from "./session";
 import type { DbObject, DbObjectArgument, DbObjectDetails, DbObjectEdit, DbObjectList, DbObjectParameter, DbObjectRunResult, DbObjectType } from "./types";
 
 /**
@@ -412,6 +413,7 @@ function postgresReader(ds: DataSource): CatalogReader {
       } finally {
         stop();
         client?.removeListener("notice", notice);
+        await endSession(ds, runner);
         await runner.release();
       }
     },
@@ -695,7 +697,7 @@ function mysqlReader(ds: DataSource): CatalogReader {
         };
       } finally {
         stop();
-        if (outs.length) await runner.query(`SET ${outs.map(({ variable }) => `${variable} = NULL`).join(", ")}`).catch(() => undefined);
+        await endSession(ds, runner);
         await runner.release();
       }
 
@@ -839,52 +841,50 @@ function mssqlReader(ds: DataSource): CatalogReader {
    */
   async function batch(sql: string, inputs: { name: string; value: string | null }[], ctx?: RunContext & { messages: string[] }) {
     type Result = { recordsets: Row[][]; rowsAffected: number[] };
-    type Request = {
-      input(name: string, value: string | null): Request;
-      query(sql: string): Promise<Result>;
-      on(event: "info", f: (m: { message: string }) => void): void;
-      cancel(): void;
-    };
-    type Transaction = { begin(): Promise<unknown>; rollback(): Promise<unknown> };
-    const driver = ds.driver as unknown as {
-      mssql: { Request: new (parent: unknown) => Request; Transaction: new (pool: unknown) => Transaction };
-      master: unknown;
-    };
-    const transaction = ctx?.rollback ? new driver.mssql.Transaction(driver.master) : null;
-    if (transaction) await transaction.begin();
-    const request = new driver.mssql.Request(transaction ?? driver.master);
-    for (const i of inputs) request.input(i.name, i.value);
-    if (ctx) request.on("info", (m) => ctx.messages.push(m.message));
-    const stop = ctx ? onAbort(ctx.signal, () => request.cancel()) : () => {};
-    const started = performance.now();
-    let result: Result;
+    const driver = ds.driver as unknown as { mssql: { Request: new (parent: unknown) => MssqlRequest<Result> }; master: unknown };
+    const session = ctx ? await mssqlSession<Result>(ds) : null;
     try {
-      if (ctx?.signal.aborted) throw ctx.signal.reason;
-      result = await request.query(sql);
-      logStudioOperation(sql, performance.now() - started, null);
-    } catch (e) {
-      logStudioOperation(sql, performance.now() - started, (e as Error).message);
-      if (transaction) {
-        // EABORT: the error already rolled the transaction back. Any other failure means the
-        // batch ended it itself, so what ran before may have been committed.
-        const ended = await transaction.rollback().then(
-          () => null,
-          (r: { code?: string }) => r?.code !== "EABORT",
-        );
-        if (ended) throw new StudioError(`${(e as Error).message}\n${ENDED_TRANSACTION}`);
-      }
-      throw e;
+      return await run(session ? (tx) => session.request(tx) : () => new driver.mssql.Request(driver.master), ctx?.rollback ? session!.transaction() : null);
     } finally {
-      stop();
+      await session?.close();
     }
-    if (transaction) {
+
+    async function run(newRequest: (tx: MssqlTransaction | null) => MssqlRequest<Result>, transaction: MssqlTransaction | null) {
+      if (transaction) await transaction.begin();
+      const request = newRequest(transaction);
+      for (const i of inputs) request.input(i.name, i.value);
+      if (ctx) request.on("info", (m) => ctx.messages.push(m.message));
+      const stop = ctx ? onAbort(ctx.signal, () => request.cancel()) : () => {};
+      const started = performance.now();
+      let result: Result;
       try {
-        await transaction.rollback();
-      } catch {
-        throw new StudioError(ENDED_TRANSACTION);
+        if (ctx?.signal.aborted) throw ctx.signal.reason;
+        result = await request.query(sql);
+        logStudioOperation(sql, performance.now() - started, null);
+      } catch (e) {
+        logStudioOperation(sql, performance.now() - started, (e as Error).message);
+        if (transaction) {
+          // EABORT: the error already rolled the transaction back. Any other failure means the
+          // batch ended it itself, so what ran before may have been committed.
+          const ended = await transaction.rollback().then(
+            () => null,
+            (r: { code?: string }) => r?.code !== "EABORT",
+          );
+          if (ended) throw new StudioError(`${(e as Error).message}\n${ENDED_TRANSACTION}`);
+        }
+        throw e;
+      } finally {
+        stop();
       }
+      if (transaction) {
+        try {
+          await transaction.rollback();
+        } catch {
+          throw new StudioError(ENDED_TRANSACTION);
+        }
+      }
+      return result;
     }
-    return result;
   }
 
   async function dates(o: DbObject) {

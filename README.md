@@ -384,8 +384,11 @@ SQL (or Query) view with one click.
   script runs statement by statement on one connection, so `SET`, variables
   and temporary tables carry over, and you see each statement's rows or how
   many rows it changed. A statement that fails stops the script. SQL Server
-  runs the text as one batch and shows every result set. If a script leaves a
-  transaction open, Studio rolls it back and says so.
+  runs the text in batches, which `GO` lines end, and shows every result set;
+  on MySQL and MariaDB `DELIMITER` lines work. Each run has a session of its
+  own, so nothing it sets reaches your application's connections or the next
+  run (SQLite has only one connection). If a script leaves a transaction open,
+  Studio rolls it back and says so.
   **Shift+Ctrl/⌘+Enter** runs the statement under the cursor and selects it,
   so in a file of several statements you can run one without selecting it.
 - **Explain** shows how the database would run each statement (or each one in

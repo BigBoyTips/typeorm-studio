@@ -328,6 +328,14 @@ All notable changes to this project are listed here. The format follows
   and nested comments, MySQL `#` comments, `5--1` and an empty statement at the end, `[a;b]` on
   SQL Server, and scripts with SQLite triggers or `BEGIN ATOMIC` functions gave errors.
   `:name` works inside a PostgreSQL `ARRAY[…]`.
+- **What a script changes in its session no longer reaches the application.** Studio ran
+  scripts on the application's own pooled connections, so `USE other_db`, `SET search_path`,
+  `SET sql_mode`, a lock or, on SQL Server, a `BEGIN TRAN` without a `COMMIT` stayed on one and
+  applied to the application's next queries. Each run of the SQL view, and of a procedure or
+  function, now has a session of its own that ends with it. (On SQLite, with its one connection,
+  only an open transaction is rolled back.)
+- **SQL view: `GO` and `DELIMITER`.** Scripts from SQL Server Management Studio and `mysql` run
+  as they are, `GO 5` included. SQL Server errors also say what came before "See previous errors."
 
 ## [2.2.2] - 2026-12-20
 

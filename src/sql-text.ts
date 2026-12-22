@@ -78,40 +78,93 @@ export interface SqlPiece {
   leading: number;
 }
 
+/** A line that ends a batch in SQL Server's own tools, `GO` or `GO 5` (run it five times), from offset `i`. */
+function goLine(sql: string, i: number): { length: number; times: number } | null {
+  const m = /^[ \t]*go(?:[ \t]+(\d+))?[ \t]*;?[ \t]*(?:--[^\n]*)?(?:\r?\n|$)/i.exec(sql.slice(i, i + 200));
+  return m && { length: m[0].length, times: m[1] === undefined ? 1 : Number(m[1]) };
+}
+
+/** A line that changes what ends a statement in MySQL's own tools, such as `DELIMITER $$`, from offset `i`. */
+function delimiterLine(sql: string, i: number): { length: number; delimiter: string } | null {
+  const m = /^[ \t]*delimiter[ \t]+(\S+)[^\n]*(?:\n|$)/i.exec(sql.slice(i, i + 200));
+  return m && { length: m[0].length, delimiter: m[1] };
+}
+
+const lineStart = (sql: string, i: number) => i === 0 || sql[i - 1] === "\n";
+
+const piece = (sql: string, from: number, to: number): SqlPiece => {
+  const raw = sql.slice(from, to);
+  return { text: raw.trim(), from, to, leading: raw.length - raw.trimStart().length };
+};
+
+/** Split a SQL Server script on its `GO` lines. */
+export function splitBatches(sql: string): (SqlPiece & { times: number })[] {
+  const out: (SqlPiece & { times: number })[] = [];
+  let start = 0;
+  for (let i = 0; i < sql.length; ) {
+    const go = lineStart(sql, i) ? goLine(sql, i) : null;
+    if (go) {
+      out.push({ ...piece(sql, start, i), times: go.times });
+      start = i += go.length;
+    } else i = Math.max(skipToken(sql, i, "mssql"), i + 1);
+  }
+  out.push({ ...piece(sql, start, sql.length), times: 1 });
+  return out.filter((b) => hasCode(b.text, "mssql"));
+}
+
+/** Whether a semicolon after this text belongs to the statement: it is in the body of a routine or trigger. */
+function insideBody(text: string, driver: string): boolean {
+  if (!/^\s*(create|alter|--|\/\*)/i.test(text)) return false;
+  const code = codeOnly(text, driver);
+  // nothing can follow one in its batch
+  if (driver === "mssql") return /^\s*(create|alter)\s+(or\s+alter\s+)?(proc|procedure|function|trigger)\b/i.test(code);
+  const body = /sqlite|sqljs/.test(driver)
+    ? /^\s*create\s+(temp(orary)?\s+)?trigger\b/i.test(code) && /\bbegin\b/i.test(code)
+    : isPostgres(driver) && /^\s*create\b[\s\S]*\bbegin\s+atomic\b/i.test(code);
+  // the END of the body follows a semicolon, the END of a CASE doesn't
+  return body && !/(;|\batomic|\bbegin)\s*end\s*$/i.test(code);
+}
+
 /**
- * Split on the semicolons between statements. The ones inside an SQLite trigger, or a PostgreSQL
- * function with a BEGIN ATOMIC body, belong to it.
+ * Split on the semicolons between statements, on SQL Server's `GO` lines, and on what a MySQL
+ * `DELIMITER` line says. The semicolons in the body of an SQLite trigger, a PostgreSQL BEGIN ATOMIC
+ * function or a SQL Server routine belong to it.
  */
 export function splitStatements(sql: string, driver = ""): SqlPiece[] {
   const out: SqlPiece[] = [];
   let start = 0;
-  const push = (end: number) => {
-    const raw = sql.slice(start, end);
-    if (raw.trim()) out.push({ text: raw.trim(), from: start, to: end, leading: raw.length - raw.trimStart().length });
-    start = end + 1;
+  let delimiter = ";";
+  const push = (end: number, next: number) => {
+    const p = piece(sql, start, end);
+    if (p.text) out.push(p);
+    start = next;
   };
-  const sqlite = /sqlite|sqljs/.test(driver);
-  /** What kept the last semicolon from ending the statement: read once, a body can be long. */
-  let body = false;
-  let bodyFrom = 0;
   for (let i = 0; i < sql.length; ) {
-    const end = skipToken(sql, i, driver);
-    if (end > i) i = end;
-    else {
-      if (sql[i] === ";") {
-        if (!body && (sqlite || isPostgres(driver))) {
-          const code = codeOnly(sql.slice(start, i), driver);
-          body = sqlite ? /^\s*create\s+(temp(orary)?\s+)?trigger\b/i.test(code) && /\bbegin\b/i.test(code) : /^\s*create\b[\s\S]*\bbegin\s+atomic\b/i.test(code);
-          bodyFrom = start;
-        }
-        // the END of the body follows a semicolon, the END of a CASE doesn't
-        if (body && /(;|\batomic|\bbegin)\s*end\s*$/i.test(codeOnly(sql.slice(bodyFrom, i), driver))) body = false;
-        if (body) bodyFrom = i;
-        else push(i);
+    if (lineStart(sql, i)) {
+      const go = driver === "mssql" ? goLine(sql, i) : null;
+      const change = isMysql(driver) ? delimiterLine(sql, i) : null;
+      if (go) push(i, i + go.length);
+      else if (change && !hasCode(sql.slice(start, i), driver)) {
+        delimiter = change.delimiter;
+        start = i + change.length;
       }
-      i++;
+      if (start > i) {
+        i = start;
+        continue;
+      }
     }
+    if (delimiter !== ";" && sql.startsWith(delimiter, i)) {
+      push(i, i + delimiter.length);
+      i = start;
+      continue;
+    }
+    const end = skipToken(sql, i, driver);
+    if (end === i && sql[i] === ";" && delimiter === ";" && !insideBody(sql.slice(start, i), driver)) push(i, i + 1);
+    i = Math.max(end, i + 1);
   }
-  push(sql.length);
+  push(sql.length, sql.length);
   return out;
 }
+
+/** Whether a MySQL script says itself where its statements end. */
+export const hasDelimiter = (sql: string) => /^[ \t]*delimiter[ \t]+\S/im.test(sql);

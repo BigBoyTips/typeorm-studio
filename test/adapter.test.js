@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const { DataSource, EntitySchema } = require("typeorm");
 const { jsonReplacer } = require("../dist/adapter");
 const { createStudioDispatcher, RUN_MAX_ROWS } = require("../dist");
-const { splitStatements, skipToken, codeOnly } = require("../dist/sql-text");
+const { splitStatements, splitBatches, skipToken, codeOnly } = require("../dist/sql-text");
 
 // TEST_DB=postgres|mysql|mariadb|mssql runs the same suite against a live server (see CONTRIBUTING.md, "Tests").
 // MongoDB has its own suite (test/mongo.test.js).
@@ -830,20 +830,31 @@ test("statements are split by the rules of each database", () => {
   const atomic = "create function f() returns int language sql begin atomic select 1; select 2; end";
   assert.deepEqual(split("postgres", `${atomic}; select 1; begin; end; select 2`), [atomic, "select 1", "begin", "end", "select 2"]);
   assert.equal(codeOnly("/*!40101 SET x = 1 */ -- a\n", "mysql").trim(), "/*!40101 SET x = 1 */", "MySQL runs these");
+  const body = "create procedure p() begin select 1; select '$$'; end";
+  assert.deepEqual(split("mysql", `select 0;\n-- now\nDELIMITER $$\n${body}$$\nselect 2$$\ndelimiter ;\ncall p(); select 3`), ["select 0", body, "select 2", "call p()", "select 3"]);
+  assert.deepEqual(split("mssql", "select 1; select 2\nGO\ncreate proc p as select 1; select 2;\ngo -- done\nselect 3"), ["select 1", "select 2", "create proc p as select 1; select 2;", "select 3"]);
+  assert.deepEqual(splitBatches("select 1; select 2\r\nGO 3\r\nselect 'a\nGO\n' /*\nGO\n*/\ngo\n-- end\nGO").map((b) => [b.text, b.times]), [["select 1; select 2", 3], ["select 'a\nGO\n' /*\nGO\n*/", 1]]);
 });
 
 test("the UI reads SQL by the same rules as the server", () => {
   const app = require("node:fs").readFileSync(require("node:path").join(__dirname, "../ui/app.js"), "utf8");
-  const start = app.indexOf("  function skipSqlToken(sql, i) {");
-  const ui = new Function("S", `${app.slice(start, app.indexOf("\n  }\n", start) + 5)}; return skipSqlToken;`);
+  const code = ["skipSqlToken", "sqlCode", "insideSqlBody", "sqlPieces"].map((name) => {
+    const start = app.indexOf(`  function ${name}(`);
+    return app.slice(start, app.indexOf("\n  }\n", start) + 5);
+  }).join("\n");
+  const ui = new Function("S", `${code}; return { skipSqlToken, sqlPieces };`);
   const bits = ["'", '"', "`", "--", "\n", "#", "/*", "*/", "$$", "$a$", "$", "[", "]", "\\", "E", "e'", " ", "x", ";", "1"];
+  const words = [...bits, ";", ";", "\n", "\nGO\n", "\nDELIMITER $$\n", "\ndelimiter ;\n", "create trigger t begin ", "create function f() begin atomic ", "create proc p as ", " end", "case ", "select 1"];
   let seed = 7;
-  const pick = () => bits[(seed = (seed * 1103515245 + 12345) & 0x7fffffff) % bits.length];
+  const pick = (from) => from[(seed = (seed * 1103515245 + 12345) & 0x7fffffff) % from.length];
   for (const driver of ["postgres", "cockroachdb", "mysql", "mariadb", "mssql", "better-sqlite3", "sqljs"]) {
-    const skip = ui({ meta: { driver } });
+    const { skipSqlToken, sqlPieces } = ui({ meta: { driver } });
     for (let n = 0; n < 400; n++) {
-      const sql = Array.from({ length: 14 }, pick).join("");
-      for (let i = 0; i < sql.length; i++) assert.equal(skip(sql, i), skipToken(sql, i, driver), `${driver} at ${i}: ${JSON.stringify(sql)}`);
+      const sql = Array.from({ length: 14 }, () => pick(bits)).join("");
+      for (let i = 0; i < sql.length; i++) assert.equal(skipSqlToken(sql, i), skipToken(sql, i, driver), `${driver} at ${i}: ${JSON.stringify(sql)}`);
+      const script = Array.from({ length: 14 }, () => pick(words)).join("");
+      const pieces = sqlPieces(script).filter((p) => script.slice(p.from, p.to).trim()).map(({ from, to }) => ({ from, to }));
+      assert.deepEqual(pieces, splitStatements(script, driver).map(({ from, to }) => ({ from, to })), `${driver}: ${JSON.stringify(script)}`);
     }
   }
 });
@@ -870,6 +881,45 @@ test("SQL results keep every column: equal names, order, none without rows; date
   if (DB === "postgres") {
     const far = JSON.parse(JSON.stringify((await raw("SELECT 'infinity'::timestamp AS a, '-infinity'::float8 AS b, 'NaN'::float8 AS c")).rows[0], jsonReplacer));
     assert.deepEqual(far, { a: "Infinity", b: "-Infinity", c: "NaN" });
+  }
+});
+
+test("SQL view: what a script changes in its session never reaches the app's connections", { skip: DB === "sqlite" }, async () => {
+  const cases = {
+    postgres: [["SET search_path TO pg_catalog", "SHOW search_path"], ["SELECT pg_advisory_lock(4211)", "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 4211"], ["BEGIN; SET statement_timeout = 7", "SHOW statement_timeout"]],
+    mysql: [["USE information_schema", "SELECT DATABASE()"], ["SET sql_mode = ''", "SELECT @@sql_mode"], ["START TRANSACTION; SELECT * FROM book", "SELECT @@autocommit"]],
+    mssql: [["USE master", "SELECT DB_NAME()"], ["BEGIN TRAN; UPDATE book SET pages = 1", "SELECT @@TRANCOUNT"]],
+  };
+  const one = await new DataSource({ ...CONNECTIONS[DB], entities: [], ...(DB === "mssql" ? { pool: { max: 1 } } : { poolSize: 1 }) }).initialize();
+  try {
+    const run = createStudioDispatcher(one);
+    const state = async (sql) => String(Object.values((await one.query(sql))[0])[0]);
+    for (const [sql, probe] of cases[DB === "mariadb" ? "mysql" : DB]) {
+      const before = await state(probe);
+      const r = await run({ procedure: "raw", sql });
+      assert.ok(r.ok, r.error?.message);
+      assert.equal(await state(probe), before, sql);
+      if (/^(BEGIN|START)/.test(sql)) assert.match(r.result.note, /left a transaction open/);
+    }
+    assert.notEqual(await state("SELECT SUM(pages) FROM book"), await state("SELECT COUNT(*) FROM book"), "rolled back");
+  } finally {
+    await one.destroy();
+  }
+});
+
+test("SQL view: scripts written for SQL Server's and MySQL's own tools", { skip: DB === "sqlite" || DB === "postgres" }, async () => {
+  const raw = (sql) => call({ procedure: "raw", sql });
+  const rows = (r) => r.results.map((x) => x.error ?? x.rows.map((row) => Object.values(row).map(Number)));
+  if (DB === "mssql") {
+    const r = await raw("CREATE TABLE #t (n int)\nGO\nINSERT INTO #t VALUES (1), (2)\nGO 2\nCREATE PROCEDURE studio_go AS SELECT 7 AS a; SELECT 8 AS b;\nGO\nEXEC studio_go\nDROP PROCEDURE studio_go\nGO\nSELECT COUNT(*) AS n FROM #t\nGO\n");
+    assert.deepEqual([r.error, rows(r)], [null, [[], [], [], [], [[7]], [[8]], [[4]]]]);
+    const failed = await raw("SELECT 1 AS a\nGO\nSELECT nope\nGO\nSELECT 2 AS a");
+    assert.deepEqual(rows(failed), [[[1]], "Invalid column name 'nope'."]);
+    await assert.rejects(raw("SELECT 1\nGO 100000"), /at most 1000/);
+    await assert.rejects(raw("ALTER TABLE book ADD CONSTRAINT x FOREIGN KEY (pages) REFERENCES author (name)"), /Could not create constraint/);
+  } else {
+    const r = await raw("DROP PROCEDURE IF EXISTS studio_dl;\nDELIMITER $$\nCREATE PROCEDURE studio_dl()\nBEGIN\n  SELECT 7 AS a;\n  SELECT 8 AS b;\nEND$$\nDELIMITER ;\nCALL studio_dl();\nDROP PROCEDURE studio_dl;");
+    assert.deepEqual([r.error, rows(r)], [null, [[], [], [[7]], [[8]], []]]);
   }
 });
 
@@ -1410,7 +1460,7 @@ test("raw runs a script statement by statement, with every result, and ends what
     mssql: "DECLARE @v int = 7; SELECT @v AS i",
   }[DB] || "SET @v = 7; SELECT @v AS i";
   assert.deepEqual(values(await raw(state)).pop(), [["7"]]);
-  if (DB === "postgres" || DB === "sqlite") await raw("DROP TABLE tmp_x");
+  if (DB === "sqlite") await raw("DROP TABLE tmp_x"); // elsewhere it ended with the script's session
 
   if (DB !== "mssql") {
     // a failed statement stops the script, with what ran before it
