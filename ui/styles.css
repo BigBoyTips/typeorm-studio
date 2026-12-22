@@ -907,3 +907,9 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 .cmp .cmp-null { color: var(--faint); font-style: italic; }
 .cmp tr.diff th { color: var(--fg); font-weight: 600; }
 .cmp tbody tr:last-child > * { border-bottom: 0; }
+
+/* auto-refresh: the toolbar button shows the interval while it runs */
+.auto-refresh.on { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, var(--border-2)); background: var(--accent-soft); }
+.auto-refresh .tb-label { font-variant-numeric: tabular-nums; }
+/* while it runs, the interval stays visible even where toolbar labels are hidden */
+.auto-refresh.on .tb-label { display: inline !important; }

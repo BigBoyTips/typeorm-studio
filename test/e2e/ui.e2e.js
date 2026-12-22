@@ -823,6 +823,34 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await page.evaluate(() => navigator.clipboard.readText())) === code, "copied as shown");
   });
 
+  await step("auto-refresh picks up rows added elsewhere, pauses while editing, then turns off", async () => {
+    await go("#table=tag&view=table");
+    const api = (body) => page.evaluate(async (b) => (await (await fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) })).json()), body);
+    const rows = async () => Number(/of (\d+) rows/.exec(await counter())[1]);
+    const before = await rows();
+    await page.click("#auto-refresh-btn");
+    await page.locator("#menu .m-item", { hasText: "Every 5 seconds" }).click();
+    assert((await page.textContent("#auto-refresh-btn")).includes("5 s"), "label");
+    const added = await api({ procedure: "insert", table: "Tag", rows: [{ label: "added elsewhere" }] });
+    assert(added.ok, JSON.stringify(added.error));
+    await page.waitForFunction((n) => new RegExp(`of ${n} rows`).test(document.querySelector("#row-count").textContent), before + 1, { timeout: 8000 });
+    // an open editor holds it back
+    const second = await api({ procedure: "insert", table: "Tag", rows: [{ label: "while editing" }] });
+    await cell(0, await colIndex("label")).dblclick();
+    await settle(6000);
+    assert((await rows()) === before + 1, "paused while editing: " + (await counter()));
+    await page.keyboard.press("Escape");
+    await page.waitForFunction((n) => new RegExp(`of ${n} rows`).test(document.querySelector("#row-count").textContent), before + 2, { timeout: 8000 });
+    await page.click("#auto-refresh-btn");
+    await page.locator("#menu .m-item", { hasText: "Off" }).click();
+    assert((await page.textContent("#auto-refresh-btn")).includes("Auto"), "off");
+    const ids = [...added.result.rows, ...second.result.rows].map((r) => ({ id: r.id }));
+    assert((await api({ procedure: "delete", table: "Tag", rows: ids })).ok, "cleanup");
+    await page.click("#refresh-btn");
+    await settle(500);
+    assert((await rows()) === before, await counter());
+  });
+
   await step("export downloads every matching row as CSV and JSON", async () => {
     await go("#table=post&view=table&search=hamilton&size=10");
     // earlier steps delete rows, so read the count rather than assuming the seed's
