@@ -422,7 +422,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `count` | `tables?` | `{ [entity]: number }` |
 | `sql-schema` | none | `{ dialect, namespace }` |
 | `sql-lint` | `sql` | `{ diagnostics[] }` |
-| `insights` | `since?, limit?, includeStudio?, reset?` | `{ totalQueries, queries[] }` |
+| `insights` | `since?, limit?, includeStudio?, reset?` | `{ totalQueries, studioQueries, queries[] }` |
 | `schema-diff` | none | `{ inSync, up[], down[] }` |
 | `migrations` | none | `{ configured, migrations[] }` |
 | `db-objects` | none | `{ types[], objects[], errors[], truncated, templates }` |

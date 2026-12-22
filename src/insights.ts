@@ -30,6 +30,8 @@ export interface InsightsSnapshot {
   generatedAt: number;
   since: number;
   totalQueries: number;
+  /** Of totalQueries, those Studio ran for itself (hidden unless includeStudio). */
+  studioQueries: number;
   queries: InsightQuery[];
 }
 
@@ -113,6 +115,7 @@ export class QueryInsights {
   private groups = new Map<string, InsightQuery>();
   private since = Date.now();
   private total = 0;
+  private studioTotal = 0;
   public enabled = false;
 
   constructor(private readonly dataSource: DataSource) {}
@@ -144,6 +147,7 @@ export class QueryInsights {
     if (!shape) return;
     this.total++;
     const source = studioContext.getStore()?.studio ? "studio" : "app";
+    if (source === "studio") this.studioTotal++;
     const query = shape.query;
     const key = source + ":" + query;
     let g = this.groups.get(key);
@@ -195,12 +199,13 @@ export class QueryInsights {
         minDurationMs: Math.round((q.minDurationMs === Infinity ? 0 : q.minDurationMs) * 100) / 100,
         maxDurationMs: Math.round(q.maxDurationMs * 100) / 100,
       }));
-    return { generatedAt: Date.now(), since: this.since, totalQueries: this.total, queries };
+    return { generatedAt: Date.now(), since: this.since, totalQueries: this.total, studioQueries: this.studioTotal, queries };
   }
 
   reset() {
     this.groups.clear();
     this.total = 0;
+    this.studioTotal = 0;
     this.since = Date.now();
   }
 }

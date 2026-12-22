@@ -3506,7 +3506,13 @@
     const filter = $("#q-filter").value.trim().toLowerCase();
     const qs = snap.queries.filter((q) => !filter || q.query.toLowerCase().includes(filter) || q.tables.some((t) => t.toLowerCase().includes(filter)));
     const maxTotal = Math.max(1, ...qs.map((q) => q.duration));
-    $("#q-summary").textContent = `${snap.totalQueries.toLocaleString()} queries since ${new Date(snap.since).toLocaleTimeString()}`;
+    // say which queries the count covers: Studio's own are left out of the list unless the box is ticked
+    const studio = snap.studioQueries ?? 0, app = snap.totalQueries - studio;
+    const since = new Date(snap.since).toLocaleTimeString();
+    const n = (k, what) => `${k.toLocaleString()} ${what}${k === 1 ? "y" : "ies"}`;
+    $("#q-summary").textContent = $("#q-studio").checked
+      ? `${n(snap.totalQueries, "quer")} since ${since} (${studio.toLocaleString()} by Studio)`
+      : `${n(app, "app quer")} since ${since}${studio ? ` · ${studio.toLocaleString()} by Studio, hidden` : ""}`;
     const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`; };
     $("#q-grid").replaceChildren(
       el("thead", {}, el("tr", {}, el("th", { text: "query" }), el("th", { text: "tables" }), ...["calls", "total ms", "avg ms", "max ms", "rows"].map((h) => el("th", { class: "num", text: h })), el("th", { text: "last seen" }))),
