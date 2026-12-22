@@ -1664,6 +1664,42 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await go("#table=post&view=table");
   });
 
+  await step("row preview: binary values show their size, a picture when they are an image, and a download", async () => {
+    // the example has no binary column: the API reply is rewritten so `body` holds a PNG and raw bytes
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAC56t6BAAAAEUlEQVR4nGP4z8DwH4QZMBgAoXkL9U3EmgcAAAAASUVORK5CYII="; // 2×3 red
+    await page.route("**/api", async (route) => {
+      const req = JSON.parse(route.request().postData() || "{}");
+      if (req.procedure !== "query") return route.continue();
+      const res = await route.fetch();
+      const json = await res.json();
+      if (json.ok && json.result.rows.length > 1) {
+        json.result.rows[0].body = { $binary: png };
+        json.result.rows[1].body = { $binary: "AAECAwQ=" };
+      }
+      await route.fulfill({ response: res, json });
+    });
+    try {
+      await go("#table=post&view=table");
+      await cell(0, await colIndex("title")).click();
+      if (!(await page.locator("#row-panel").isVisible())) { await page.click("#preview-btn"); await settle(400); }
+      const body = page.locator('#rp-body .rp-field[data-col="body"]');
+      await body.locator("img.rp-img").waitFor();
+      assert(await body.locator("img.rp-img").evaluate((i) => i.complete && i.naturalWidth === 2 && i.naturalHeight === 3), "image decoded");
+      assert(/PNG 2×3/.test(await body.textContent()), await body.textContent());
+      const [dl] = await Promise.all([page.waitForEvent("download"), body.locator(".rp-download").click()]);
+      assert(dl.suggestedFilename() === "post-body.png", dl.suggestedFilename());
+      assert(!(await page.locator("#popover").isVisible()), "Download does not open the editor");
+      await page.click('#rp-head [aria-label="Next row"]');
+      await settle(300);
+      assert(/<binary 5 bytes>/.test(await body.textContent()) && (await body.locator("img").count()) === 0, "not an image: " + (await page.textContent("#rp-head")) + " " + (await body.textContent()));
+      const [dl2] = await Promise.all([page.waitForEvent("download"), body.locator(".rp-download").click()]);
+      assert(dl2.suggestedFilename() === "post-body.bin", dl2.suggestedFilename());
+      await page.click("#preview-btn"); await settle(300);
+    } finally {
+      await page.unroute("**/api");
+    }
+  });
+
   await step("the row under the pointer is highlighted, also when selected", async () => {
     await go("#table=post&view=table");
     const bg = (row) => page.locator(`#grid tbody tr[data-r="${row - 1}"] td`).evaluateAll((tds) => [...new Set(tds.map((td) => getComputedStyle(td).backgroundColor))]);

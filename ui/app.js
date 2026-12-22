@@ -1670,11 +1670,34 @@
         c.fk && v !== null && v !== undefined && dr.kind === "row"
           ? el("button", { class: "icon-btn sm", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: () => followFk(c, v) }, ico("arrow")) : null));
   }
+  /** The image type of binary data, from its first bytes (PNG, JPEG, GIF, WebP; never SVG), or null. */
+  function imageType(bytes) {
+    const at = (i, ...xs) => xs.every((x, k) => bytes[i + k] === x);
+    if (at(0, 0x89, 0x50, 0x4e, 0x47)) return "png";
+    if (at(0, 0xff, 0xd8, 0xff)) return "jpeg";
+    if (at(0, 0x47, 0x49, 0x46, 0x38)) return "gif";
+    if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return "webp";
+    return null;
+  }
+  /** Binary data in the row preview: its size, a picture when it is an image, and a download. */
+  function binaryValue(c, b64) {
+    const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+    const kind = imageType(bytes);
+    const size = bytes.length < 1024 ? plural(bytes.length, "byte") : `${(bytes.length / 1024).toFixed(bytes.length < 10240 ? 1 : 0)} KB`;
+    const label = el("span", { class: "null", text: `<binary ${size}${kind ? ", " + kind.toUpperCase() + " image" : ""}>` });
+    const name = `${T() ? T().tableName + "-" : ""}${c.name}.${kind === "jpeg" ? "jpg" : kind || "bin"}`;
+    const save = el("button", { type: "button", class: "btn sm rp-download", onclick: (e) => { e.stopPropagation(); download(name, bytes, kind ? `image/${kind}` : "application/octet-stream"); } }, ico("download"), "Download");
+    if (!kind) return el("span", { class: "v rp-binary" }, label, save);
+    const img = el("img", { class: "rp-img", alt: `${c.name} (${kind.toUpperCase()} image)`, src: `data:image/${kind};base64,${b64}` });
+    img.addEventListener("load", () => { label.textContent = `<binary ${size}, ${kind.toUpperCase()} ${img.naturalWidth}×${img.naturalHeight}>`; }, { once: true });
+    return el("span", { class: "v rp-binary" }, img, label, save);
+  }
   /** A value in full: text keeps its line breaks, JSON is indented, timestamps also show UTC. */
   function panelValue(dr, gc, v) {
     const c = gc.col;
     const note = (text) => el("span", { class: "v null", text });
     if (dr.kind === "new" && !(c.name in dr.data)) return note(gc.joined ? "(after saving)" : unsetText(c));
+    if (v && typeof v === "object" && typeof v.$binary === "string") return binaryValue(c, v.$binary);
     if (v === "") return note("(empty string)");
     const d = asDate(c, v);
     if (d) return el("span", { class: "v" }, highlight(localStamp(d)), el("span", { class: "null rp-utc", text: showUtc ? `${localStamp(d, false)} (local, ${tzLabel()})` : `${d.toISOString()} (UTC)` }));
@@ -1702,7 +1725,8 @@
   }
   function wirePanelEditing() {
     const body = $("#rp-body");
-    const keyAt = (e) => e.target.closest(".rp-edit")?.closest(".rp-field").dataset.col;
+    // a button inside a value (Download) does its own thing, not an edit
+    const keyAt = (e) => (e.target.closest("button") ? undefined : e.target.closest(".rp-edit")?.closest(".rp-field").dataset.col);
     // Not "click": pressing the mouse saves an open editor, which redraws the fields before the button is released.
     let pressed = null;
     body.addEventListener("mousedown", (e) => { pressed = e.button === 0 ? keyAt(e) : null; });
