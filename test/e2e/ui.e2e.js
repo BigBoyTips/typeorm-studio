@@ -1705,6 +1705,30 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("foreign keys: the tooltip and the row preview name the referenced row", async () => {
+    await go("#table=post&view=table");
+    const a = await colIndex("authorId");
+    const td = cell(0, a);
+    const id = (await td.textContent()).trim();
+    const name = await page.evaluate(async (id) => {
+      const res = await fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure: "query", table: "User", pageIndex: 0, pageSize: 1, filter: { kind: "FilterGroup", id: "r", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column: "id", operator: "=", value: id, after: "and" }] } }) });
+      return (await res.json()).result.rows[0].name;
+    }, id);
+    await td.hover();
+    await page.waitForFunction(([r, c]) => (document.querySelector(`#grid td[data-r="${r}"][data-c="${c}"]`).title || "").includes("→ user:"), [0, a], { timeout: 5000 });
+    assert((await td.getAttribute("title")) === `${id} → user: ${name}`, await td.getAttribute("title"));
+    await td.click();
+    if (!(await page.locator("#row-panel").isVisible())) { await page.click("#preview-btn"); await settle(400); }
+    const fk = page.locator('#rp-body .rp-field[data-col="authorId"] .rp-fk');
+    await page.waitForFunction(() => /→ user:/.test(document.querySelector('#rp-body .rp-field[data-col="authorId"] .rp-fk')?.textContent || ""), null, { timeout: 5000 });
+    assert((await fk.textContent()) === `→ user: ${name}`, await fk.textContent());
+    await page.click("#preview-btn"); await settle(300);
+    await openView("console"); await settle(400);
+    const sqls = await page.$$eval(".op-q .box", (bs) => bs.map((b) => b.textContent));
+    assert(sqls.length > 0 && !sqls.some((q) => /FROM "user"/i.test(q)), "lookups stay out of the Console: " + sqls.join(" | "));
+    await go("#table=post&view=table");
+  });
+
   await step("the row under the pointer is highlighted, also when selected", async () => {
     await go("#table=post&view=table");
     const bg = (row) => page.locator(`#grid tbody tr[data-r="${row - 1}"] td`).evaluateAll((tds) => [...new Set(tds.map((td) => getComputedStyle(td).backgroundColor))]);
