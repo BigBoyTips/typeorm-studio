@@ -415,6 +415,26 @@
   }
   /** A boolean cell's value is true: a real true or 1, or text the server reads as true (TRUE, yes, on…, staged by a paste or import). */
   const isTrue = (v) => v === true || v === 1 || (typeof v === "string" && /^\s*(true|t|1|yes|y|on)\s*$/i.test(v));
+  /*
+   * Columns the entity marks `select: false` (password hashes, tokens) show dots, so they aren't
+   * on screen by accident. The eye in the header shows them, until the page is reloaded.
+   */
+  const MASK = "••••••";
+  const revealed = new Set();
+  const maskKey = (c) => `${S.table}.${c.name}`;
+  const masked = (c, v) => !!c?.isMasked && v !== null && v !== undefined && !revealed.has(maskKey(c));
+  function toggleReveal(c) {
+    const k = maskKey(c);
+    if (!revealed.delete(k)) revealed.add(k);
+    renderGrid();
+  }
+  function revealButton(c) {
+    if (!c.isMasked) return null;
+    const on = revealed.has(maskKey(c));
+    const label = `${on ? "Hide" : "Show"} the values of ${c.name}`;
+    return el("button", { class: on ? "on" : "", title: on ? label : `${label} (select: false in the entity)`, "aria-label": label, "aria-pressed": String(on), "data-act": "reveal", onclick: (e) => { e.stopPropagation(); toggleReveal(c); } }, ico("eye"));
+  }
+  const maskNote = () => el("span", { class: "null", title: "Hidden: select: false in the entity", "aria-label": "hidden value", role: "img", text: MASK });
   function format(c, v) {
     if (v === null || v === undefined) return el("span", { class: "null", text: "NULL" });
     const d = asDate(c, v);
@@ -1042,7 +1062,8 @@
             sortMark(si),
             el("span", { class: "name" + (c.comment ? " noted" : ""), text: c.name }),
             el("span", { class: "type", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }),
-            el("span", { class: "hctl" + (pinned || sorted ? " on" : "") },
+            el("span", { class: "hctl" + (pinned || sorted ? " on" : c.isMasked ? " on eye-only" : "") },
+              revealButton(c),
               el("button", { class: "stats", title: "Values in this column", "aria-label": `Values in ${c.name}`, onclick: (e) => { e.stopPropagation(); openColumnStats(c, e.currentTarget.closest("th")); } }, ico("activity")),
               el("button", { class: pinned ? "on" : "", title: pinned ? "Unpin column" : "Pin column", "aria-label": pinned ? "Unpin column" : "Pin column", onclick: (e) => { e.stopPropagation(); togglePin(gc.key); } }, ico("pin")),
               el("button", { class: sorted ? "on" : "", title: "Sort (Shift: add to sort)", "aria-label": sorted === "asc" ? "Sort descending" : sorted === "desc" ? "Clear sort" : "Sort ascending", onclick: (e) => { e.stopPropagation(); toggleSort(c.name, e.shiftKey); } }, ico(sorted === "asc" ? "down" : "up"))),
@@ -1208,7 +1229,8 @@
         sortMark(si),
         el("span", { class: "name" }, el("span", { class: "via", text: c.joined.path + "." }), c.joined.column),
         el("span", { class: "type", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }),
-        el("span", { class: "hctl" + (pinned || sorted ? " on" : "") },
+        el("span", { class: "hctl" + (pinned || sorted ? " on" : c.isMasked ? " on eye-only" : "") },
+          revealButton(c),
           el("button", { class: pinned ? "on" : "", title: pinned ? "Unpin column" : "Pin column", "aria-label": pinned ? "Unpin column" : "Pin column", onclick: (e) => { e.stopPropagation(); togglePin(gc.key); } }, ico("pin")),
           el("button", { class: sorted ? "on" : "", title: "Sort (Shift: add to sort)", "aria-label": sorted === "asc" ? "Sort descending" : sorted === "desc" ? "Clear sort" : "Sort ascending", onclick: (e) => { e.stopPropagation(); toggleSort(c.name, e.shiftKey); } }, ico(sorted === "asc" ? "down" : "up")),
           el("button", { title: "Remove joined column", "aria-label": `Remove joined column ${c.name}`, onclick: (e) => { e.stopPropagation(); setJoins(joinKeys().filter((k) => k !== c.name)); } }, ico("x")))),
@@ -1374,9 +1396,9 @@
     if (gc.joined && dr.kind === "new") content = "";
     else if (dr.kind === "new" && !set) content = unsetText(c);
     else if (typeof v === "string" && ID_LIKE.test(v) && !(S.search && v.toLowerCase().includes(S.search.toLowerCase()))) content = idText(v);
-    else content = format(c, v);
+    else content = masked(c, v) ? maskNote() : format(c, v);
     if (c.fk && v !== null && v !== undefined && dr.kind === "row") {
-      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("a", { class: "go fk-go", "data-act": "fk", href: fkLink(c, v), title: `Open ${c.fk.entity} where ${c.fk.column} = ${v} (Ctrl/Cmd+click: new tab) (${MOD_KEY}+Enter)`, "aria-label": `Open referenced ${c.fk.entity}` }, ico("arrow"))));
+      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("a", { class: "go fk-go", "data-act": "fk", href: fkLink(c, v), title: `Open ${c.fk.entity} where ${c.fk.column} = ${masked(c, v) ? MASK : v} (Ctrl/Cmd+click: new tab) (${MOD_KEY}+Enter)`, "aria-label": `Open referenced ${c.fk.entity}` }, ico("arrow"))));
     } else td.append(content);
     return td;
   }
@@ -1497,6 +1519,7 @@
       const { dr, gc } = at(td);
       if (!dr || !gc || !gc.col) return;
       const v = cellValue(dr, gc.col.name);
+      if (masked(gc.col, v)) return;
       const d = asDate(gc.col, v);
       td.title = d ? bothZones(d) : asText(v, gc.col).slice(0, 400);
       if (gc.col.fk && dr.kind === "row" && v !== null && v !== undefined) {
@@ -1777,7 +1800,7 @@
           ? el("div", { class: "rp-val rp-edit", role: "button", tabindex: "0", title: "Click to edit" }, el("span", { class: "sr-only", text: `Edit ${c.name}: ` }), panelValue(dr, gc, v))
           : el("div", { class: "rp-val" }, panelValue(dr, gc, v)),
         c.fk && v !== null && v !== undefined && dr.kind === "row"
-          ? el("a", { class: "icon-btn sm", href: fkLink(c, v), title: `Open ${c.fk.entity} where ${c.fk.column} = ${v} (Ctrl/Cmd+click: new tab)`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: (e) => { if (newTabClick(e)) return; e.preventDefault(); followFk(c, v); } }, ico("arrow")) : null));
+          ? el("a", { class: "icon-btn sm", href: fkLink(c, v), title: `Open ${c.fk.entity} where ${c.fk.column} = ${masked(c, v) ? MASK : v} (Ctrl/Cmd+click: new tab)`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: (e) => { if (newTabClick(e)) return; e.preventDefault(); followFk(c, v); } }, ico("arrow")) : null));
   }
   /** The image type of binary data, from its first bytes (PNG, JPEG, GIF, WebP; never SVG), or null. */
   function imageType(bytes) {
@@ -1807,6 +1830,7 @@
     const note = (text) => el("span", { class: "v null", text });
     if (dr.kind === "new" && !(c.name in dr.data)) return note(gc.joined ? "(after saving)" : unsetText(c));
     if (v && typeof v === "object" && typeof v.$binary === "string") return binaryValue(c, v.$binary);
+    if (masked(c, v)) return maskNote();
     if (v === "") return note("(empty string)");
     const d = asDate(c, v);
     if (d) return el("span", { class: "v" }, highlight(localStamp(d)), el("span", { class: "null rp-utc", text: showUtc ? `${localStamp(d, false)} (local, ${tzLabel()})` : `${d.toISOString()} (UTC)` }));

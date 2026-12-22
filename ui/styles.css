@@ -308,6 +308,8 @@ pre, code { font-family: inherit; }
 #grid th .sort-n { margin-left: 1px; font-size: 10px; font-weight: 700; color: var(--accent-text); font-variant-numeric: tabular-nums; }
 #grid th .hctl { margin-left: auto; display: none; align-items: center; gap: 0; border: 1px solid var(--border-2); border-radius: 8px; background: var(--bg); padding: 1px 3px; }
 #grid th:hover .hctl, #grid th:focus-within .hctl, #grid th .hctl.on { display: inline-flex; }
+/* a masked column's eye is always there; pin and sort join it on hover, as in other columns */
+#grid th:not(:hover, :focus-within) .hctl.eye-only button:not([data-act="reveal"]) { display: none !important; }
 #grid th .hctl button { border: 0; background: transparent; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); cursor: pointer; border-radius: 6px; }
 #grid th .hctl button:hover { color: var(--fg); background: var(--bg-3); }
 #grid th .hctl button.on { color: var(--accent-text); }

@@ -154,6 +154,8 @@ All notable changes to this project are listed here. The format follows
 - **CREATE TABLE** in the table details (table info panel and Visualizer): the
   statement TypeORM would run for the entity, in the database's dialect, with its
   indexes and foreign keys. Copy it, or open it in the SQL view.
+- Columns marked `select: false`, such as password hashes, are masked in the table
+  view until you click the eye in their header.
 - The test suite runs on MariaDB and SQL Server in CI too, and so does the browser
   test.
 - **Roll back when done** runs a procedure or function in a transaction that is
