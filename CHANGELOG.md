@@ -359,6 +359,8 @@ All notable changes to this project are listed here. The format follows
   reported success and saved nothing. Filtering by such a value found nothing either. Studio
   now matches the millisecond it shows, and refuses to guess when two rows share it.
 - Rows copied as SQL keep the microseconds of their dates.
+- **SQL Server decimals and money** with more than about 15 digits were shown rounded, and a
+  typed value was stored rounded. Every digit is now read and saved.
 
 ## [2.2.2] - 2026-12-20
 
