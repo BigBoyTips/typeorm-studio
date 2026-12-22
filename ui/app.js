@@ -3822,7 +3822,7 @@
       if (c.group === "boolean") return Math.random() < 0.5;
       if (c.group === "datetime") {
         const d = new Date(Date.now() - int(0, 365 * 24 * 3600) * 1000);
-        return c.type === "date" ? d.toISOString().slice(0, 10) : /^time/.test(c.type) ? d.toISOString().slice(11, 19) : d.toISOString();
+        return c.type === "date" ? d.toISOString().slice(0, 10) : d.toISOString();
       }
       if (c.group === "numeric") {
         if (/decimal|numeric|money|float|double|real/.test(`${c.type} ${c.dbType || ""}`)) return (Math.random() * 1000).toFixed(2);

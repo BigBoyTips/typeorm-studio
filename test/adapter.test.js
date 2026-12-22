@@ -2838,3 +2838,39 @@ test("table-ddl: CREATE TABLE with foreign keys in the database's dialect, nothi
   assert.equal((await call({ procedure: "count", tables: ["Book"] })).Book, before);
   await assert.rejects(call({ procedure: "table-ddl", table: "Nope" }), /Unknown entity/);
 });
+
+test("a column typed by the property (`@Column() at: Date`) keeps its time, and filters by day", async () => {
+  const Visit = new EntitySchema({ name: "StudioVisit", tableName: "studio_visit", columns: { id: { type: Number, primary: true }, at: { type: Date, nullable: true } } });
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [Visit] });
+  await own.initialize();
+  try {
+    await own.query("DROP TABLE IF EXISTS studio_visit");
+    await own.synchronize();
+    const run = async (req) => {
+      const r = await createStudioDispatcher(own)(req);
+      if (!r.ok) throw new Error(r.error.message);
+      return r.result;
+    };
+    const repo = own.getRepository("StudioVisit");
+    await repo.insert([{ id: 1, at: new Date(2026, 0, 5, 13, 30) }, { id: 2, at: new Date(2026, 0, 6, 0, 0) }, { id: 3, at: null }, { id: 4, at: new Date(2026, 0, 8, 9, 0) }]);
+    const at = (await run({ procedure: "introspect" })).tables[0].columns.find((c) => c.name === "at");
+    assert.equal(at.group, "datetime");
+    assert.notEqual(at.type, "date", "the UI would edit it without a time");
+
+    const later = new Date(2026, 0, 5, 14, 45, 30);
+    await run({ procedure: "update", table: "StudioVisit", updates: [{ row: { id: 1 }, changes: { at: later.toISOString() } }] });
+    assert.equal(new Date((await repo.findOneBy({ id: 1 })).at).getTime(), later.getTime());
+
+    const ids = async (operator, value) => (await run({ procedure: "query", table: "StudioVisit", pageIndex: 0, pageSize: 10, sortOrder: [{ column: "id", direction: "asc" }], filter: g([f("at", operator, value)]) })).rows.map((r) => r.id);
+    assert.deepEqual(await ids("=", "2026-01-05"), [1]);
+    assert.deepEqual(await ids(">", "2026-01-05"), [2, 4]);
+    assert.deepEqual(await ids("between", "2026-01-05..2026-01-06"), [1, 2]);
+    assert.deepEqual(await ids("in", "2026-01-05, 2026-01-08"), [1, 4]);
+    assert.deepEqual(await ids("not in", "2026-01-05, 2026-01-08"), [2, 3]);
+    assert.deepEqual(await ids("in", ["2026-01-05", new Date(2026, 0, 6).toISOString()]), [1, 2], "a day and a moment");
+    assert.deepEqual(await ids("in", "today"), []);
+  } finally {
+    await own.query("DROP TABLE IF EXISTS studio_visit");
+    await own.destroy();
+  }
+});

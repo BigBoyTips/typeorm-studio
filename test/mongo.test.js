@@ -551,3 +551,12 @@ test("column-stats aggregates a field under the filter", { skip }, async () => {
   const meta = await call({ procedure: "column-stats", table: "Book", column: "meta" });
   assert.deepEqual([meta.nulls, meta.distinct, meta.top], [29, null, []]);
 });
+
+test("\"is one of\" takes whole days", { skip }, async () => {
+  const query = (operator, value) => call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 100, filter: { kind: "FilterGroup", id: "root", after: "and", filters: [f("created", operator, value)] } });
+  assert.equal((await query("in", "today, yesterday")).filteredRowCount + (await query("not in", "today, yesterday")).filteredRowCount, 30);
+  assert.ok((await query("in", "today, yesterday")).filteredRowCount > 0);
+  assert.equal((await query("in", "2001-02-03")).filteredRowCount, 0);
+  const one = (await query("in", "today, yesterday")).rows[0].created;
+  assert.ok((await query("in", ["2001-02-03", one])).filteredRowCount > 0, "a day and a moment");
+});

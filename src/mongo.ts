@@ -494,6 +494,15 @@ export class MongoStudioAdapter {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         // On an array field $in / $nin test its elements, so each item is an element, not a whole array.
         const item = typeName(c) === "array" ? (v: unknown) => this.element(v) : (v: unknown) => this.persist(c, this.coerce(c, relative(v)));
+        const days = list.map((v) => (typeName(c) === "array" ? undefined : wholeDay({ name: "datetime", group: this.group(c) }, relativeDay(v) ?? v)));
+        if (days.some(Boolean)) {
+          // as with "=": a date is that whole day
+          const any = [
+            ...days.flatMap((d) => (d ? [{ [path]: { $gte: d.start, $lt: d.end } }] : [])),
+            { [path]: { $in: list.filter((_, i) => !days[i]).map(item) } },
+          ];
+          return { [f.operator === "in" ? "$or" : "$nor"]: any };
+        }
         // $nin also matches documents where the field is null or missing, like the SQL adapter
         return { [path]: { [f.operator === "in" ? "$in" : "$nin"]: list.map(item) } };
       }

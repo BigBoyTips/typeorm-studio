@@ -427,6 +427,11 @@ All notable changes to this project are listed here. The format follows
   comma, was refused. In a file that isn't UTF-8 every accented letter became `�`, and was saved like that.
   UTF-16 files ("Unicode Text") work too.
 - SQL files in UTF-16, the default of SQL Server Management Studio, open instead of being "not a text file".
+- **A column written as `@Column() at: Date` keeps its time.** Studio took it for a day without a time: saving
+  an edit or a new row stored midnight, and filters by day missed rows. Columns with a type of their own
+  (`@Column({ type: "timestamp" })`, `@CreateDateColumn()`) were not affected. `Buffer` columns written the
+  same way are shown and edited as bytes.
+- "Is one of" and "Is not one of" take whole days (`2026-01-05`, `today`) on a date and time, as "equals" does.
 
 ## [2.2.2] - 2026-12-20
 

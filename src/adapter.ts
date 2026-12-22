@@ -279,6 +279,15 @@ function schemaClasses(): { Table: typeof OwnTable; TableForeignKey: typeof OwnT
 
 export function typeName(column: ColumnMetadata): string {
   const t = column.type as unknown;
+  // `@Column() at: Date` is the database's datetime or timestamp, not its "date", which has no time of day
+  if (t === Date || t === Buffer) {
+    const of = column.entityMetadata as unknown as { dataSource?: DataSource; connection?: DataSource } | undefined;
+    try {
+      return String((of?.dataSource ?? of?.connection)!.driver.normalizeType(column)).toLowerCase();
+    } catch {
+      return t === Date ? "datetime" : "blob"; // MongoDB has no types to name
+    }
+  }
   if (typeof t === "function") return (t as { name: string }).name.toLowerCase();
   return String(t).toLowerCase();
 }
@@ -771,10 +780,13 @@ export class TypeormStudioAdapter {
           const all = Object.keys(params).map((k) => this.wktParameter(col, k)).join(", ");
           return [not ? `${ref} IS NULL OR ${this.comparable(cr)} NOT IN (${all})` : `${this.comparable(cr)} IN (${all})`, params];
         }
-        const spans = list.map((v) => this.millisecond(col, this.coerce(col, this.relative(col, v))));
-        if (spans.length && spans.every(Boolean)) {
-          const params = Object.fromEntries(spans.flatMap((s, i) => [[`${p}a${i}`, this.persist(col, s!.start)], [`${p}b${i}`, this.persist(col, s!.end)]]));
-          const any = spans.map((_, i) => `${ref} >= :${p}a${i} AND ${ref} < :${p}b${i}`).join(" OR ");
+        // as with "=": a date on a datetime column is that whole day, and a moment its millisecond
+        const spans = list.map((v) => wholeDay(columnType(col), relativeDay(v) ?? v) ?? this.millisecond(col, this.coerce(col, this.relative(col, v))));
+        if (spans.some(Boolean)) {
+          const params = Object.fromEntries(spans.flatMap((s, i) => s
+            ? [[`${p}a${i}`, this.persist(col, s.start)], [`${p}b${i}`, this.persist(col, s.end)]]
+            : [[`${p}a${i}`, this.persist(col, this.coerce(col, this.relative(col, list[i])))]]));
+          const any = spans.map((s, i) => (s ? `${ref} >= :${p}a${i} AND ${ref} < :${p}b${i}` : `${ref} = :${p}a${i}`)).join(" OR ");
           return [not ? `${ref} IS NULL OR NOT (${any})` : any, params];
         }
         const params = { [p]: list.map((v) => this.persist(col, this.coerce(col, this.relative(col, v)))) };
