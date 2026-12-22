@@ -2603,13 +2603,25 @@
 
   /* ---------- export & import ---------- */
   const IMPORT_MAX_ROWS = 5000;
+  /** The data columns the grid shows, in its order (pinned first); the export's "visible columns only". */
+  const visibleDataColumns = () => gridColumns().filter((g) => g.col).map((g) => g.col.name);
   function openExportMenu() {
     const m = $("#menu");
     const what = S.filter.filters.length || S.search ? `${plural(S.total, "matching row")}` : `all ${plural(S.total, "row")}`;
+    const shown = visibleDataColumns().length;
+    const hidden = dataColumns().length - shown;
+    // offered only while columns are hidden; the choice is remembered
+    const visibleOnly = hidden > 0 && store.get("export-visible", false);
+    const item = (format, label, file, hint) =>
+      el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable(format, { visibleOnly }); } }, ico("download"), el("span", { text: label }), el("span", { class: "hint", text: hint || file }));
     m.replaceChildren(el("div", { class: "m-items" },
       el("div", { class: "m-group", text: `Export ${what}` }),
-      el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable("csv"); } }, ico("download"), el("span", { text: "CSV" }), el("span", { class: "hint", text: `${T().tableName}.csv` })),
-      el("button", { class: "m-item", onclick: () => { closeFloating(); exportTable("json"); } }, ico("download"), el("span", { text: "JSON" }), el("span", { class: "hint", text: `${T().tableName}.json` })),
+      item("csv", "CSV", `${T().tableName}.csv`),
+      item("excel", "CSV for Excel", null, "keeps accents and emoji"),
+      item("json", "JSON", `${T().tableName}.json`),
+      hidden > 0 ? el("label", { class: "m-item m-check", title: `${plural(hidden, "column")} hidden in the grid` },
+        el("input", { type: "checkbox", id: "export-visible", checked: visibleOnly, onchange: (e) => { store.set("export-visible", e.target.checked); openExportMenu(); } }),
+        el("span", { text: `Only the ${plural(shown, "visible column")}` })) : null,
       isMongo() ? null : el("div", { class: "m-sep" }),
       isMongo() ? null : el("button", { class: "m-item", id: "find-code-item", onclick: showFindCode }, ico("code"), el("span", { text: "TypeORM find() code" }), el("span", { class: "hint", text: "this view" }))));
     floatingOnClose = null;
@@ -2767,19 +2779,21 @@
     f.click();
   }
   /** Downloads every row of the current view (filters, search and sort applied), with all columns. */
-  async function exportTable(format) {
+  async function exportTable(format, { visibleOnly = false } = {}) {
     const t = T();
     const btn = $("#export-btn");
     btn.disabled = true;
     try {
       const joins = joinKeys();
       const r = await call("export", { table: t.id, sortOrder: S.sort, filter: S.filter, search: S.search || undefined, joins: joins.length ? joins : undefined });
-      const cols = dataColumns().map((c) => c.name).filter((c) => r.columns.includes(c));
+      const cols = (visibleOnly ? visibleDataColumns() : dataColumns().map((c) => c.name)).filter((c) => r.columns.includes(c));
       const objs = r.rows.map((row) => Object.fromEntries(cols.map((c) => [c, row[c] ?? null])));
       if (format === "json") download(`${t.tableName}.json`, JSON.stringify(objs, null, 2), "application/json");
+      // Excel reads a CSV without a byte-order mark in the system's legacy code page, which garbles é, ß, 日本…
+      else if (format === "excel") download(`${t.tableName}.csv`, "\uFEFF" + toCsv(cols, objs, true), "text/csv;charset=utf-8");
       else download(`${t.tableName}.csv`, toCsv(cols, objs, true), "text/csv");
       if (r.truncated) toast(`Exported the first ${r.rows.length.toLocaleString()} of ${r.total.toLocaleString()} rows, the export limit. Add filters to export the rest.`, true);
-      else toast(`Exported ${plural(r.rows.length, "row")} as ${format.toUpperCase()}${hasPending() ? " (unsaved edits not included)" : ""}`);
+      else toast(`Exported ${plural(r.rows.length, "row")}${visibleOnly ? ` × ${plural(cols.length, "column")}` : ""} as ${format === "excel" ? "CSV for Excel" : format.toUpperCase()}${hasPending() ? " (unsaved edits not included)" : ""}`);
     } catch (e) {
       toast(e.message, true);
     } finally {

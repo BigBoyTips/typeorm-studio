@@ -943,6 +943,37 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(json.name === "post.json" && rows.length === n && "title" in rows[0], `${json.name} ${rows.length}`);
   });
 
+  await step("export: CSV for Excel starts with a byte-order mark; visible columns only, when some are hidden", async () => {
+    await go("#table=post&view=table");
+    const grab = async (label) => {
+      await page.click("#export-btn");
+      const [dl] = await Promise.all([page.waitForEvent("download"), page.locator("#menu .m-item", { hasText: label }).click()]);
+      return fs.readFileSync(await dl.path());
+    };
+    await page.click("#export-btn");
+    assert(!(await page.locator("#export-visible").count()), "no column choice while every column shows");
+    await page.keyboard.press("Escape");
+    const excel = await grab("CSV for Excel");
+    assert(excel.subarray(0, 3).toString("hex") === "efbbbf", "BOM");
+    assert(excel.toString("utf8").slice(1).startsWith("id,authorId,body,"), excel.toString("utf8").slice(0, 40));
+    // hide two columns
+    await page.evaluate(() => localStorage.setItem("typeorm-studio:hidden", JSON.stringify({ Post: ["body", "createdAt"] })));
+    await page.reload();
+    await page.waitForSelector("#grid td[data-r]");
+    await page.click("#export-btn");
+    assert(/Only the \d+ visible columns/.test(await page.textContent('label:has(#export-visible)')), "offered");
+    await page.check("#export-visible");
+    await page.keyboard.press("Escape");
+    const json = JSON.parse((await grab("post.json")).toString());
+    assert(!("body" in json[0]) && !("createdAt" in json[0]) && "title" in json[0], Object.keys(json[0]).join(","));
+    const csv = (await grab("post.csv")).toString();
+    assert(!csv.split("\n")[0].includes("body"), csv.split("\n")[0]);
+    // put things back
+    await page.evaluate(() => { localStorage.removeItem("typeorm-studio:hidden"); localStorage.removeItem("typeorm-studio:export-visible"); });
+    await page.reload();
+    await page.waitForSelector("#grid td[data-r]");
+  });
+
   await step("exported CSV files neutralise spreadsheet formulas; JSON keeps values exact", async () => {
     await go("#table=tag&view=table");
     const lc = await colIndex("label");
