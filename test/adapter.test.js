@@ -369,6 +369,40 @@ test("boolean and date filters use the driver's storage format", async () => {
   assert.equal(future.filteredRowCount, 0);
 });
 
+test("timestamps are compared to the millisecond", async () => {
+  const Moment = new EntitySchema({
+    name: "StudioMoment",
+    tableName: "studio_moment",
+    columns: {
+      id: { type: Number, primary: true },
+      at: { type: { sqlite: "datetime", postgres: "timestamptz", mysql: "datetime", mariadb: "datetime", mssql: "datetime2" }[DB], ...(/mysql|mariadb/.test(DB) ? { precision: 3 } : {}) },
+      ...(DB === "mssql" ? { zoned: { type: "datetimeoffset", precision: 3 } } : {}),
+    },
+  });
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [Moment], synchronize: true });
+  await own.initialize();
+  try {
+    const at = ["2026-01-31T23:59:59.998Z", "2026-01-31T23:59:59.999Z", "2026-02-01T00:00:00.000Z"];
+    await own.getRepository("StudioMoment").save(at.map((x, i) => ({ id: i + 1, at: new Date(x), ...(DB === "mssql" ? { zoned: new Date(x) } : {}) })));
+    const run = createStudioDispatcher(own);
+    for (const column of DB === "mssql" ? ["at", "zoned"] : ["at"]) {
+      for (const [op, value, want] of [["=", at[1], [2]], ["!=", at[1], [1, 3]], ["<", at[1], [1]], [">", at[1], [3]], ["<=", at[1], [1, 2]], ["in", [at[1], at[2]], [2, 3]], ["not in", [at[1]], [1, 3]], ["between", `${at[1]}..${at[1]}`, [2]]]) {
+        const req = { table: "StudioMoment", pageIndex: 0, pageSize: 10, sortOrder: [{ column: "id", direction: "asc" }], filter: g([f(column, op, value)]) };
+        const r = await run({ procedure: "query", ...req });
+        assert.ok(r.ok, r.error?.message);
+        assert.deepEqual(r.result.rows.map((x) => x.id), want, `${column} ${op} ${value}`);
+        // the same page written out as SQL gives the same rows
+        const { result } = await run({ procedure: "view-sql", ...req });
+        assert.doesNotMatch(result.sql, /MssqlParameter|\[object/);
+        if (DB === "mssql") assert.deepEqual((await own.query(result.sql)).map((x) => x.id), want, result.sql);
+      }
+    }
+  } finally {
+    await own.query("DROP TABLE studio_moment");
+    await own.destroy();
+  }
+});
+
 test("a date on a datetime column means that whole local day", async () => {
   const n = async (op, value) => (await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 50, filter: g([f("created", op, value)]) })).filteredRowCount;
   const first = (await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 1, sortOrder: [{ column: "created", direction: "asc" }] })).rows[0];

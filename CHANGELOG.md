@@ -242,6 +242,12 @@ All notable changes to this project are listed here. The format follows
   array's elements.
 - The CLI finds a data source exported with `module.exports = new DataSource(…)`.
   Before, it said the file "does not export a DataSource".
+- SQL Server: filters on `datetime2` and `datetimeoffset` columns compare to the
+  millisecond. The value was sent as `datetime`, which rounds to 1/300 s, so
+  `23:59:59.999` meant the next day.
+- MongoDB: `!=` leaves out documents where the field is null or missing, as on
+  the SQL databases and as `!=` with a plain date already did. *Is not one of*
+  still keeps them.
 
 ## [2.2.2] - 2026-12-20
 
