@@ -2469,7 +2469,7 @@
       }
       // a date with a part missing reads as empty, which would be saved as NULL
       if (c.group === "datetime") return input.validity.badInput ? `Enter the whole date${c.type === "date" ? "" : " and time"}, or clear all of it` : "";
-      if (c.group === "numeric" && !c.isArray) {
+      if (c.group === "numeric" && !c.isArray && !c.hasTransformer) {
         if (!raw) return c.nullable || dr.kind === "new" ? "" : "Enter a number";
         if (!/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(raw)) return `“${raw}” is not a number`;
         if ((INT_TYPE.test(c.type) || INT_TYPE.test(c.dbType || "")) && !/^[-+]?\d+$/.test(raw)) return "Enter a whole number";
@@ -3469,6 +3469,15 @@
     const lit = (c, v) => {
       if (v === null || v === undefined) return "null";
       const s = String(v).trim();
+      if (c.hasTransformer) {
+        // the entity's value, as the rows on the page show it
+        const like = S.rows.map((r) => r[c.name]).find((x) => x !== null && x !== undefined);
+        const kind = typeof like === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(like) ? "date" : typeof like;
+        if (kind === "boolean" && /^(true|false)$/i.test(s)) return s.toLowerCase();
+        if (kind === "date" && !Number.isNaN(momentOf(s).getTime())) return `new Date("${momentOf(s).toISOString()}")`;
+        if (kind === "object" || kind === "number") { try { return JSON.stringify(JSON.parse(s)); } catch { /* as text */ } }
+        if (kind !== "undefined") return JSON.stringify(String(v));
+      }
       if (c.group === "numeric" && /^-?\d+(\.\d+)?$/.test(s) && !/bigint|int8|decimal|numeric|money/.test(`${c.type} ${c.dbType || ""}`)) return String(Number(s));
       if (c.group === "boolean") return String(v === true || s === "true" || s === "1");
       if (c.group === "datetime") return moment(c, s).at;
@@ -3905,6 +3914,12 @@
       refKeys[c.name] = r.rows.map((row) => row[c.fk.column]).filter((v) => v !== null && v !== undefined);
       if (!refKeys[c.name].length && !c.nullable) throw new Error(`${c.fk.entity} has no rows for ${c.name} to point to. Add one first.`);
     }
+    // a transformer shows a type of its own: its columns get values that other rows have, unless those are text
+    const shown = {};
+    if (cols.some((c) => c.hasTransformer)) {
+      const { rows } = await call("query", { table: t.id, pageIndex: 0, pageSize: 200, count: false });
+      for (const c of cols.filter((x) => x.hasTransformer)) shown[c.name] = rows.map((r) => r[c.name]).filter((v) => v !== null && v !== undefined);
+    }
     const fit = (c, s) => (c.length && /^\d+$/.test(c.length) ? String(s).slice(0, Number(c.length)) : s);
     // A one-to-one key can point at each row once: leave a nullable one empty, and give a
     // required one keys in turn (rows already linked can still collide on save).
@@ -3942,6 +3957,11 @@
       }
     };
     const value = (c, i) => {
+      if (c.hasTransformer) {
+        if (!shown[c.name].length && c.nullable) return null;
+        const like = shown[c.name].length ? pick(shown[c.name]) : "";
+        if (typeof like !== "string") return typeof like === "object" ? JSON.stringify(like) : String(like);
+      }
       if (c.fk && oneToOne(c)) return c.nullable ? null : refKeys[c.name][i % refKeys[c.name].length];
       if (c.fk) return refKeys[c.name].length ? pick(refKeys[c.name]) : null;
       if (c.isArray && c.type !== "array") {

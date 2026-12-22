@@ -31,6 +31,7 @@ import { endSession, mssqlSession } from "./session";
 import { intervalText, mssqlTable, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
+import { readTransformed } from "./transformed";
 import { dayStart, readMoment } from "./zone";
 
 export class StudioError extends Error {
@@ -530,6 +531,7 @@ export class TypeormStudioAdapter {
       isInsertable: c.isInsert && !c.generatedType && !rowVersion,
       isUpdatable: c.isUpdate && !c.generatedType && !rowVersion,
       isMasked: !c.isSelect,
+      ...(c.transformer ? { hasTransformer: true } : {}),
       defaultValue: stringifyDefault(c.default),
       enumValues: (c.enum ?? []).map(String),
       length: c.length ? String(c.length) : null,
@@ -1437,6 +1439,7 @@ export class TypeormStudioAdapter {
       const each = (x: unknown): unknown => (x === null ? null : Array.isArray(x) ? x.map(each) : typeof x === "string" && isExactMoment(x) ? x : this.coerceValue(c, x));
       return list.map(each);
     }
+    if (c.transformer && typeof v === "string" && columnType(c).group !== "json") return readTransformed(c, v, (x) => this.coerceValue(c, x));
     return this.coerceValue(c, v);
   }
 

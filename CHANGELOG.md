@@ -455,6 +455,11 @@ All notable changes to this project are listed here. The format follows
   browser, or with "Show times in UTC", `= 2026-01-31` and `today` meant the server's day, so rows were missing and
   others were there that read February 1. A pasted or imported time without a zone was off by the difference too.
   Requests can say their zone with `timeZone`.
+- **Columns with a `transformer` save and find what you typed.** The text you typed went to the transformer as it
+  was: `false` in a column that keeps true and false as `Y` and `N` saved `Y`, and `{"x":1,"y":2}` for an object
+  kept as `1,2` saved `undefined,undefined`. Filters on them found nothing, or the other rows. The text is read as
+  the kind of value that the transformer shows, and refused if it can't be one.
+- On MongoDB, where TypeORM leaves transformers out, Studio does too: it showed values that the application doesn't.
 
 ## [2.2.2] - 2026-12-20
 

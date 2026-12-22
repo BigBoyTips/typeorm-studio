@@ -3059,3 +3059,113 @@ test("dates in a request's zone, also where the clock changes", () => {
     assert.ok(Date.now() - began < 1000);
   });
 });
+
+test("text for a column with a transformer is read as what the transformer shows", () => {
+  const { readTransformed } = require("../dist/transformed");
+  const { inZone } = require("../dist/zone");
+  const { StudioError } = require("../dist/adapter");
+  const number = (v) => {
+    if (Number.isNaN(Number(v))) throw new StudioError(`"${v}" is not a number (c)`);
+    return Number(v);
+  };
+  const stored = (transformer, text, read = (v) => v) => {
+    const x = readTransformed({ transformer, databasePath: "c" }, text, read);
+    return [].concat(transformer).reduce((v, t) => t.to(v), x);
+  };
+  const yn = { to: (v) => (v ? "Y" : "N"), from: (v) => v === "Y" };
+  assert.deepEqual(["true", "false", "FALSE", "1", "0", "Y", "N"].map((t) => stored(yn, t)), ["Y", "N", "N", "Y", "N", "Y", "N"]);
+  assert.throws(() => stored(yn, "maybe"), /"maybe" is not a value of c, which is true or false/);
+  const list = { to: (v) => v.join(";"), from: (v) => v.split(";") };
+  assert.equal(stored(list, '["a","b"]'), "a;b");
+  assert.equal(stored(list, "a;b"), "a;b");
+  class Point { constructor(x, y) { this.x = x; this.y = y; } }
+  const point = { to: (p) => `${p.x},${p.y}`, from: (v) => new Point(...v.split(",").map(Number)) };
+  assert.equal(stored(point, '{ "y": 2, "x": 1 }'), "1,2");
+  assert.equal(stored(point, "1,2"), "1,2", "as it is stored");
+  for (const text of ["here", "[1]", "1"]) assert.throws(() => stored(point, text), /is not a value of c, which is an object/);
+  const json = { to: (v) => JSON.stringify(v), from: (v) => JSON.parse(v) };
+  assert.equal(stored(json, '{"a": 1}'), '{"a":1}');
+  assert.equal(stored(json, "text"), '"text"');
+  assert.equal(stored([json, { to: (v) => Buffer.from(v).toString("base64"), from: (v) => Buffer.from(v, "base64").toString() }], "[1]"), Buffer.from("[1]").toString("base64"), "several, in order");
+  // text stays text, whatever it looks like
+  const same = { to: (v) => v, from: (v) => v };
+  const trim = { to: (v) => (typeof v === "string" ? v.trim() : v), from: (v) => v };
+  const lower = { to: (v) => v.toLowerCase(), from: (v) => v };
+  const hash = { to: (v) => `#${v.length}`, from: (v) => v };
+  for (const text of ['{"a":1}', "[1]", "true", "0", "12.50", "2026-01-06", "", "null"]) {
+    assert.equal(stored(same, text), text);
+    assert.equal(stored(trim, ` ${text} `), text);
+    assert.equal(stored(lower, text.toUpperCase()), text);
+    assert.equal(stored(hash, text), `#${text.length}`);
+    for (const from of [() => null, () => undefined, () => "••••", () => { throw new Error("write-only"); }]) assert.equal(stored({ ...hash, from }, text), `#${text.length}`, String(from));
+  }
+  assert.equal(stored({ to: (v) => Math.round(v * 100), from: (v) => v / 100 }, "12.34", number), 1234);
+  assert.equal(stored({ to: (v) => v.toFixed(2), from: (v) => parseFloat(v) }, "2.5"), "2.50", "a number that is stored as text");
+  assert.equal(stored({ to: (v) => v.getTime(), from: (v) => new Date(Number(v)) }, "2026-01-06T10:00:00.000Z"), Date.UTC(2026, 0, 6, 10));
+  inZone("Asia/Tokyo", () => assert.equal(stored({ to: (v) => v.toISOString(), from: (v) => new Date(v) }, "2026-01-06 10:00"), "2026-01-06T01:00:00.000Z"));
+  const seconds = { to: (v) => Math.floor(v.getTime() / 1000), from: (v) => new Date(v * 1000) };
+  assert.equal(stored(seconds, "2026-01-06T10:00:00.000Z", number), Date.UTC(2026, 0, 6, 10) / 1000, "a date in a column of numbers");
+  assert.equal(stored(seconds, "1767693600", number), 1767693600);
+  assert.throws(() => stored(seconds, "soon", number), /"soon" is not a number/);
+  const bit = { to: (v) => (v ? 1 : 0), from: (v) => v === 1 };
+  assert.deepEqual(["true", "false", "1", "0"].map((t) => stored(bit, t, number)), [1, 0, 1, 0]);
+  class Money {
+    constructor(n) { this.n = n; }
+    times(k) { return this.n * k; }
+    toJSON() { return `$${this.n}`; }
+  }
+  const money = { to: (m) => m.times(100), from: (v) => new Money(v / 100) };
+  assert.equal(stored(money, "600", number), 600, "a class, from the stored number");
+  class Decimal {
+    constructor(v) { this.v = Number(v); }
+    twoDigits() { return this.v.toFixed(2); }
+    toJSON() { return String(this.v); }
+  }
+  assert.equal(stored({ to: (d) => d.twoDigits(), from: (v) => new Decimal(v) }, "2.5"), "2.50");
+  assert.throws(() => stored(money, "$6", number), /"\$6" is not a number/);
+});
+
+test("columns with a transformer: filter, edit and copy what is shown", async () => {
+  const text = { type: "varchar", length: 100, nullable: true };
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({
+    name: "StudioShown", tableName: "studio_shown",
+    columns: {
+      id: { type: Number, primary: true },
+      active: { ...text, transformer: { to: (v) => (v === null || v === undefined ? v : v ? "Y" : "N"), from: (v) => (v === null ? v : v === "Y") } },
+      tags: { ...text, transformer: { to: (v) => v && v.join(";"), from: (v) => v && v.split(";") } },
+      spot: { ...text, transformer: { to: (v) => v && `${v.x},${v.y}`, from: (v) => v && { x: Number(v.split(",")[0]), y: Number(v.split(",")[1]) } } },
+    },
+  })] });
+  await own.initialize();
+  try {
+    await own.query("DROP TABLE IF EXISTS studio_shown");
+    await own.synchronize();
+    const run = async (req) => {
+      const r = await createStudioDispatcher(own)({ table: "StudioShown", ...req });
+      if (!r.ok) throw new Error(r.error.message);
+      return JSON.parse(JSON.stringify(r.result));
+    };
+    const inDb = async (id) => {
+      const [r] = await own.query(`SELECT * FROM studio_shown WHERE id = ${id}`);
+      return [r.active, r.tags, r.spot];
+    };
+    await run({ procedure: "insert", rows: [{ id: 1, active: "true", tags: '["a","b"]', spot: '{"x":1,"y":2}' }, { id: 2, active: "false", tags: '["c"]', spot: '{"x":3,"y":4}' }, { id: 3 }] });
+    assert.deepEqual([await inDb(1), await inDb(2), await inDb(3)], [["Y", "a;b", "1,2"], ["N", "c", "3,4"], [null, null, null]]);
+    const base = { procedure: "query", pageIndex: 0, pageSize: 10, sortOrder: [{ column: "id", direction: "asc" }] };
+    const { rows } = await run(base);
+    assert.deepEqual(rows[1], { id: 2, active: false, tags: ["c"], spot: { x: 3, y: 4 } });
+    const ids = async (column, operator, value) => (await run({ ...base, filter: g([f(column, operator, value)]) })).rows.map((r) => r.id);
+    for (const [column, value] of [["active", "false"], ["tags", '["c"]'], ["spot", '{"x":3,"y":4}']]) {
+      assert.deepEqual([await ids(column, "=", value), await ids(column, "in", [value]), await ids(column, "!=", value), await ids(column, "not in", [value])], [[2], [2], [1], [1, 3]], column);
+      const { sql } = await run({ ...base, procedure: "view-sql", filter: g([f(column, "=", value)]) });
+      assert.deepEqual((await own.query(sql)).map((r) => r.id), [2], sql);
+    }
+    await run({ procedure: "update", updates: [{ row: { id: 1 }, changes: { active: "false", tags: '["x","y"]', spot: '{"x":5,"y":6}' }, original: { active: true, tags: ["a", "b"], spot: { x: 1, y: 2 } } }] });
+    assert.deepEqual(await inDb(1), ["N", "x;y", "5,6"]);
+    await assert.rejects(run({ procedure: "update", updates: [{ row: { id: 1 }, changes: { spot: "here" } }] }), /"here" is not a value of spot/);
+    assert.deepEqual(await inDb(1), ["N", "x;y", "5,6"]);
+  } finally {
+    await own.query("DROP TABLE IF EXISTS studio_shown");
+    await own.destroy();
+  }
+});

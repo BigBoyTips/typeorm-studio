@@ -124,7 +124,8 @@ function getPath(doc: unknown, path: string): unknown {
  * MongoDB counterpart of TypeormStudioAdapter: same procedures and wire
  * format, but collections are read with the native driver (TypeORM has no
  * query builder for MongoDB) and written through TypeORM's MongoRepository
- * so entity listeners, subscribers and transformers still run.
+ * so entity listeners and subscribers still run. A column's `transformer` does not: TypeORM leaves
+ * it out on MongoDB, and the application reads and stores the value as it is.
  *
  * Rows are keyed by each column's dotted document path (`address.city` for
  * embedded documents), which is also what Mongo filters, sorts and $set use.
@@ -352,23 +353,13 @@ export class MongoStudioAdapter {
     return v;
   }
 
-  /** Entity-space value → stored value (column transformers), for filter parameters. */
-  private persist(c: ColumnMetadata, v: unknown): unknown {
-    if (v === null || v === undefined) return v;
-    try {
-      return this.dataSource.driver.preparePersistentValue(v, c);
-    } catch {
-      return v;
-    }
-  }
-
   private hydrate(m: EntityMetadata, doc: Doc | null | undefined): Record<string, unknown> {
     if (!doc) return doc as unknown as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     for (const c of m.columns) {
       const v = getPath(doc, c.databasePath);
       try {
-        out[c.databasePath] = v === undefined ? null : this.sent(c, this.dataSource.driver.prepareHydratedValue(v, c));
+        out[c.databasePath] = v === undefined ? null : this.sent(c, v);
       } catch {
         out[c.databasePath] = v ?? null;
       }
@@ -456,7 +447,7 @@ export class MongoStudioAdapter {
         throw new StudioError(`${(e as Error).message} (${c.databasePath})`);
       }
     };
-    const val = () => this.persist(c, this.coerce(c, relative(value)));
+    const val = () => this.coerce(c, relative(value));
     // MongoDB dates always carry a time: a plain date means that whole (local) day, as the grid shows it
     const day = ["=", "!=", ">", ">=", "<", "<="].includes(f.operator) ? wholeDay({ name: "datetime", group: this.group(c) }, relativeDay(value) ?? value) : undefined;
     if (day) {
@@ -494,7 +485,7 @@ export class MongoStudioAdapter {
       case "not in": {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         // On an array field $in / $nin test its elements, so each item is an element, not a whole array.
-        const item = typeName(c) === "array" ? (v: unknown) => this.element(v) : (v: unknown) => this.persist(c, this.coerce(c, relative(v)));
+        const item = typeName(c) === "array" ? (v: unknown) => this.element(v) : (v: unknown) => this.coerce(c, relative(v));
         const days = list.map((v) => (typeName(c) === "array" ? undefined : wholeDay({ name: "datetime", group: this.group(c) }, relativeDay(v) ?? v)));
         if (days.some(Boolean)) {
           // as with "=": a date is that whole day
@@ -631,14 +622,7 @@ export class MongoStudioAdapter {
       throw new StudioError(err.message, text);
     }
     const s = ((out.summary as Doc[])[0] ?? {}) as Doc;
-    const value = (v: unknown) => {
-      if (v === undefined || v === null) return null;
-      try {
-        return this.dataSource.driver.prepareHydratedValue(v, c);
-      } catch {
-        return v;
-      }
-    };
+    const value = (v: unknown) => v ?? null;
     const rows = Number(s.rows ?? 0);
     return {
       rows,
@@ -677,7 +661,7 @@ export class MongoStudioAdapter {
     return this.hydrate(m, doc);
   }
 
-  /* ---------- writing (through TypeORM so listeners/subscribers/transformers run) ---------- */
+  /* ---------- writing (through TypeORM so listeners/subscribers run) ---------- */
 
   private assertWritable(m: EntityMetadata) {
     if (m.tableType === "view") throw new StudioError(`${m.name} is a view and cannot be modified`);

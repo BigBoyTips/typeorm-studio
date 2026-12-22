@@ -560,3 +560,30 @@ test("\"is one of\" takes whole days", { skip }, async () => {
   const one = (await query("in", "today, yesterday")).rows[0].created;
   assert.ok((await query("in", ["2001-02-03", one])).filteredRowCount > 0, "a day and a moment");
 });
+
+test("a column's transformer is left out, as TypeORM does on MongoDB", { skip }, async () => {
+  const own = await new DataSource({ type: "mongodb", url: URL, entities: [new EntitySchema({
+    name: "Switch", tableName: "studio_switch",
+    columns: { _id: { type: String, objectId: true, primary: true, generated: true }, on: { type: Boolean, transformer: { to: (v) => (v ? "Y" : "N"), from: (v) => v === "Y" } } },
+  })] }).initialize();
+  const repo = own.getMongoRepository("Switch");
+  const run = async (req) => {
+    const r = await createStudioDispatcher(own)({ table: "Switch", ...req });
+    if (!r.ok) throw new Error(r.error.message);
+    return r.result;
+  };
+  try {
+    await repo.deleteMany({});
+    await repo.save({ on: true });
+    const page = (value) => run({ procedure: "query", pageIndex: 0, pageSize: 5, filter: value === undefined ? undefined : g([f("on", "=", value)]) });
+    const [row] = (await page()).rows;
+    assert.equal(row.on, true, "what the application stored and reads");
+    assert.equal((await page("true")).rows.length, 1);
+    assert.deepEqual((await run({ procedure: "column-stats", column: "on" })).top, [{ value: true, count: 1 }]);
+    await run({ procedure: "update", updates: [{ row, changes: { on: "false" }, original: { on: true } }] });
+    assert.equal((await repo.find())[0].on, false);
+  } finally {
+    await repo.deleteMany({});
+    await own.destroy();
+  }
+});

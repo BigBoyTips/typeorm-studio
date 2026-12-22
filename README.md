@@ -300,7 +300,8 @@ was made (the time it carries in its first 4 bytes).
   refresh. The check reads and locks the rows in the save's transaction where
   the database can lock them.
 - **Writes go through TypeORM repositories**, so subscribers, generated values,
-  create/update date columns, cascades and transformers apply.
+  create/update date columns, cascades and transformers apply (TypeORM has no
+  transformers on MongoDB).
 
 ### Visualizer
 ![Visualizer](docs/screenshot-schema.png)

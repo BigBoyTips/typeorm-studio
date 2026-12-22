@@ -1,0 +1,106 @@
+import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
+import { StudioError } from "./adapter";
+import { readMoment } from "./zone";
+
+/*
+ * A column with a `transformer` shows what its `from` makes of the stored value, and saves what its
+ * `to` makes of the entity's: a true for the "Y" in a varchar, a list for "a;b", an object for "1,2".
+ * Typed, pasted or filtered for, all of them arrive as text, and the column's type doesn't tell what
+ * they stand for. Its transformer does: the right reading is the one that comes back as it went in.
+ */
+
+type Transformer = { to(v: unknown): unknown; from(v: unknown): unknown };
+
+const isPlain = (v: unknown): boolean => typeof v === "object" && v !== null && (Array.isArray(v) || [Object.prototype, null].includes(Object.getPrototypeOf(v)));
+
+/** A value as the UI gets it: a date and a bigint as text, a class by its toJSON. */
+function sent(v: unknown): unknown {
+  const text = JSON.stringify(v, (_k, x: unknown) => (typeof x === "bigint" ? String(x) : x && isPlain(x) && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+  return text === undefined ? null : JSON.parse(text);
+}
+const textOf = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
+const kindOf = (v: unknown) => (v === null ? "null" : Array.isArray(v) ? "array" : typeof v);
+
+/** What `text` stands for in a column with a transformer. `read` reads it by the column's type alone. */
+export function readTransformed(c: ColumnMetadata, text: string, read: (v: unknown) => unknown): unknown {
+  const all = ([] as Transformer[]).concat(c.transformer as unknown as Transformer);
+  const to = (v: unknown) => all.reduce((x, t) => t.to(x), v);
+  const from = (v: unknown) => [...all].reverse().reduce((x, t) => t.from(x), v);
+
+  let problem: unknown;
+  let shownAs = "null";
+  const alike: unknown[] = [];
+  /** Whether `x` comes back as it was. One that comes back as another of its kind (trimmed, rounded) is `alike`. */
+  const fits = (x: unknown): boolean => {
+    const stored = to(x);
+    if (stored === undefined || stored === null) return false;
+    if (typeof x !== "string" && (stored === x ? typeof x === "object" : isPlain(stored))) return false; // left as it is, so not a value it knows
+    const given = sent(x);
+    let shown: unknown = null;
+    try {
+      shown = sent(from(stored));
+    } catch {
+      // it can only be written
+    }
+    if (textOf(shown) === textOf(given)) return true;
+    if (shownAs === "null") shownAs = kindOf(shown);
+    if (kindOf(shown) === kindOf(given)) alike.push(x);
+    return false;
+  };
+  const tryIt = (make: () => unknown): { value: unknown } | undefined => {
+    try {
+      const value = make();
+      return fits(value) ? { value } : alike.length ? { value: alike[0] } : undefined;
+    } catch (e) {
+      problem ??= e;
+      return undefined;
+    }
+  };
+
+  const s = text.trim();
+  // an object first: a transformer that takes any JSON takes its text as well, and would store that
+  const json = /^[[{]/.test(s) ? parsed(s) : undefined;
+  const object = json === undefined ? undefined : tryIt(() => json);
+  if (object) return object.value;
+
+  problem = undefined;
+  shownAs = "null";
+  let typed: unknown;
+  let refused: unknown;
+  try {
+    typed = read(text);
+  } catch (e) {
+    refused = e; // no number for a numeric column; a true or a date may still be what it shows
+  }
+  const plain = refused ? undefined : tryIt(() => typed);
+  if (plain) return plain.value;
+  if (!refused && problem === undefined && !/array|object|boolean/.test(shownAs)) return typed; // nothing says it is wrong
+  const why = problem instanceof Error ? ` (its transformer: ${problem.message})` : "";
+  const kind = shownAs;
+
+  const other =
+    (/^(true|t|yes|y|on|1)$/i.test(s) ? tryIt(() => true) : /^(false|f|no|n|off|0)$/i.test(s) ? tryIt(() => false) : undefined) ??
+    (/^-?\d+(\.\d+)?(e[-+]?\d+)?$/i.test(s) ? tryIt(() => Number(s)) : undefined) ??
+    (/^\d{4}-\d{2}-\d{2}/.test(s) ? tryIt(() => readMoment(text)) : undefined);
+  if (other) return other.value;
+  if (refused) throw refused;
+  // written as it is stored (Y for true), or as the class of the application that only its transformer makes
+  const own = tryIt(() => {
+    const x = from(typed);
+    const stored = to(x);
+    // 2.5 for a 2.50, and a date, count as the same
+    if (String(stored) !== String(typed) && !(s && Number(stored) === Number(typed))) throw new Error("not as stored");
+    return x;
+  });
+  if (own) return own.value;
+  const like = { array: ", which is a list such as [\"a\",\"b\"]", object: ", which is an object such as {\"a\":1}", boolean: ", which is true or false" }[kind] ?? "";
+  throw new StudioError(`"${text.length > 60 ? text.slice(0, 60) + "…" : text}" is not a value of ${c.databasePath}${like}${why}`);
+}
+
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}

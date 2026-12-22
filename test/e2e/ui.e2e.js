@@ -1113,6 +1113,46 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("a column with a transformer takes what it shows, whatever its type", async () => {
+    // the demo has none: the UI is told that Post's views have one, that shows a price for cents
+    let saved = null;
+    await page.route("**/api", async (route) => {
+      const { procedure, ...req } = JSON.parse(route.request().postData() || "{}");
+      if (procedure === "save") { saved = req; return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: false, error: { message: "seen" } }) }); }
+      if (procedure !== "introspect" && !(procedure === "query" && req.table === "Post")) return route.fallback();
+      const response = await route.fetch();
+      const json = await response.json();
+      if (procedure === "query") for (const row of json.result.rows) Object.assign(row, { views: 12.34, body: { x: 1 } });
+      else for (const c of json.result.tables.find((t) => t.id === "Post").columns) if (/^(views|body)$/.test(c.name)) c.hasTransformer = true;
+      await route.fulfill({ response, json });
+    });
+    try {
+      await go("#table=post");
+      await page.reload();
+      await settle(900);
+      await cell(0, await colIndex("views")).dblclick();
+      await page.fill("#popover input", "0.5");
+      await page.keyboard.press("Enter");
+      await page.click("#save-btn");
+      await page.waitForSelector(".toast:has-text('seen')");
+      assert(saved.updates[0].changes.views === "0.5", JSON.stringify(saved));
+      await page.click("#discard-btn");
+      await page.click("#insert-more");
+      await page.click("#sample-item");
+      await page.fill("#sample-count", "2");
+      await page.click("#sample-go");
+      await page.waitForSelector(".toast:has-text('Created 2 draft rows')");
+      assert((await cell(0, await colIndex("views")).textContent()).trim() === "12.34", "sample rows have values like the others");
+      assert((await cell(1, await colIndex("body")).textContent()).trim() === '{"x":1}', await cell(1, await colIndex("body")).textContent());
+      await page.click("#discard-btn");
+      await page.evaluate(() => document.querySelectorAll("#toast .toast").forEach((t) => t.remove()));
+    } finally {
+      await page.unroute("**/api");
+      await page.reload();
+      await settle(900);
+    }
+  });
+
   await step("compare two selected rows, differences marked", async () => {
     await go("#table=user");
     await page.locator("#grid tbody td.rowsel").nth(0).click();

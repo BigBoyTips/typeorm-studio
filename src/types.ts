@@ -45,6 +45,8 @@ export interface StudioColumn {
   isUpdatable: boolean;
   /** `select: false` in the entity, as for password hashes: the UI hides the values until asked to show them. */
   isMasked: boolean;
+  /** The entity has a `transformer` for it: values are what that shows, whatever the column's type. */
+  hasTransformer?: boolean;
   defaultValue: string | null;
   enumValues: string[];
   length: string | null;
