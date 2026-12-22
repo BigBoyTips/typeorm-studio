@@ -297,6 +297,12 @@ All notable changes to this project are listed here. The format follows
   saves that change one can be undone.
 - Binary values up to 32 bytes show as hex, such as `0x0001ff`, and can be typed, pasted
   and filtered that way. Text starting with `0x` in a binary column is now read as hex.
+- **Tree entities stay correct when a row is moved.** Changing a row's parent updated its
+  foreign key alone, so `findDescendants` and the other tree queries of your app kept the
+  old tree (closure table, materialized path and nested set). A parent that would make a
+  loop is refused.
+- Single-table inheritance: a row added to the parent entity's table gets the type entered
+  in its type column. It was stored as the parent type before.
 
 ## [2.2.2] - 2026-12-20
 

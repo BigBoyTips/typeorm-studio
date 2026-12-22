@@ -1155,7 +1155,40 @@ export class TypeormStudioAdapter {
         c.setEntityValue(entity, v);
       }
     }
+    // A tree is kept up to date from the parent entity, so it is given even where the entity
+    // also has a plain property for the parent's key.
+    const parent = m.treeParentRelation;
+    if (parent && parent.joinColumns.some((c) => c.databaseName in values)) {
+      const keys = parent.joinColumns.map((c) => [c.referencedColumn!, this.coerce(c, values[c.databaseName] ?? null)] as const);
+      const of: ObjectLiteral = {};
+      for (const [key, v] of keys) key.setEntityValue(of, v);
+      parent.setEntityValue(entity, keys.some(([, v]) => v === null) ? null : of);
+    }
     return entity;
+  }
+
+  /** Refuse a parent that is the row itself or below it: its tree would become a loop. */
+  private async assertNoLoop(em: { createQueryBuilder(): SelectQueryBuilder<ObjectLiteral> }, m: EntityMetadata, row: Record<string, unknown>, parent: Record<string, unknown>) {
+    const joins = m.treeParentRelation!.joinColumns;
+    const key = (r: Record<string, unknown>, name: (c: ColumnMetadata) => string) => JSON.stringify(joins.map((c) => String(sentBinary(r[name(c)])?.data.toString("hex") ?? r[name(c)])));
+    const own = key(row, (c) => c.referencedColumn!.databaseName);
+    const seen = new Set<string>();
+    for (let up: Record<string, unknown> | undefined = parent; up && joins.every((c) => (up![c.databaseName] ?? null) !== null); ) {
+      const at = key(up, (c) => c.databaseName);
+      if (at === own) throw new StudioError(`${describeKey(this.pkOnly(m, row))} can't be placed under itself or a row below it`);
+      if (seen.has(at)) return; // a loop that is there already
+      seen.add(at);
+      const qb = this.baseSelect(m, em.createQueryBuilder()).withDeleted();
+      joins.forEach((c, i) => qb.andWhere(`${this.ref(c.referencedColumn!.databaseName)} = :up${i}`, { [`up${i}`]: this.persist(c.referencedColumn!, this.coerce(c, up![c.databaseName])) }));
+      up = JSON.parse(JSON.stringify(this.hydrate(m, await qb.getRawOne()) ?? null, jsonReplacer)) ?? undefined;
+    }
+  }
+
+  /** The entity to insert a row as: with single-table inheritance, the one its type column names. */
+  private insertedAs(m: EntityMetadata, row: Record<string, unknown>): EntityMetadata {
+    const type = m.discriminatorColumn && row[m.discriminatorColumn.databaseName];
+    if (type === null || type === undefined || type === "") return m;
+    return m.childEntityMetadatas.find((x) => x.discriminatorColumn && String(x.discriminatorValue) === String(type)) ?? m;
   }
 
   private pkWhere(m: EntityMetadata, row: Record<string, unknown>): ObjectLiteral {
@@ -1201,14 +1234,21 @@ export class TypeormStudioAdapter {
     const m = this.meta(table);
     this.assertWritable(m);
     const inserted = await this.dataSource.transaction(async (em) => {
-      const repo = em.getRepository(m.target);
       const out: Record<string, unknown>[] = [];
-      for (const row of rows) {
+      for (const given of rows) {
+        const as = this.insertedAs(m, given);
+        const repo = em.getRepository(as.target);
+        // the other types' columns are empty for this one
+        const row = as === m ? given : Object.fromEntries(Object.entries(given).filter(([k, v]) => {
+          if (as.columns.some((c) => c.databaseName === k)) return true;
+          if (v !== null && v !== undefined && v !== "") throw new StudioError(`${k} is not a column of ${as.name}`);
+          return false;
+        }));
         // "" means "empty string" for text columns (as in Prisma Studio) and "not set" for everything else
         const clean = Object.fromEntries(
           Object.entries(row).filter(([k, v]) => v !== undefined && (v !== "" || columnType(this.column(m, k)).group === "string")),
         );
-        const entity = this.toEntity(m, clean);
+        const entity = this.toEntity(as, clean);
         // A many-to-many junction's columns are virtual relation columns, which repo.create()
         // drops, so the row would be inserted as NULLs; insert its values as they are.
         const saved = m.tableType === "junction" ? (await em.createQueryBuilder().insert().into(m.target).values(entity).execute(), entity) : await repo.save(repo.create(entity));
@@ -1250,6 +1290,16 @@ export class TypeormStudioAdapter {
       for (const u of updates) {
         if (!Object.keys(u.changes).length) continue;
         const where = this.pkWhere(m, u.row);
+        if (m.treeParentRelation?.joinColumns.some((c) => c.databaseName in u.changes)) {
+          // update() writes the parent's key alone; save() also moves the row, and those below it, in
+          // the closure table, path or nested set that TypeORM's tree queries read
+          if (m.primaryColumns.some((c) => c.databaseName in u.changes)) throw new StudioError("Change the key and the parent of a row in two saves");
+          const now = await this.lockedRow(em, m, u.row);
+          if (!now) throw new StudioError(`Row no longer exists in ${m.name}`);
+          await this.assertNoLoop(em, m, now, { ...now, ...u.changes });
+          await repo.save(repo.create(this.toEntity(m, { ...this.pkOnly(m, u.row), ...u.changes })));
+          continue;
+        }
         const res = await repo.update(where, this.toEntity(m, u.changes));
         // MySQL reports 0 affected rows for no-op updates, so confirm before failing.
         // count(), not exist()/exists(): those are missing from early 0.3 releases and renamed in later ones.
