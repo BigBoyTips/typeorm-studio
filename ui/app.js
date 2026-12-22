@@ -693,6 +693,8 @@
     $("#copy-wrap").classList.toggle("hidden", !s);
     $("#delete-btn").classList.toggle("hidden", !s || ro);
     $("#delete-btn").textContent = `Delete ${plural(s, "row")}`;
+    $("#bulk-edit-btn").classList.toggle("hidden", !s || ro);
+    $("#bulk-edit-btn").textContent = `Edit ${plural(s, "row")}`;
     $("#duplicate-btn").classList.toggle("hidden", !s || ro);
     $("#duplicate-btn").textContent = `Duplicate ${plural(s, "row")}`;
     const view = activeView();
@@ -1648,13 +1650,14 @@
    * The value editor, under `anchor`: a grid cell or a field of the row preview.
    * `refocus` puts the keyboard back where editing started, `onTab` moves on to the next value.
    */
-  function editValue(dr, gc, anchor, { initialText, width, refocus, onTab }) {
+  /** `onCommit(value)` replaces staging the value on `dr` (the bulk edit stages it on every selected row). */
+  function editValue(dr, gc, anchor, { initialText, width, refocus, onTab, onCommit }) {
     const c = gc.col;
     const current = cellValue(dr, c.name);
     const pop = $("#popover");
     closeFloating();
     let done = false;
-    const commit = (v) => { if (done) return; done = true; closeFloating(); setCell(dr, c.name, v); render(); refocus(); };
+    const commit = (v) => { if (done) return; done = true; closeFloating(); if (onCommit) onCommit(v); else setCell(dr, c.name, v); render(); refocus(); };
     const cancel = () => { if (done) return; done = true; closeFloating(); refocus(); };
     floatingOnClose = null;
     const foot = (...extra) => el("div", { class: "pv-foot" },
@@ -1873,6 +1876,36 @@
     m.replaceChildren(el("div", { class: "m-items", role: "menu", "aria-label": "Copy selected rows as" },
       [["csv", "CSV"], ["json", "JSON"], ["markdown", "Markdown"], ["tsv", "TSV (spreadsheet)"]].map(([f, label]) => el("button", { class: "m-item", role: "menuitem", onclick: () => copyAs(f) }, ico("copy"), label))));
     place(m, $("#copy-btn"), { width: 220 });
+  }
+
+  /* ---------- edit selected rows ---------- */
+  /** Pick a column, then one value (with that column's own editor) is staged on every selected row. */
+  function bulkEdit() {
+    if (isReadOnly() || !S.selected.size) return;
+    const btn = $("#bulk-edit-btn");
+    const rows = [...S.selected].sort((a, b) => a - b);
+    const sample = { kind: "row", ri: rows[0], data: S.rows[rows[0]] };
+    const cols = allGridColumns().filter((gc) => gc.col && cellEditable(sample, gc) && !gc.col.isPrimary);
+    openSearchMenu(btn, `Column to set in ${plural(rows.length, "row")}…`, cols.map((gc) => ({
+      label: gc.col.name,
+      hint: gc.col.dbType || gc.col.type,
+      icon: gc.col.fk ? "link" : "db",
+      onSelect: () => {
+        const values = new Set(rows.map((ri) => asText(cellValue({ kind: "row", ri, data: S.rows[ri] }, gc.col.name), gc.col)));
+        // one shared value is the starting point; mixed values start from the first row's
+        editValue(sample, gc, btn, {
+          width: 320,
+          refocus: () => $("#grid-wrap").focus({ preventScroll: true }),
+          onTab: () => undefined,
+          onCommit: (v) => {
+            for (const ri of rows) if (S.rows[ri]) setCell({ kind: "row", ri, data: S.rows[ri] }, gc.col.name, v);
+            toast(`${gc.col.name} staged in ${plural(rows.length, "row")}${values.size > 1 ? " (they had different values)" : ""}. Save to apply.`);
+          },
+        });
+        $("#popover").prepend(el("div", { class: "bulk-head" }, el("b", { text: gc.col.name }), ` in ${plural(rows.length, "selected row")}`,
+          el("span", { class: "muted", text: values.size > 1 ? ` · now ${values.size} different values` : "" })));
+      },
+    })));
   }
 
   /* ---------- duplicate rows ---------- */
@@ -4306,6 +4339,7 @@
     $("#discard-btn").onclick = () => { resetPending(); render(); };
     $("#delete-btn").onclick = deleteSelected;
     $("#duplicate-btn").onclick = duplicateSelected;
+    $("#bulk-edit-btn").onclick = bulkEdit;
     $("#fit-btn").onclick = () => fitColumns();
     $("#views-btn").onclick = () => T() && openViewsMenu();
     $("#columns-btn").onclick = () => T() && openColumnsMenu();

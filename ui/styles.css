@@ -836,3 +836,4 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 .cs .cs-val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cs .cs-n { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .cs .cs-nulls { margin-top: 10px; }
+.popover .bulk-head { padding: 10px 12px 0; font-size: 12px; color: var(--fg-2); }
