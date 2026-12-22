@@ -1089,6 +1089,86 @@ export class TypeormStudioAdapter {
     return { affected };
   }
 
+  /**
+   * INSERT statements that recreate the given rows (found by primary key), with the values
+   * written as literals of this database's dialect, ready to paste into a script.
+   */
+  async rowsSql(table: string, rows: Record<string, unknown>[]): Promise<{ sql: string; rows: number }> {
+    const m = this.meta(table);
+    if (rows.length > 1000) throw new StudioError("Copy at most 1000 rows as SQL at a time");
+    // Computed columns can't be written, and property-only columns aren't in the table.
+    const cols = m.columns.filter((c) => !c.generatedType && !c.isVirtualProperty);
+    const target = m.tablePath.split(".").map((p) => this.esc(p)).join(".");
+    const head = `INSERT INTO ${target} (${cols.map((c) => this.esc(c.databaseName)).join(", ")}) VALUES`;
+    if (!m.primaryColumns.length) throw new StudioError(`${m.name} has no primary key`);
+    for (const row of rows) for (const c of m.primaryColumns) if (!(c.databaseName in row)) throw new StudioError(`Row is missing primary key ${c.databaseName}`);
+    const keyOf = (r: Record<string, unknown>) => JSON.stringify(m.primaryColumns.map((c) => { const v = r[c.databaseName]; return v instanceof Date ? v.toISOString() : String(v); }));
+    // One query for a single-column key; a composite key reads row by row.
+    const found = new Map<string, Record<string, unknown>>();
+    const batches = m.primaryColumns.length === 1 ? [rows] : rows.map((r) => [r]);
+    for (const batch of batches) {
+      if (!batch.length) continue;
+      const qb = this.baseSelect(m);
+      if (m.primaryColumns.length === 1) {
+        const c = m.primaryColumns[0];
+        qb.where(`${this.ref(c.databaseName)} IN (:...pks)`, { pks: batch.map((r) => this.persist(c, this.coerce(c, r[c.databaseName]))) });
+      } else {
+        m.primaryColumns.forEach((c, i) => {
+          qb.andWhere(`${this.ref(c.databaseName)} = :pk${i}`, { [`pk${i}`]: this.persist(c, this.coerce(c, batch[0][c.databaseName])) });
+        });
+      }
+      const got = await qb.getRawMany();
+      if (m.primaryColumns.length === 1) for (const raw of got) found.set(keyOf(this.hydrate(m, raw)), raw);
+      else if (got[0]) found.set(keyOf(batch[0]), got[0]);
+    }
+    const lines = rows.map((row) => {
+      const raw = found.get(keyOf(row));
+      if (!raw) throw new StudioError(`Row no longer exists in ${m.name}`);
+      return `${head} (${cols.map((c) => this.literal(raw[c.databaseName], c)).join(", ")});`;
+    });
+    // SQL Server refuses explicit values for an identity column unless asked.
+    if (this.dataSource.options.type === "mssql" && cols.some((c) => c.generationStrategy === "increment")) {
+      lines.unshift(`SET IDENTITY_INSERT ${target} ON;`);
+      lines.push(`SET IDENTITY_INSERT ${target} OFF;`);
+    }
+    return { sql: lines.join("\n"), rows: rows.length };
+  }
+
+  /** A value as it came from the driver, written as a SQL literal. */
+  private literal(v: unknown, c: ColumnMetadata): string {
+    const t = String(this.dataSource.options.type);
+    const pg = /postgres|cockroach/.test(t);
+    const my = /mysql|mariadb/.test(t);
+    const ms = t === "mssql";
+    const str = (s: string) => {
+      let q = s.replace(/'/g, "''");
+      if (my) q = q.replace(/\\/g, "\\\\");
+      return `${ms ? "N" : ""}'${q}'`;
+    };
+    if (v === null || v === undefined) return "NULL";
+    if (typeof v === "boolean") return pg ? (v ? "TRUE" : "FALSE") : v ? "1" : "0";
+    if (typeof v === "number") return Number.isFinite(v) ? String(v) : str(String(v));
+    if (typeof v === "bigint") return String(v);
+    if (v instanceof Uint8Array) {
+      const hex = Buffer.from(v).toString("hex");
+      return pg ? `'\\x${hex}'::bytea` : ms ? `0x${hex}` : `X'${hex}'`;
+    }
+    if (v instanceof Date) {
+      if (Number.isNaN(v.getTime())) return "NULL";
+      // Zoned types take an instant; the others are read and written as local wall-clock time.
+      if (/tz|zone|offset/i.test(String(c.type))) return str(v.toISOString());
+      const p = (n: number, w = 2) => String(n).padStart(w, "0");
+      const local = `${v.getFullYear()}-${p(v.getMonth() + 1)}-${p(v.getDate())} ${p(v.getHours())}:${p(v.getMinutes())}:${p(v.getSeconds())}.${p(v.getMilliseconds(), 3)}`;
+      return str(String(c.type) === "date" ? local.slice(0, 10) : local);
+    }
+    if (Array.isArray(v) && pg && c.isArray) {
+      const items = v.map((x) => (x === null ? "NULL" : this.literal(x, c)));
+      return items.length ? `ARRAY[${items.join(", ")}]` : "'{}'";
+    }
+    if (typeof v === "object") return str(JSON.stringify(v));
+    return str(String(v));
+  }
+
   /* ---------- raw SQL console ---------- */
 
   /**

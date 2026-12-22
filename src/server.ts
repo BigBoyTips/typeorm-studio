@@ -115,7 +115,7 @@ const LOCKED_PAGE = `<!doctype html><meta charset="utf-8"><title>TypeORM Studio<
 <h1 style="font-size:1.25rem">This Studio needs its access token</h1>
 <p>Open the link that <code>typeorm-studio</code> printed in your terminal. It ends with <code>?token=…</code>.</p>`;
 
-const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "insights", "schema-diff", "migrations", "db-objects", "db-object", "table-structure", "row-estimates", "column-stats"]);
+const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "insights", "schema-diff", "migrations", "db-objects", "db-object", "table-structure", "row-estimates", "column-stats", "rows-sql"]);
 
 const formatSeconds = (ms: number) => `${Math.round(ms / 100) / 10} s`;
 
@@ -197,6 +197,9 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         return adapter.rowEstimates();
       case "column-stats":
         return adapter.columnStats(req);
+      case "rows-sql":
+        if (mongo) throw new StudioError("SQL INSERT statements are not available for MongoDB");
+        return (adapter as TypeormStudioAdapter).rowsSql(req.table, req.rows);
       case "query":
         return adapter.query(req);
       case "export":

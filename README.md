@@ -57,7 +57,9 @@ edits and filters them as ObjectIds.
 - **Toolbar**: sidebar toggle, row search that expands in place, filter menu,
   **Insert row** and refresh. Context buttons appear when needed:
   - **Save N rows** and **Discard edits** while you have pending edits;
-  - **copy as** (CSV, JSON, Markdown, TSV), **Edit N rows**, **Duplicate N
+  - **copy as** (CSV, JSON, Markdown, TSV, or SQL `INSERT` statements written
+    in your database's dialect, ready for a seed or migration script),
+    **Edit N rows**, **Duplicate N
     rows** and **Delete N rows** while rows are selected. **Edit N rows** picks
     a column and opens its usual editor; the value is staged in every selected
     row, to save or discard with the other edits.
@@ -470,6 +472,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `insert` | `table, rows[]` | `{ rows }` |
 | `update` | `table, updates[{ row (pk), changes, original? }]` | `{ rows }`. With `original` (the changed columns' values as loaded), a row that changed since fails the whole save with an `EditConflict` error. |
 | `delete` | `table, rows[] (pk)` | `{ affected }` |
+| `rows-sql` | `table, rows[] (pk)` | `{ sql, rows }`: `INSERT` statements in the database's dialect (SQL databases only, at most 1,000 rows) |
 | `raw` | `sql` | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, durationMs, error }], error, note }` (`rows` and `rowCount` are the last statement's) |
 | `count` | `tables?` | `{ [entity]: number }` |
 | `table-structure` | `table` | `{ primaryKey[], indexes[], uniques[], checks[], exclusions[], note? }`: read from the database catalog (MongoDB: the collection's indexes) |
