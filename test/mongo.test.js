@@ -280,3 +280,24 @@ test("shell parser: literals, helpers and errors (no server needed)", () => {
   assert.throws(() => parseShell("db.x.find({ a: process.env })", bson), /Unknown value "process"/);
   assert.throws(() => parseShell("db.x.find({ a: 'x })", bson), /Unterminated string/);
 });
+
+test("table-structure lists the collection's indexes", { skip }, async () => {
+  const coll = ds.mongoManager.mongoQueryRunner.databaseConnection.db().collection("book");
+  await coll.createIndex({ title: 1, pages: -1 }, { name: "title_pages" });
+  await coll.createIndex({ title: "text" }, { name: "title_text" });
+  await coll.createIndex({ pages: 1 }, { name: "pages_unique_big", unique: true, partialFilterExpression: { pages: { $gt: 1000 } } });
+  try {
+    const s = await call({ procedure: "table-structure", table: "Book" });
+    assert.deepEqual(s.primaryKey, ["_id"]);
+    assert.ok(!s.indexes.some((i) => i.name === "_id_"), "the _id index is the primary key");
+    const byName = Object.fromEntries(s.indexes.map((i) => [i.name, i]));
+    assert.deepEqual(byName.title_pages.columns, ["title", "pages (-1)"]);
+    assert.equal(byName.title_text.kind, "fulltext");
+    assert.equal(byName.pages_unique_big.unique, true);
+    assert.match(byName.pages_unique_big.where, /\$gt/);
+  } finally {
+    await coll.dropIndex("title_pages");
+    await coll.dropIndex("title_text");
+    await coll.dropIndex("pages_unique_big");
+  }
+});

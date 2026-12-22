@@ -114,8 +114,9 @@ edits and filters them as ObjectIds.
   Click a value to edit it with the same editors as in the grid; **Tab** goes
   on to the next field. Edits are staged until you save, like those in the grid.
 - **Table info**: the button under the grid shows the open table in the same
-  panel: its row count, columns with types and keys, its relations, and the
-  tables that reference it. Click a related table to open it.
+  panel: its row count, columns with types and keys, its relations, the
+  tables that reference it, and its indexes and constraints as the database
+  has them. Click a related table to open it.
 - **Relations**: the **→** button in a foreign-key cell (shown when you hover
   over or focus the row) opens the referenced row. Columns for the "many" side of a relation (for example `posts` on
   `user`) have a **→** that opens the related rows, with the filter shown as a
@@ -184,8 +185,9 @@ edits and filters them as ObjectIds.
 - Pan by dragging, zoom with the wheel or the +, − and fit buttons, and drag
   cards to rearrange them. Double-click a card, or use its ↗ button, to open
   the table.
-- **Table details**: click a card to see its columns, relations and the tables
-  that reference it in a side panel. The card and its lines are highlighted,
+- **Table details**: click a card to see its columns, relations, the tables
+  that reference it, and the indexes and constraints (primary key, unique,
+  check, exclusion) the database actually has, in a side panel. The card and its lines are highlighted,
   and clicking a related table moves the diagram to it. Esc closes the panel.
 - **Schema drift**: the SQL that `synchronize` would run to make the database
   match your entities (computed, never executed), plus which migrations have
@@ -450,6 +452,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `delete` | `table, rows[] (pk)` | `{ affected }` |
 | `raw` | `sql` | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, durationMs, error }], error, note }` (`rows` and `rowCount` are the last statement's) |
 | `count` | `tables?` | `{ [entity]: number }` |
+| `table-structure` | `table` | `{ primaryKey[], indexes[], uniques[], checks[], exclusions[], note? }`: read from the database catalog (MongoDB: the collection's indexes) |
 | `sql-schema` | none | `{ dialect, namespace }` |
 | `sql-lint` | `sql` | `{ diagnostics[] }` |
 | `sql-explain` | `sql, analyze?` | `{ plans[{ statement, from, to, text, rows, note, error }] }` (at most 20 statements) |

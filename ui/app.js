@@ -1259,8 +1259,10 @@
       el("button", { class: "icon-btn sm", title: "Close (Esc)", "aria-label": "Close table info", onclick: () => { toggleRowPanel(false); $("#info-btn").focus(); } }, ico("x")));
     const body = $("#rp-body");
     body.tabIndex = 0;
-    body.replaceChildren(...d.sections);
+    const host = structureHost();
+    body.replaceChildren(...d.sections, host);
     body.scrollTop = 0;
+    loadStructure(t, host, () => panel.info === key && host.isConnected);
   }
   function panelField(dr, gc) {
     const c = gc.col;
@@ -2768,8 +2770,10 @@
       el("button", { class: "btn ep-open", title: `Open ${t.tableName} in the table view`, onclick: () => openTable(t.id) }, ico("open"), "Open"),
       el("button", { class: "icon-btn sm", title: "Close (Esc)", "aria-label": "Close table details", onclick: () => { selectErd(null); $("#viz").focus(); } }, ico("x")));
     const body = $("#ep-body");
-    body.replaceChildren(...d.sections);
+    const host = structureHost();
+    body.replaceChildren(...d.sections, host);
     body.scrollTop = 0;
+    loadStructure(t, host, () => vz.sel === t.id && host.isConnected);
   }
   /**
    * A table's columns, relations and incoming references, for the diagram's side panel and the
@@ -2824,6 +2828,41 @@
     ].filter(Boolean);
     return { subtitle, sections };
   }
+  /**
+   * Indexes and constraints of a table, read from the database when its details open.
+   * Fills `host` (a placeholder section) unless `stillShown()` says the panel moved on.
+   */
+  function loadStructure(t, host, stillShown) {
+    call("table-structure", { table: t.id }).then((s) => {
+      if (!stillShown()) return;
+      const li = (name, detail, tags = [], note = null) => el("li", { class: "ep-struct" },
+        el("div", { class: "ep-struct-main" },
+          el("span", { class: "ep-rel-name", text: name }),
+          tags.map((x) => el("span", { class: "ep-tag", text: x }))),
+        detail ? el("code", { class: "ep-meta", text: detail, title: detail }) : null,
+        note ? el("span", { class: "ep-meta", text: note, title: note }) : null);
+      const idx = [];
+      if (s.primaryKey.length) idx.push(li("Primary key", s.primaryKey.join(", "), ["primary"]));
+      for (const i of s.indexes) idx.push(li(i.name || "(unnamed)", i.columns.join(", "), [i.unique ? "unique" : null, i.kind].filter(Boolean), i.where ? `where ${i.where}` : null));
+      const cons = [
+        ...s.uniques.map((u) => li(u.name || "(unnamed)", u.columns.join(", "), ["unique"])),
+        ...s.checks.map((c) => li(c.name || "(unnamed)", c.expression, ["check"])),
+        ...s.exclusions.map((x) => li(x.name || "(unnamed)", x.expression, ["exclude"])),
+      ];
+      const parts = [el("section", { class: "ep-sec", "data-sec": "indexes" },
+        el("h3", {}, "Indexes", el("span", { class: "ep-count", text: String(idx.length) })),
+        idx.length ? el("ul", { class: "ep-list ep-structs" }, idx) : el("p", { class: "note", text: s.note || "No indexes." }))];
+      if (cons.length) parts.push(el("section", { class: "ep-sec", "data-sec": "constraints" },
+        el("h3", {}, "Constraints", el("span", { class: "ep-count", text: String(cons.length) })),
+        el("ul", { class: "ep-list ep-structs" }, cons)));
+      host.replaceWith(...parts);
+    }, (e) => {
+      if (stillShown()) host.replaceChildren(el("h3", {}, "Indexes"), el("p", { class: "note error", text: e.message }));
+    });
+  }
+  /** A placeholder section for loadStructure to fill. */
+  const structureHost = () => el("section", { class: "ep-sec", "data-sec": "indexes" }, el("h3", {}, "Indexes"), el("p", { class: "note", text: "Reading indexes and constraints…" }));
+
   async function loadDrift(render) {
     const panel = $("#drift-panel");
     if (render) panel.replaceChildren(el("p", { class: "note", text: "Comparing entities with the database…" }));
