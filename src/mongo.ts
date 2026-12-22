@@ -48,6 +48,7 @@ interface Collection {
   estimatedDocumentCount(): Promise<number>;
   distinct(key: string, filter?: Doc): Promise<unknown[]>;
   deleteMany(filter: Doc): Promise<{ deletedCount: number }>;
+  replaceOne(filter: Doc, doc: Doc): Promise<unknown>;
   [method: string]: unknown;
 }
 interface Db {
@@ -695,6 +696,53 @@ export class MongoStudioAdapter {
     return entity;
   }
 
+  /** A document exactly as it is stored: numbers keep their type, which reading them for the grid drops. */
+  private async image(m: EntityMetadata, id: unknown): Promise<Doc | null> {
+    const filter = { [m.primaryColumns[0].databasePath]: id };
+    return this.collection(m).findOne(filter, { promoteValues: false, promoteLongs: false, bsonRegExp: true }) as Promise<Doc | null>;
+  }
+
+  /**
+   * Save several documents, or none. MongoDB transactions need a replica set and TypeORM does not drive
+   * them, so when one document can't be saved, those written before it are put back as they were, except
+   * where someone else has changed them since.
+   */
+  private async allOrNone<T>(m: EntityMetadata, work: (write: <R>(id: unknown, save: () => Promise<R>, saved?: () => unknown) => Promise<R>) => Promise<T>): Promise<T> {
+    const text = (d: Doc | null) => d && JSON.stringify(this.lib.BSON.EJSON.serialize(d, { relaxed: false }));
+    const same = (a: Doc | null, b: Doc | null) => text(a) === text(b);
+    const written: { id: unknown; before: Doc | null; after?: Doc | null }[] = [];
+    try {
+      return await work(async (id, save, saved) => {
+        const known = id !== null && id !== undefined;
+        const one: (typeof written)[number] = { id, before: known ? await this.image(m, id) : null };
+        written.push(one);
+        try {
+          return await save();
+        } finally {
+          one.id = known ? id : saved?.();
+          // it can be stored even though this failed: a listener that runs after the save may have thrown
+          if ((one.id ?? null) !== null) one.after = await this.image(m, one.id).catch(() => undefined);
+        }
+      });
+    } catch (e) {
+      const key = m.primaryColumns[0].databasePath;
+      const left: unknown[] = [];
+      for (const { id, before, after } of written.reverse()) {
+        if ((id ?? null) === null || (after !== undefined && same(before, after))) continue;
+        try {
+          if (after === undefined || !same(await this.image(m, id), after)) left.push(id);
+          else if (before) await this.track(`${shellCollection(m.tableName)}.replaceOne(${shellStringify({ [key]: id })}, …)`, () => this.collection(m).replaceOne({ [key]: id }, before));
+          else await this.track(`${shellCollection(m.tableName)}.deleteMany(${shellStringify({ [key]: id })})`, () => this.collection(m).deleteMany({ [key]: id }));
+        } catch {
+          left.push(id);
+        }
+      }
+      if (!left.length) throw e;
+      const ids = left.slice(0, 5).map((id) => describeKey({ [key]: String(id) })).join(", ") + (left.length > 5 ? ` and ${left.length - 5} more` : "");
+      throw new StudioError(`${(e as Error).message}. ${left.length === 1 ? "One document" : `${left.length} documents`} of this save may be stored already and could not be put back: ${ids}`);
+    }
+  }
+
   async insert(table: string, rows: Record<string, unknown>[], existing?: "update") {
     const m = this.meta(table);
     this.assertWritable(m);
@@ -716,13 +764,18 @@ export class MongoStudioAdapter {
       const taken = keys.filter((_, i) => seen.has(String(ids[i])) || !seen.add(String(ids[i])));
       if (taken.length) throw new RowExists(m.name, taken.map((r) => ({ [pk.databasePath]: r[pk.databasePath] })));
     }
-    // MongoDB transactions need a replica set and TypeORM does not drive them, so rows are saved one by one.
-    for (const clean of given) {
-      const entity = this.apply(m, repo.create(), clean);
-      const saved = await this.track(`${shellCollection(m.tableName)}.insertOne(${shellStringify(this.typed(m, clean))})`, () => repo.save(entity));
-      out.push(await this.reload(m, pk.getEntityValue(saved)));
-    }
-    return { rows: out };
+    return this.allOrNone(m, async (write) => {
+      for (const clean of given) {
+        const entity = this.apply(m, repo.create(), clean);
+        const saved = await write(
+          pk.getEntityValue(entity),
+          () => this.track(`${shellCollection(m.tableName)}.insertOne(${shellStringify(this.typed(m, clean))})`, () => repo.save(entity)),
+          () => pk.getEntityValue(entity),
+        );
+        out.push(await this.reload(m, pk.getEntityValue(saved)));
+      }
+      return { rows: out };
+    });
   }
 
   async update(table: string, updates: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[]) {
@@ -731,7 +784,8 @@ export class MongoStudioAdapter {
     assertSaved(m.columns, updates.map((u) => u.changes), "update", (c) => c.databasePath);
     const repo = this.dataSource.getMongoRepository(m.target);
     const pk = m.primaryColumns[0];
-    // every document is checked before any is changed: MongoDB has no transaction around them here
+    if (updates.some((u) => pk.databasePath in u.changes)) throw new StudioError(`${pk.databasePath} can't be changed on MongoDB documents`);
+    // every document is checked before any is changed
     const conflicts: string[] = [];
     for (const u of updates) {
       if (!u.original || typeof u.original !== "object" || !Object.keys(u.changes).length) continue;
@@ -747,33 +801,40 @@ export class MongoStudioAdapter {
       );
     }
     const ids: unknown[] = [];
-    for (const u of updates) {
-      const id = this.pkValue(m, u.row);
-      ids.push(id);
-      if (!Object.keys(u.changes).length) continue;
-      if (pk.databasePath in u.changes) throw new StudioError(`${pk.databasePath} can't be changed on MongoDB documents`);
-      const filter = { [pk.databasePath]: id };
-      const text = `${shellCollection(m.tableName)}.updateOne(${shellStringify(filter)}, { $set: ${shellStringify(this.typed(m, u.changes))} })`;
-      await this.track(text, async () => {
-        // Load → change → save, so @UpdateDateColumn, @VersionColumn, listeners and subscribers behave as in the app.
-        const entity = await repo.findOne({ where: filter } as never);
-        if (!entity) throw new StudioError(`Row no longer exists in ${m.name}`);
-        await repo.save(this.apply(m, entity, u.changes));
-      });
-    }
+    return this.allOrNone(m, async (write) => {
+      for (const u of updates) {
+        const id = this.pkValue(m, u.row);
+        ids.push(id);
+        if (!Object.keys(u.changes).length) continue;
+        const filter = { [pk.databasePath]: id };
+        const text = `${shellCollection(m.tableName)}.updateOne(${shellStringify(filter)}, { $set: ${shellStringify(this.typed(m, u.changes))} })`;
+        await write(id, () => this.track(text, async () => {
+          // Load → change → save, so @UpdateDateColumn, @VersionColumn, listeners and subscribers behave as in the app.
+          const entity = await repo.findOne({ where: filter } as never);
+          if (!entity) throw new StudioError(`Row no longer exists in ${m.name}`);
+          await repo.save(this.apply(m, entity, u.changes));
+        }));
+      }
+      return { rows: await this.readBack(m, ids) };
+    });
+  }
+
+  /** The documents just saved, as they are now, in the order of `ids`. */
+  private async readBack(m: EntityMetadata, ids: unknown[]): Promise<Record<string, unknown>[]> {
+    const key = m.primaryColumns[0].databasePath;
     const name = (id: unknown) => `${typeof id} ${String(id)}`;
     const found = new Map<string, Doc>();
     for (let i = 0; i < ids.length; i += 500) {
-      const filter = { [pk.databasePath]: { $in: ids.slice(i, i + 500) } };
+      const filter = { [key]: { $in: ids.slice(i, i + 500) } };
       const docs = await this.track(`${shellCollection(m.tableName)}.find(${shellStringify(filter)})`, () => this.collection(m).find(filter).toArray());
-      for (const doc of docs) found.set(name(doc[pk.databasePath]), doc);
+      for (const doc of docs) found.set(name(doc[key]), doc);
     }
     const rows: Record<string, unknown>[] = [];
     for (const id of ids) {
       const doc = found.get(name(id));
       rows.push(doc ? this.hydrate(m, doc) : await this.reload(m, id));
     }
-    return { rows };
+    return rows;
   }
 
   async delete(table: string, rows: Record<string, unknown>[], asLoaded = false) {

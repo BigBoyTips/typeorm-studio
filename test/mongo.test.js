@@ -373,6 +373,61 @@ test("a new document never overwrites the one that has its _id", { skip }, async
   }
 });
 
+test("a save of several documents is stored as a whole or not at all", { skip }, async () => {
+  const { Long, Int32, Double, Decimal128, Binary, ObjectId } = require("mongodb");
+  let after = async () => {}; // runs once a document is stored, like a listener of the application
+  const Part = new EntitySchema({
+    name: "Part",
+    tableName: "studio_part",
+    columns: { _id: { type: "string", objectId: true, primary: true }, code: { type: String }, n: { type: Number, nullable: true } },
+  });
+  const own = await new DataSource({ type: "mongodb", url: URL, entities: [Part] }).initialize();
+  try {
+    own.subscribers.push({ listenTo: () => "Part", afterInsert: (e) => after(e.entity), afterUpdate: (e) => after(e.entity) });
+    const repo = own.getMongoRepository(Part);
+    const coll = own.mongoManager.queryRunner ?? own.driver.queryRunner;
+    const raw = coll.databaseConnection.db(own.driver.database).collection("studio_part");
+    await raw.deleteMany({});
+    await raw.createIndex({ code: 1 }, { unique: true });
+    const run = createStudioDispatcher(own);
+    const exact = async () => JSON.stringify(await raw.find({}, { promoteValues: false, promoteLongs: false, bsonRegExp: true, sort: { code: 1 } }).toArray(), (k, v) => (typeof v === "bigint" ? String(v) : v));
+    await raw.insertOne({ code: "taken", big: Long.fromString("9007199254740993"), int: new Int32(1), dbl: new Double(1), dec: new Decimal128("1.10"), bin: new Binary(Buffer.from([1, 2])), re: /a/i, at: new Date(5), deep: { l: [Long.fromNumber(2), null, "x"] } });
+    await raw.insertOne({ code: "b", n: new Int32(1) });
+    const before = await exact();
+    const insert = (codes) => run({ procedure: "insert", table: "Part", rows: codes.map((code) => ({ code, n: 5 })) });
+    const failed = await insert(["x", "y", "taken", "z"]);
+    assert.match(failed.error.message, /duplicate key/);
+    assert.doesNotMatch(failed.error.message, /could not be put back/);
+    assert.equal(await exact(), before, "nothing of the insert is left");
+
+    const rows = (await run({ procedure: "query", table: "Part", pageIndex: 0, pageSize: 10, sortOrder: [{ column: "code", direction: "desc" }] })).result.rows;
+    const edits = (codes) => rows.map((r, i) => ({ row: { _id: r._id }, changes: { code: codes[i], n: 9 }, original: { code: r.code, n: r.n } }));
+    assert.match((await run({ procedure: "update", table: "Part", updates: edits(["free", "free"]) })).error.message, /duplicate key/);
+    assert.equal(await exact(), before, "every value is back, with its type");
+
+    // stored, and then the application's listener throws
+    after = async () => { throw new Error("listener"); };
+    assert.equal((await insert(["x"])).error.message, "listener");
+    assert.equal((await run({ procedure: "update", table: "Part", updates: edits(["p", "q"]) })).error.message, "listener");
+    assert.equal(await exact(), before);
+
+    // what someone else changes in the meantime is not overwritten
+    let n = 0;
+    after = async () => { if (++n === 2) await raw.updateOne({ code: "p" }, { $set: { theirs: 1 } }).then(() => { throw new Error("listener"); }); };
+    const partly = await run({ procedure: "update", table: "Part", updates: edits(["p", "q"]) });
+    assert.match(partly.error.message, /^listener\. One document of this save may be stored already and could not be put back: _id/);
+    assert.deepEqual((await raw.find({}, { sort: { code: 1 } }).toArray()).map((d) => [d.code, d.theirs]), [["b", undefined], ["p", 1]]);
+
+    after = async () => {};
+    const ok = await insert(["k1", "k2"]);
+    assert.deepEqual(ok.result.rows.map((r) => r.code), ["k1", "k2"]);
+    assert.ok(ObjectId.isValid(ok.result.rows[0]._id));
+    await raw.drop();
+  } finally {
+    await own.destroy();
+  }
+});
+
 test("!= leaves out documents without a value, as on the SQL databases", { skip }, async () => {
   const { rows: made } = await call({ procedure: "insert", table: "Book", rows: [{ title: "no pages", pages: null }] });
   // createDate fills it in: take it out, as in a document written by something else
