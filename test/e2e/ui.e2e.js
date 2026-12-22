@@ -783,6 +783,38 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await api({ procedure: "delete", table: "Tag", rows: left.map((r) => ({ id: r.id })) });
   });
 
+  await step("two tabs: a view or a column setting stored in one outlives what the other stores", async () => {
+    await go("#table=post&view=table");
+    const other = await page.context().newPage();
+    try {
+      await other.goto(BASE + "#table=tag&view=table");
+      await other.waitForSelector("#grid tbody tr[data-r]");
+      const saveView = async (p, name) => {
+        await p.click("#views-btn");
+        await p.locator("#menu button", { hasText: /Save current view|^Update/ }).click();
+        await p.fill('#popover [aria-label="View name"]', name);
+        await p.keyboard.press("Enter");
+      };
+      await saveView(page, "first tab");
+      await saveView(other, "of tag");
+      await other.goto(BASE + "#table=post&view=table&sort=id:desc");
+      await other.waitForSelector('#grid thead th .name >> text="title"');
+      await saveView(other, "second tab");
+      await saveView(page, "first tab again");
+      await page.click("#views-btn");
+      const menu = await page.textContent("#menu");
+      for (const name of ["first tab", "second tab", "first tab again"]) assert(menu.includes(name), `${name}: ${menu}`);
+      await page.keyboard.press("Escape");
+      const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("typeorm-studio:views")));
+      assert(Object.values(stored).flat().some((v) => v.name === "of tag"), "another table's view");
+    } finally {
+      await other.close();
+      await page.evaluate(() => localStorage.removeItem("typeorm-studio:views"));
+      await page.reload();
+      await page.waitForSelector("#grid tbody tr[data-r]");
+    }
+  });
+
   await step("a slow server: another table's rows go at once, and a running query isn't run again", async () => {
     await go("#table=post");
     let ran = 0;
