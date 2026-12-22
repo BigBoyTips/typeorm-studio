@@ -1512,7 +1512,7 @@
         el("div", { class: "note", text: dateOnly ? "" : `Editing in local time (${tzLabel()})` })),
         foot(el("button", { type: "button", onclick: () => commit(dateOnly ? toLocalInput(new Date(), false) : new Date().toISOString()) }, "Now"), el("button", { type: "button", onclick: () => commit(read()) }, el("kbd", {}, "Enter"), "Save")));
     } else {
-      const numeric = c.group === "numeric";
+      const numeric = c.group === "numeric" && !c.isArray; // an int[] is edited as a list: [1, 2] or {1,2}
       input = numeric
         ? el("input", { type: "text", inputmode: "decimal", autocomplete: "off", spellcheck: "false", "aria-label": c.name, "aria-describedby": "field-err" })
         : el("textarea", { rows: c.group === "json" ? 8 : 1, spellcheck: "false", "aria-label": c.name, "aria-describedby": "field-err" });
@@ -1533,7 +1533,7 @@
         if (!raw) return "";
         try { JSON.parse(raw); return ""; } catch (e) { return "Invalid JSON: " + e.message; }
       }
-      if (c.group === "numeric") {
+      if (c.group === "numeric" && !c.isArray) {
         if (!raw) return c.nullable || dr.kind === "new" ? "" : "Enter a number";
         if (!/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(raw)) return `“${raw}” is not a number`;
         if ((INT_TYPE.test(c.type) || INT_TYPE.test(c.dbType || "")) && !/^[-+]?\d+$/.test(raw)) return "Enter a whole number";
