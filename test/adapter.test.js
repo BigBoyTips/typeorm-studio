@@ -3638,3 +3638,36 @@ test("big numbers and moments are exact however the application set up its drive
     await own.destroy();
   }
 });
+
+test("a save is compared with the row in the table, not with the one in TypeORM's cache", async () => {
+  const N = new EntitySchema({
+    name: "StudioFresh",
+    tableName: "studio_fresh",
+    columns: { id: { type: Number, primary: true }, name: { type: String, length: 50 } },
+    relations: { parent: { type: "many-to-one", target: "StudioFresh", joinColumn: { name: "parentId" }, treeParent: true, nullable: true, onDelete: "NO ACTION" }, children: { type: "one-to-many", target: "StudioFresh", inverseSide: "parent", treeChildren: true } },
+    trees: [{ type: "materialized-path" }],
+  });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [N], synchronize: true, cache: { alwaysEnabled: true, duration: 60000 } }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const table = "StudioFresh";
+    const save = async (row) => {
+      const r = await run({ procedure: "insert", table, rows: [row], existing: "update" });
+      assert.equal(r.ok, true, r.error?.message);
+      return r.result.rows[0].name;
+    };
+    assert.equal(await save({ id: 1, name: "first" }), "first");
+    assert.equal(await save({ id: 1, name: "first" }), "first", "the row is there now");
+    await own.query("UPDATE studio_fresh SET name = 'theirs'");
+    assert.equal(await save({ id: 1, name: "first" }), "first");
+    assert.equal(await save({ id: 2, name: "below", parentId: 1 }), "below");
+    assert.deepEqual((await own.query("SELECT name, mpath FROM studio_fresh ORDER BY id")).map((r) => ({ ...r })), [{ name: "first", mpath: "1." }, { name: "below", mpath: "1.2." }]);
+    const repo = own.getRepository("StudioFresh");
+    await repo.find();
+    await own.query("UPDATE studio_fresh SET name = 'later'");
+    assert.deepEqual((await repo.find()).map((r) => r.name).sort(), ["below", "first"], "the application's own cache is as it was");
+  } finally {
+    await own.query("DROP TABLE studio_fresh");
+    await own.destroy();
+  }
+});

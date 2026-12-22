@@ -2023,11 +2023,31 @@ export class TypeormStudioAdapter {
     this.assertWritable(m);
     assertSaved(m.columns, rows, "insert");
     assertSaved(m.columns, updates.map((u) => u.changes), "update");
-    return this.dataSource.transaction(async (em) => ({
+    return this.transaction(async (em) => ({
       inserted: rows.length ? await this.insertRows(em, m, rows, existing) : [],
       updated: updates.length ? await this.updateRows(em, m, updates) : [],
       affected: deletes.length ? await this.deleteRows(em, m, deletes, asLoaded === true) : 0,
     }));
+  }
+
+  /**
+   * A transaction in which TypeORM reads the tables themselves. With its cache always on, its save() would
+   * compare a row with what the cache has of it, and leave out a change that is one no more.
+   */
+  private transaction<T>(work: (em: EntityManager) => Promise<T>): Promise<T> {
+    const ds = this.dataSource;
+    const { cache } = ds.options;
+    if (typeof cache !== "object" || !cache.alwaysEnabled) return ds.transaction(work);
+    return ds.transaction(async (em) => {
+      const runner = em.queryRunner as { manager: EntityManager } & NonNullable<EntityManager["queryRunner"]>;
+      const uncached = (Object.create(ds, { queryResultCache: { value: undefined } }) as DataSource).createEntityManager(runner);
+      runner.manager = uncached; // what save() and the tree tables use; SQLite has one runner for all
+      try {
+        return await work(uncached);
+      } finally {
+        runner.manager = em;
+      }
+    });
   }
 
   private async insertRows(em: EntityManager, m: EntityMetadata, rows: Record<string, unknown>[], existing?: "update") {

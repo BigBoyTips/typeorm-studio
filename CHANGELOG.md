@@ -521,6 +521,9 @@ All notable changes to this project are listed here. The format follows
   numbers (`parseInt8: true` or a type parser on PostgreSQL, `supportBigNumbers: false` on MySQL and MariaDB) and a key is
   larger than 2^53: 9007199254740993 was read as 9007199254740992. Such keys, and large decimals with `decimalNumbers`,
   are now read with every digit. With `dateStrings`, `timestamp` columns of MySQL and MariaDB are moments again.
+- **An import that updates rows could leave a change out** when TypeORM's query cache is always on
+  (`cache: { alwaysEnabled: true }`): the new values were compared with cached ones instead of the table's. Moving a row
+  in a tree entity, and adding a row whose key was looked for shortly before, failed for the same reason.
 
 ## [2.2.2] - 2026-12-20
 
