@@ -340,6 +340,15 @@ export interface ColumnStats {
   top: { value: unknown; count: number }[];
 }
 
+/** What each part means: see the `insert`, `update` and `delete` requests. */
+export interface SaveDetails {
+  rows?: Record<string, unknown>[];
+  existing?: "update";
+  updates?: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[];
+  deletes?: Record<string, unknown>[];
+  asLoaded?: boolean;
+}
+
 export type StudioRequest =
   | { procedure: "introspect" }
   | { procedure: "count"; tables?: string[] }
@@ -376,6 +385,11 @@ export type StudioRequest =
        */
       asLoaded?: boolean;
     }
+  | ({
+      /** New rows, edits and deletions of one entity, stored together or not at all. They run in this order. */
+      procedure: "save";
+      table: string;
+    } & SaveDetails)
   | { procedure: "raw"; sql: string; params?: Record<string, unknown> }
   | { procedure: "sql-schema" }
   | { procedure: "table-ddl"; table: string }

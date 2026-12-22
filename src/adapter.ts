@@ -22,6 +22,7 @@ import type {
   StudioColumn,
   StudioRelation,
   StudioTable,
+  SaveDetails,
 } from "./types";
 import { logStudioOperation } from "./insights";
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
@@ -1699,53 +1700,65 @@ export class TypeormStudioAdapter {
   }
 
   async insert(table: string, rows: Record<string, unknown>[], existing?: "update") {
+    return { rows: (await this.save(table, { rows, existing })).inserted };
+  }
+
+  /** New rows, edits and deletions in one transaction: all of them are stored, or none. */
+  async save(table: string, { existing, asLoaded, ...given }: SaveDetails) {
+    const rows = given.rows ?? [], updates = given.updates ?? [], deletes = given.deletes ?? [];
     const m = this.meta(table);
     this.assertWritable(m);
     assertSaved(m.columns, rows, "insert");
-    const saved = await this.dataSource.transaction(async (em) => {
-      const out: Record<string, unknown>[] = [];
-      const taken: Record<string, unknown>[] = [];
-      await this.assertGeometry(em, m, rows);
-      const check = existing !== "update" && !(await this.keysFree(em, m, rows));
-      for (const given of rows) {
-        const as = this.insertedAs(m, given);
-        const repo = em.getRepository(as.target);
-        // the other types' columns are empty for this one
-        const row = as === m ? given : Object.fromEntries(Object.entries(given).filter(([k, v]) => {
-          if (as.columns.some((c) => c.databaseName === k)) return true;
-          if (v !== null && v !== undefined && v !== "") throw new StudioError(`${k} is not a column of ${as.name}`);
-          return false;
-        }));
-        // "" means "empty string" for text columns (as in Prisma Studio) and "not set" for everything else
-        const clean = Object.fromEntries(
-          Object.entries(row).filter(([k, v]) => v !== undefined && (v !== "" || columnType(this.column(m, k)).group === "string")),
-        );
-        // also finds a key given twice in `rows`
-        if (check && (await this.keyTaken(em, m, clean))) {
-          taken.push(this.pkOnly(m, clean));
-          continue;
-        }
-        const entity = this.toEntity(as, clean);
-        const exact = this.exactlySaved(as, clean);
-        for (const e of exact) e.column.setEntityValue(entity, e.near);
-        // A many-to-many junction's columns are virtual relation columns, which repo.create()
-        // drops, so the row would be inserted as NULLs; insert its values as they are.
-        const saved = m.tableType === "junction" ? (await em.createQueryBuilder().insert().into(m.target).values(entity).execute(), entity) : await repo.save(repo.create(entity));
-        const pkRow: Record<string, unknown> = {};
-        for (const c of m.primaryColumns) {
-          const v = c.getEntityValue(saved);
-          pkRow[c.databaseName] = v;
-        }
-        // by table name, so that this isn't one more version of the row
-        if (exact.length) {
-          await this.writeColumns(em, m, pkRow, exact.map((e) => ({ column: e.column, sql: e.sql })), Object.assign({}, ...exact.map((e) => e.params)));
-        }
-        out.push(pkRow);
+    assertSaved(m.columns, updates.map((u) => u.changes), "update");
+    return this.dataSource.transaction(async (em) => ({
+      inserted: rows.length ? await this.insertRows(em, m, rows, existing) : [],
+      updated: updates.length ? await this.updateRows(em, m, updates) : [],
+      affected: deletes.length ? await this.deleteRows(em, m, deletes, asLoaded === true) : 0,
+    }));
+  }
+
+  private async insertRows(em: EntityManager, m: EntityMetadata, rows: Record<string, unknown>[], existing?: "update") {
+    const out: Record<string, unknown>[] = [];
+    const taken: Record<string, unknown>[] = [];
+    await this.assertGeometry(em, m, rows);
+    const check = existing !== "update" && !(await this.keysFree(em, m, rows));
+    for (const given of rows) {
+      const as = this.insertedAs(m, given);
+      const repo = em.getRepository(as.target);
+      // the other types' columns are empty for this one
+      const row = as === m ? given : Object.fromEntries(Object.entries(given).filter(([k, v]) => {
+        if (as.columns.some((c) => c.databaseName === k)) return true;
+        if (v !== null && v !== undefined && v !== "") throw new StudioError(`${k} is not a column of ${as.name}`);
+        return false;
+      }));
+      // "" means "empty string" for text columns (as in Prisma Studio) and "not set" for everything else
+      const clean = Object.fromEntries(
+        Object.entries(row).filter(([k, v]) => v !== undefined && (v !== "" || columnType(this.column(m, k)).group === "string")),
+      );
+      // also finds a key given twice in `rows`
+      if (check && (await this.keyTaken(em, m, clean))) {
+        taken.push(this.pkOnly(m, clean));
+        continue;
       }
-      if (taken.length) throw new RowExists(m.name, taken);
-      return this.readBack(em, m, out);
-    });
-    return { rows: saved };
+      const entity = this.toEntity(as, clean);
+      const exact = this.exactlySaved(as, clean);
+      for (const e of exact) e.column.setEntityValue(entity, e.near);
+      // A many-to-many junction's columns are virtual relation columns, which repo.create()
+      // drops, so the row would be inserted as NULLs; insert its values as they are.
+      const saved = m.tableType === "junction" ? (await em.createQueryBuilder().insert().into(m.target).values(entity).execute(), entity) : await repo.save(repo.create(entity));
+      const pkRow: Record<string, unknown> = {};
+      for (const c of m.primaryColumns) {
+        const v = c.getEntityValue(saved);
+        pkRow[c.databaseName] = v;
+      }
+      // by table name, so that this isn't one more version of the row
+      if (exact.length) {
+        await this.writeColumns(em, m, pkRow, exact.map((e) => ({ column: e.column, sql: e.sql })), Object.assign({}, ...exact.map((e) => e.params)));
+      }
+      out.push(pkRow);
+    }
+    if (taken.length) throw new RowExists(m.name, taken);
+    return this.readBack(em, m, out);
   }
 
   /**
@@ -1754,88 +1767,86 @@ export class TypeormStudioAdapter {
    * save is refused with an EditConflict if any of those columns changed since: nothing is saved.
    */
   async update(table: string, updates: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[]) {
-    const m = this.meta(table);
-    this.assertWritable(m);
-    assertSaved(m.columns, updates.map((u) => u.changes), "update");
-    const saved = await this.dataSource.transaction(async (em) => {
-      const repo = em.getRepository(m.target);
-      const conflicts: string[] = [];
-      await this.assertGeometry(em, m, updates.map((u) => u.changes));
-      for (const u of updates) {
-        if (!u.original || typeof u.original !== "object" || !Object.keys(u.changes).length) continue;
+    return { rows: (await this.save(table, { updates })).updated };
+  }
+
+  private async updateRows(em: EntityManager, m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>) {
+    const repo = em.getRepository(m.target);
+    const conflicts: string[] = [];
+    await this.assertGeometry(em, m, updates.map((u) => u.changes));
+    for (const u of updates) {
+      if (!u.original || typeof u.original !== "object" || !Object.keys(u.changes).length) continue;
+      const now = await this.lockedRow(em, m, u.row);
+      if (!now) throw new StudioError(`Row no longer exists in ${m.name}`);
+      const changed = Object.keys(u.changes).filter((k) => k in u.original! && !sameSentValue(now[k], u.original![k]));
+      if (changed.length) conflicts.push(`${describeKey(this.pkOnly(m, u.row))} (${changed.join(", ")})`);
+    }
+    if (conflicts.length) {
+      throw new EditConflict(
+        `Not saved: ${conflicts.length === 1 ? "a row" : `${conflicts.length} rows`} of ${m.name} changed since you loaded ${conflicts.length === 1 ? "it" : "them"}: ${conflicts.join("; ")}.`,
+      );
+    }
+    for (const u of updates) {
+      if (!Object.keys(u.changes).length) continue;
+      this.pkWhere(m, u.row); // says which key is missing
+      await this.assertOneRow(em, m, u.row);
+      let place: (() => Promise<void>) | undefined;
+      const joins = m.treeParentRelation?.joinColumns.filter((c) => c.databaseName in u.changes) ?? [];
+      if (joins.length) {
+        // update() writes the parent's key alone; the row, and those below it, also have a place in the
+        // closure table, path or nested set that TypeORM's tree queries read
+        if (m.primaryColumns.some((c) => c.databaseName in u.changes)) throw new StudioError("Change the key and the parent of a row in two saves");
         const now = await this.lockedRow(em, m, u.row);
         if (!now) throw new StudioError(`Row no longer exists in ${m.name}`);
-        const changed = Object.keys(u.changes).filter((k) => k in u.original! && !sameSentValue(now[k], u.original![k]));
-        if (changed.length) conflicts.push(`${describeKey(this.pkOnly(m, u.row))} (${changed.join(", ")})`);
-      }
-      if (conflicts.length) {
-        throw new EditConflict(
-          `Not saved: ${conflicts.length === 1 ? "a row" : `${conflicts.length} rows`} of ${m.name} changed since you loaded ${conflicts.length === 1 ? "it" : "them"}: ${conflicts.join("; ")}.`,
-        );
-      }
-      for (const u of updates) {
-        if (!Object.keys(u.changes).length) continue;
-        this.pkWhere(m, u.row); // says which key is missing
-        await this.assertOneRow(em, m, u.row);
-        let place: (() => Promise<void>) | undefined;
-        const joins = m.treeParentRelation?.joinColumns.filter((c) => c.databaseName in u.changes) ?? [];
-        if (joins.length) {
-          // update() writes the parent's key alone; the row, and those below it, also have a place in the
-          // closure table, path or nested set that TypeORM's tree queries read
-          if (m.primaryColumns.some((c) => c.databaseName in u.changes)) throw new StudioError("Change the key and the parent of a row in two saves");
-          const now = await this.lockedRow(em, m, u.row);
-          if (!now) throw new StudioError(`Row no longer exists in ${m.name}`);
-          await this.assertNoLoop(em, m, now, { ...now, ...u.changes });
-          const root = joins.some((c) => (this.coerce(c, u.changes[c.databaseName]) ?? null) === null);
-          if (m.materializedPathColumn) place = () => this.writePaths(em, m, u.row);
-          else if (m.nestedSetLeftColumn && !root) place = () => this.moveInNestedSet(em, m, now);
-          else {
-            await repo.save(repo.create(this.toEntity(m, { ...this.pkOnly(m, u.row), ...u.changes })));
-            continue;
-          }
+        await this.assertNoLoop(em, m, now, { ...now, ...u.changes });
+        const root = joins.some((c) => (this.coerce(c, u.changes[c.databaseName]) ?? null) === null);
+        if (m.materializedPathColumn) place = () => this.writePaths(em, m, u.row);
+        else if (m.nestedSetLeftColumn && !root) place = () => this.moveInNestedSet(em, m, now);
+        else {
+          await repo.save(repo.create(this.toEntity(m, { ...this.pkOnly(m, u.row), ...u.changes })));
+          continue;
         }
-        const set = this.toEntity(m, u.changes);
-        // the parent's key as a column of its own is enough: together they would set it twice
-        if (place && joins.every((c) => !c.isVirtual)) delete set[m.treeParentRelation!.propertyName];
-        const exact = this.exactlySaved(m, u.changes);
-        for (const e of exact) e.column.setEntityValue(set, () => e.sql);
-        const res = await em.createQueryBuilder().update(m.target).set(set).setParameters(Object.assign({}, ...exact.map((e) => e.params))).where(...this.keyCondition(m, u.row, (c) => this.esc(c.databaseName))).execute();
-        // MySQL reports 0 affected rows for no-op updates, so confirm before failing.
-        if (res.affected === 0 && !(await this.lockedRow(em, m, u.row))) {
-          throw new StudioError(`Row no longer exists in ${m.name}`);
-        }
-        await place?.();
       }
-      const keys = updates.map((u) => {
-        // primary key may itself have been edited
-        const pk: Record<string, unknown> = {};
-        for (const c of m.primaryColumns) pk[c.databaseName] = c.databaseName in u.changes ? u.changes[c.databaseName] : u.row[c.databaseName];
-        return pk;
-      });
-      return this.readBack(em, m, keys);
+      const set = this.toEntity(m, u.changes);
+      // the parent's key as a column of its own is enough: together they would set it twice
+      if (place && joins.every((c) => !c.isVirtual)) delete set[m.treeParentRelation!.propertyName];
+      const exact = this.exactlySaved(m, u.changes);
+      for (const e of exact) e.column.setEntityValue(set, () => e.sql);
+      const res = await em.createQueryBuilder().update(m.target).set(set).setParameters(Object.assign({}, ...exact.map((e) => e.params))).where(...this.keyCondition(m, u.row, (c) => this.esc(c.databaseName))).execute();
+      // MySQL reports 0 affected rows for no-op updates, so confirm before failing.
+      if (res.affected === 0 && !(await this.lockedRow(em, m, u.row))) {
+        throw new StudioError(`Row no longer exists in ${m.name}`);
+      }
+      await place?.();
+    }
+    const keys = updates.map((u) => {
+      // primary key may itself have been edited
+      const pk: Record<string, unknown> = {};
+      for (const c of m.primaryColumns) pk[c.databaseName] = c.databaseName in u.changes ? u.changes[c.databaseName] : u.row[c.databaseName];
+      return pk;
     });
-    return { rows: saved };
+    return this.readBack(em, m, keys);
   }
 
   async delete(table: string, rows: Record<string, unknown>[], asLoaded = false) {
-    const m = this.meta(table);
-    this.assertWritable(m);
+    return { affected: (await this.save(table, { deletes: rows, asLoaded })).affected };
+  }
+
+  private async deleteRows(em: EntityManager, m: EntityMetadata, rows: Record<string, unknown>[], asLoaded: boolean) {
     let affected = 0;
-    await this.dataSource.transaction(async (em) => {
-      const conflicts: string[] = [];
-      for (const row of asLoaded ? rows : []) {
-        const changed = changedColumns(await this.lockedRow(em, m, row), row);
-        if (changed) conflicts.push(`${describeKey(this.pkOnly(m, row))}${changed}`);
-      }
-      if (conflicts.length) throw notDeleted(m.name, conflicts);
-      for (const row of rows) {
-        this.pkWhere(m, row); // says which key is missing
-        await this.assertOneRow(em, m, row);
-        const res = await em.createQueryBuilder().delete().from(m.target).where(...this.keyCondition(m, row, (c) => this.esc(c.databaseName))).execute();
-        affected += res.affected ?? 0;
-      }
-    });
-    return { affected };
+    const conflicts: string[] = [];
+    for (const row of asLoaded ? rows : []) {
+      const changed = changedColumns(await this.lockedRow(em, m, row), row);
+      if (changed) conflicts.push(`${describeKey(this.pkOnly(m, row))}${changed}`);
+    }
+    if (conflicts.length) throw notDeleted(m.name, conflicts);
+    for (const row of rows) {
+      this.pkWhere(m, row); // says which key is missing
+      await this.assertOneRow(em, m, row);
+      const res = await em.createQueryBuilder().delete().from(m.target).where(...this.keyCondition(m, row, (c) => this.esc(c.databaseName))).execute();
+      affected += res.affected ?? 0;
+    }
+    return affected;
   }
 
   /**

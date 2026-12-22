@@ -613,7 +613,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     let slow = "";
     const wait = async (route) => {
       const { procedure, pageSize } = route.request().postDataJSON();
-      if ((slow === "save" && /^(insert|update)$/.test(procedure)) || (slow === "load" && procedure === "query" && pageSize !== 250)) await new Promise((r) => setTimeout(r, 500));
+      if ((slow === "save" && /^(insert|update|save)$/.test(procedure)) || (slow === "load" && procedure === "query" && pageSize !== 250)) await new Promise((r) => setTimeout(r, 500));
       await route.continue();
     };
     await page.route("**/api", wait);
@@ -660,6 +660,45 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.unroute("**/api", wait);
     await api({ procedure: "delete", table: "Tag", rows: now.slice(before.length).map(({ id }) => ({ id })) });
     await api({ procedure: "update", table: "Tag", updates: [top, next].map((r) => ({ row: { id: r.id }, changes: { label: r.label } })) });
+  });
+
+  await step("a new row and an edit are saved together: when one can't be, both stay unsaved", async () => {
+    const api = (body) => page.evaluate((b) => fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }).then((r) => r.json()), body);
+    const labels = async () => (await api({ procedure: "query", table: "Tag", pageIndex: 0, pageSize: 250, search: "together" })).result.rows.map((r) => r.label).sort().join();
+    const [gone] = (await api({ procedure: "insert", table: "Tag", rows: [{ label: "together old" }] })).result.rows;
+    await go("#table=post");
+    await go("#table=tag&view=table&sort=id:desc");
+    const label = await colIndex("label");
+    const type = async (r, text) => {
+      await cell(r, label).dblclick();
+      await page.waitForSelector("#popover textarea");
+      await page.fill("#popover textarea", text);
+      await page.keyboard.press("Enter");
+    };
+    await type(0, "together edited");
+    await page.click("#insert-btn");
+    await page.keyboard.press("Escape");
+    await type(0, "together new");
+    await api({ procedure: "delete", table: "Tag", rows: [{ id: gone.id }] });
+    await page.click("#save-btn");
+    await page.waitForSelector(".toast:has-text('no longer exists')");
+    assert((await labels()) === "", "nothing is stored: " + (await labels()));
+    assert(/2/.test(await page.textContent("#save-btn")), "both are still to be saved: " + (await page.textContent("#save-btn")));
+    // back again, so both can be saved, and undone, in one go
+    await api({ procedure: "insert", table: "Tag", rows: [{ id: gone.id, label: "together old" }] });
+    const sent = [];
+    const watch = (r) => { if (r.url().endsWith("/api") && r.method() === "POST") { const { procedure } = r.postDataJSON(); if (/^(insert|update|delete|save)$/.test(procedure)) sent.push(procedure); } };
+    page.on("request", watch);
+    await page.click("#save-btn");
+    await page.waitForSelector(".toast.with-action:has-text('Saved 2 rows')");
+    await settle(400);
+    assert((await labels()) === "together edited,together new", await labels());
+    await page.click(".toast.with-action .toast-act");
+    await page.waitForSelector(".toast:has-text('Undid the last save (2 rows)')");
+    page.off("request", watch);
+    assert((await labels()) === "together old", await labels());
+    assert(sent.join() === "save,save", sent.join());
+    await api({ procedure: "delete", table: "Tag", rows: [{ id: gone.id }] });
   });
 
   await step("infinite scroll: no row twice or left out when others add and delete, and a save keeps your place", async () => {

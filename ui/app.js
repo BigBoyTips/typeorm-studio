@@ -110,8 +110,8 @@
   /* API (every call is logged for the Console view)                  */
   /* ================================================================ */
   // Like Prisma Studio, the Console shows data operations; the background drift check is left out.
-  const LOGGED = new Set(["introspect", "query", "export", "insert", "update", "delete", "raw", "db-objects", "db-object", "db-object-save", "db-object-run", "db-object-drop"]);
-  const WRITES = new Set(["insert", "update", "delete", "raw", "db-object-save", "db-object-run", "db-object-drop"]);
+  const LOGGED = new Set(["introspect", "query", "export", "insert", "update", "delete", "save", "raw", "db-objects", "db-object", "db-object-save", "db-object-run", "db-object-drop"]);
+  const WRITES = new Set(["insert", "update", "delete", "save", "raw", "db-object-save", "db-object-run", "db-object-drop"]);
   /** `quiet`: a lookup Studio makes on its own (a foreign key's label, a count), left out of the Console. */
   async function call(procedure, payload = {}, { quiet = false } = {}) {
     let body;
@@ -3862,85 +3862,68 @@
     const before = new Map([...sent.edits.keys()].map((ri) => [ri, S.rows[ri]]));
     let undoable = t.primaryKeys.length > 0;
     try {
-      if (drafts.length) {
-        // like Prisma Studio: untouched required text columns are inserted as empty strings
-        const rows = sent.newRows.map((row) => {
-          const out = { ...row };
-          for (const c of t.columns) if (!(c.name in out) && isRequired(c) && c.group === "string" && !c.fk) out[c.name] = "";
-          return out;
+      // like Prisma Studio: untouched required text columns are inserted as empty strings
+      const rows = sent.newRows.map((row) => {
+        const out = { ...row };
+        for (const c of t.columns) if (!(c.name in out) && isRequired(c) && c.group === "string" && !c.fk) out[c.name] = "";
+        return out;
+      });
+      // with the values the edited cells had when loaded, so the server can refuse a save over someone else's change
+      const json = new Set(t.columns.filter(holdsJson).map((c) => c.name));
+      const updates = [...sent.edits.entries()].map(([ri, changes]) => ({
+        row: Object.fromEntries(t.primaryKeys.map((k) => [k, before.get(ri)[k]])),
+        changes,
+        // JSON by its text, so that every digit counts
+        original: Object.fromEntries(Object.keys(changes).map((k) => { const v = before.get(ri)[k]; return [k, (json.has(k) && typeof v === "string" ? { $json: v } : v) ?? null]; })),
+      }));
+      for (const [ri, changes] of sent.edits) {
+        const old = before.get(ri);
+        undo.revert.push({
+          row: Object.fromEntries(t.primaryKeys.map((k) => [k, k in changes ? changes[k] : old[k]])),
+          changes: Object.fromEntries(Object.keys(changes).map((k) => [k, old[k] ?? null])),
         });
-        const n = rows.length;
-        let r;
-        try {
-          r = await call("insert", { table: t.id, rows });
-        } catch (e) {
-          if (e.name !== "RowExists") throw e;
-          if (!confirm(`${e.message}\n\nChange the rows in the table to the values of your new rows? This can't be undone. Cancel keeps your new rows unsaved, so that you can give them another key.`)) {
-            toast(e.message, true);
-            return;
-          }
-          r = await call("insert", { table: t.id, rows, existing: "update" });
-          undoable = false; // undoing an insert deletes the row, and these were there before
-        }
-        // saved: if the edits below fail, saving again must not insert these a second time
-        S.savedDrafts = (S.savedDrafts || 0) + n;
-        undo.inserted = r.rows || [];
-        if (here()) {
-          S.newRows = S.newRows.filter((d) => !drafts.includes(d));
-          drafts.forEach((d, i) => {
-            if (!r.rows?.[i]) return;
-            const [row] = jsonAsText(t, [{ ...r.rows[i] }]);
-            savedDrafts.set(d, row);
-            for (const k of Object.keys(d)) if (differs(d[k], sent.newRows[i][k])) setCell({ kind: "new", data: d }, k, d[k]);
-          });
-          render();
-        }
-        if (undo.inserted.length !== rows.length) undoable = false;
       }
-      if (sent.edits.size) {
-        // with the values the edited cells had when loaded, so the server can refuse a save over someone else's change
-        const json = new Set(t.columns.filter(holdsJson).map((c) => c.name));
-        const keyOf = (row) => Object.fromEntries(t.primaryKeys.map((k) => [k, row[k]]));
-        const updates = [...sent.edits.entries()].map(([ri, changes]) => ({
-          row: keyOf(before.get(ri)),
-          changes,
-          // JSON by its text, so that every digit counts
-          original: Object.fromEntries(Object.keys(changes).map((k) => { const v = before.get(ri)[k]; return [k, (json.has(k) && typeof v === "string" ? { $json: v } : v) ?? null]; })),
-        }));
-        for (const [ri, changes] of sent.edits) {
-          const old = before.get(ri);
-          undo.revert.push({
-            row: Object.fromEntries(t.primaryKeys.map((k) => [k, k in changes ? changes[k] : old[k]])),
-            changes: Object.fromEntries(Object.keys(changes).map((k) => [k, old[k] ?? null])),
-          });
-        }
-        let saved;
+      // new rows and edits go together: if one of them can't be saved, none is, and all stay staged
+      const request = { table: t.id, rows, updates };
+      let r;
+      while (!r) {
         try {
-          saved = await call("update", { table: t.id, updates });
+          r = await call("save", request);
         } catch (e) {
-          if (e.name !== "EditConflict") throw e;
-          if (!confirm(`${e.message}\n\nOverwrite those changes with your values? Cancel keeps your edits unsaved: refresh to see the current values.`)) {
-            const kept = S.savedDrafts;
-            S.savedDrafts = 0;
-            toast(`${e.message}${kept ? ` The ${plural(kept, "new row")} ${kept === 1 ? "was" : "were"} saved.` : ""}`, true);
-            return;
-          }
-          saved = await call("update", { table: t.id, updates: updates.map(({ row, changes }) => ({ row, changes })) });
+          if (e.name === "RowExists" && !request.existing) {
+            if (!confirm(`${e.message}\n\nChange the rows in the table to the values of your new rows? This can't be undone. Cancel keeps your new rows unsaved, so that you can give them another key.`)) throw e;
+            request.existing = "update";
+            undoable = false; // undoing an insert deletes the row, and these were there before
+          } else if (e.name === "EditConflict" && request.updates === updates) {
+            if (!confirm(`${e.message}\n\nOverwrite those changes with your values? Cancel keeps your edits unsaved: refresh to see the current values.`)) throw e;
+            request.updates = updates.map(({ row, changes }) => ({ row, changes }));
+          } else throw e;
         }
-        // what undoing finds in the table, unless someone changes it first
-        if (here()) [...sent.edits].forEach(([ri, changes], i) => {
+      }
+      undo.inserted = r.inserted;
+      if (undo.inserted.length !== rows.length) undoable = false;
+      if (here()) {
+        S.newRows = S.newRows.filter((d) => !drafts.includes(d));
+        drafts.forEach((d, i) => {
+          if (!r.inserted[i]) return;
+          const [row] = jsonAsText(t, [{ ...r.inserted[i] }]);
+          savedDrafts.set(d, row);
+          for (const k of Object.keys(d)) if (differs(d[k], sent.newRows[i][k])) setCell({ kind: "new", data: d }, k, d[k]);
+        });
+        [...sent.edits].forEach(([ri, changes], i) => {
           const now = S.edits.get(ri) || {}, old = before.get(ri), left = {};
           for (const k of new Set([...Object.keys(now), ...Object.keys(changes)])) {
             if (!(k in now)) left[k] = old[k] ?? null; // typed back to what it was
             else if (!(k in changes) || differs(now[k], changes[k])) left[k] = now[k];
           }
-          if (saved.rows?.[i]) Object.assign(old, jsonAsText(t, [{ ...saved.rows[i] }])[0]);
+          if (r.updated[i]) Object.assign(old, jsonAsText(t, [{ ...r.updated[i] }])[0]);
           if (Object.keys(left).length) S.edits.set(ri, left); else S.edits.delete(ri);
         });
-        undo.revert.forEach((x, i) => { const now = saved.rows?.[i]; if (now) x.original = Object.fromEntries(Object.keys(x.changes).map((k) => [k, now[k] ?? null])); });
+        if (drafts.length && S.view === "table") render(); // saved, even if loading the rows again fails
       }
-      const n = sent.edits.size + (S.savedDrafts || 0);
-      S.savedDrafts = 0;
+      // what undoing finds in the table, unless someone changes it first
+      undo.revert.forEach((x, i) => { const now = r.updated[i]; if (now) x.original = Object.fromEntries(Object.keys(x.changes).map((k) => [k, now[k] ?? null])); });
+      const n = rows.length + updates.length;
       const later = here() && hasPending();
       if (here() && !later) resetPending();
       else if (later) undoStack.length = redoStack.length = 0;
@@ -3951,9 +3934,7 @@
       refreshRowSizes();
       if (S.table === t.id && S.view === "table") await load({ keep: true });
     } catch (e) {
-      const kept = S.savedDrafts;
-      S.savedDrafts = 0;
-      toast(`${e.message}${kept ? ` The ${plural(kept, "new row")} ${kept === 1 ? "was" : "were"} saved.` : ""}`, true);
+      toast(e.message, true);
     } finally {
       btn.disabled = false;
     }
@@ -3967,18 +3948,21 @@
     lastSave = null;
     $("#toast").querySelectorAll(".toast.with-action").forEach((x) => x.remove());
     try {
-      // changes made since the save are not undone with it, unless you say so
-      const unlessChanged = async (run) => {
+      // all of it in one transaction; changes made since the save are not undone with it, unless you say so
+      const request = { table: u.table, updates: u.revert, deletes: u.inserted, asLoaded: true };
+      for (let done = false; !done; ) {
         try {
-          await run(true);
+          await call("save", request);
+          done = true;
         } catch (e) {
           if (e.name !== "EditConflict") throw e;
-          if (!confirm(`${e.message.replace("since you loaded", "after you saved")}\n\nUndo your save anyway? Those later changes are lost.`)) throw new Error(e.message.replace("since you loaded", "after you saved"));
-          await run(false);
+          const why = e.message.replace("since you loaded", "after you saved");
+          if (!confirm(`${why}\n\nUndo your save anyway? Those later changes are lost.`)) throw new Error(why);
+          // each kind is asked about by itself
+          if (e.message.startsWith("Not deleted")) Object.assign(request, { deletes: u.inserted.map(pkOf), asLoaded: false });
+          else request.updates = u.revert.map(({ row, changes }) => ({ row, changes }));
         }
-      };
-      if (u.revert.length) await unlessChanged((check) => call("update", { table: u.table, updates: check ? u.revert : u.revert.map(({ row, changes }) => ({ row, changes })) }));
-      if (u.inserted.length) await unlessChanged((check) => call("delete", { table: u.table, rows: check ? u.inserted : u.inserted.map(pkOf), asLoaded: check }));
+      }
       const n = u.revert.length + u.inserted.length;
       toast(`Undid the last save (${plural(n, "row")})`);
       await load({ keep: true });

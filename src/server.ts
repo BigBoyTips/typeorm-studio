@@ -122,7 +122,7 @@ const LOCKED_PAGE = `<!doctype html><meta charset="utf-8"><title>TypeORM Studio<
 <p>Open the link that <code>typeorm-studio</code> printed in your terminal. It ends with <code>?token=…</code>.</p>`;
 
 /** What writes, opens a transaction or changes the connection. See turns.ts. */
-const TAKES_TURNS = new Set<StudioRequest["procedure"]>(["insert", "update", "delete", "raw", "sql-explain", "schema-diff", "db-object-save", "db-object-run", "db-object-call", "db-object-drop"]);
+const TAKES_TURNS = new Set<StudioRequest["procedure"]>(["insert", "update", "delete", "save", "raw", "sql-explain", "schema-diff", "db-object-save", "db-object-run", "db-object-call", "db-object-drop"]);
 
 const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "table-ddl", "insights", "schema-diff", "migrations", "db-objects", "db-object", "table-structure", "row-estimates", "column-stats", "rows-sql"]);
 
@@ -228,6 +228,8 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         return adapter.update(req.table, req.updates);
       case "delete":
         return adapter.delete(req.table, req.rows, req.asLoaded === true);
+      case "save":
+        return adapter.save(req.table, req);
       case "raw":
         return adapter.raw(req.sql, req.params);
       case "sql-schema":

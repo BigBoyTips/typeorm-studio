@@ -43,11 +43,13 @@ export function checkRequest(req: StudioRequest): void {
   }
   if (has("asLoaded") && typeof r.asLoaded !== "boolean") throw new StudioError("`asLoaded` must be true or false");
   if (has("withDeleted") && typeof r.withDeleted !== "boolean") throw new StudioError("`withDeleted` must be true or false");
-  if (["insert", "delete", "rows-sql"].includes(String(r.procedure)) && !(Array.isArray(r.rows) && r.rows.every(isObject))) {
+  const save = r.procedure === "save";
+  if ((["insert", "delete", "rows-sql"].includes(String(r.procedure)) || (save && has("rows"))) && !(Array.isArray(r.rows) && r.rows.every(isObject))) {
     throw new StudioError("`rows` must be a list of objects");
   }
-  if (r.procedure === "insert" && has("existing") && r.existing !== "update") throw new StudioError('`existing` can only be "update"');
-  if (r.procedure === "update" && !(Array.isArray(r.updates) && r.updates.every((u) => isObject(u) && isObject(u.row) && isObject(u.changes)))) {
+  if (save && has("deletes") && !(Array.isArray(r.deletes) && r.deletes.every(isObject))) throw new StudioError("`deletes` must be a list of objects");
+  if ((r.procedure === "insert" || save) && has("existing") && r.existing !== "update") throw new StudioError('`existing` can only be "update"');
+  if ((r.procedure === "update" || (save && has("updates"))) && !(Array.isArray(r.updates) && r.updates.every((u) => isObject(u) && isObject(u.row) && isObject(u.changes)))) {
     throw new StudioError("`updates` must be a list of { row, changes }");
   }
 }
