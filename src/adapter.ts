@@ -327,6 +327,7 @@ export class TypeormStudioAdapter {
       isGenerated: c.isGenerated,
       generationStrategy: c.generationStrategy ?? null,
       isManaged: c.isCreateDate || c.isUpdateDate || c.isDeleteDate || c.isVersion || c.isGenerated,
+      isMasked: !c.isSelect,
       defaultValue: stringifyDefault(c.default),
       enumValues: (c.enum ?? []).map(String),
       length: c.length ? String(c.length) : null,

@@ -50,7 +50,7 @@ const Agency = new EntitySchema({
 });
 const Passport = new EntitySchema({
   name: "Passport",
-  columns: { id: { type: Number, primary: true, generated: true }, number: { type: String } },
+  columns: { id: { type: Number, primary: true, generated: true }, number: { type: String }, pin: { type: String, select: false, nullable: true } },
   uniques: [{ name: "UQ_passport_number", columns: ["number"] }],
   relations: { author: { type: "one-to-one", target: "Author", inverseSide: "passport", joinColumn: true, nullable: true, onDelete: "CASCADE" } },
 });
@@ -98,6 +98,13 @@ after(() => ds.destroy());
 
 const f = (column, operator, value, after = "and") => ({ kind: "ColumnFilter", id: column, column, operator, value, after });
 const g = (filters, after = "and") => ({ kind: "FilterGroup", id: "g", after, filters });
+
+test("introspect flags select: false columns as masked", async () => {
+  const meta = await call({ procedure: "introspect" });
+  const col = (t, c) => meta.tables.find((x) => x.id === t).columns.find((x) => x.name === c);
+  assert.equal(col("Passport", "pin").isMasked, true);
+  assert.equal(col("Passport", "number").isMasked, false);
+});
 
 test("introspect exposes entities, FK join columns and relations", async () => {
   const r = await call({ procedure: "introspect" });

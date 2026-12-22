@@ -232,6 +232,12 @@ was made (the time it carries in its first 4 bytes).
   (`2026-12-10 09:38:05`), with the UTC value in the cell's tooltip. **Show
   times in UTC** in the **⋯** menu shows and edits them in UTC instead, with
   local time in the tooltip.
+- **Masked columns**: values of columns the entity marks `select: false`, such
+  as password hashes, show as `••••••` in the grid, the row preview and tooltips,
+  so they aren't on screen by accident. The eye in the column header shows them
+  until you reload the page. This only covers the display: the values still reach
+  the browser, opening a cell's editor shows its value, and copies, exports and
+  the SQL view contain them.
 - **Errors stay visible**: a query that fails (for example a SQL filter naming
   a column that doesn't exist) shows its message in place of the rows, with
   buttons to remove the SQL filters, clear all filters, or retry, and the

@@ -37,6 +37,8 @@ export interface StudioColumn {
   generationStrategy: string | null;
   /** Created/updated/deleted-date, version or generated columns are filled by TypeORM. */
   isManaged: boolean;
+  /** `select: false` in the entity, as for password hashes: the UI hides the values until asked to show them. */
+  isMasked: boolean;
   defaultValue: string | null;
   enumValues: string[];
   length: string | null;
