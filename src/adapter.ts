@@ -984,8 +984,36 @@ export class TypeormStudioAdapter {
     return `${type}::STGeomFromText(:${name}, ${type === "geography" ? 4326 : 0}).ToString()`;
   }
 
-  /** SQL Server's and Oracle's drivers read decimals as JavaScript numbers, which keep about 15 digits. */
+  /**
+   * Whether the application had its driver read big whole numbers, or decimals, as JavaScript numbers: TypeORM's
+   * `parseInt8`, a type parser of node-postgres, `supportBigNumbers: false` or `decimalNumbers` of the MySQL drivers.
+   * A key read like that can be another row's. Asked each time: node-postgres's parsers are global.
+   */
+  private rounds(kind: "integer" | "decimal"): boolean {
+    type Types = { getTypeParser?(oid: number, format: string): (text: string) => unknown };
+    type Options = { type: string; supportBigNumbers?: boolean; extra?: { supportBigNumbers?: boolean; decimalNumbers?: boolean; types?: Types } };
+    const o = this.dataSource.options as unknown as Options;
+    if (/mysql|mariadb/.test(o.type)) return kind === "integer" ? (o.extra?.supportBigNumbers ?? o.supportBigNumbers) === false : o.extra?.decimalNumbers === true;
+    if (!/postgres|cockroach/.test(o.type)) return false;
+    const types = o.extra?.types ?? (this.dataSource.driver as unknown as { postgres?: { types?: Types } }).postgres?.types;
+    try {
+      return typeof types?.getTypeParser?.(kind === "integer" ? 20 : 1700, "text")("1") === "number";
+    } catch {
+      return false;
+    }
+  }
+
+  /** A whole number that has to be read as text, because the driver would round it. */
+  private bigInteger(c: ColumnMetadata): boolean {
+    const big = this.dataSource.options.type === "cockroachdb" ? /^(int|integer|int8|int64|bigint|serial)$/ : /^(bigint|int8)$/;
+    return !c.isArray && big.test(columnType(c).name) && this.rounds("integer");
+  }
+
+  /** SQL Server's and Oracle's drivers read decimals as JavaScript numbers, which keep about 15 digits; others do when told to. */
   private exactDecimal(c: ColumnMetadata): boolean {
+    if (/postgres|cockroach|mysql|mariadb/.test(this.dataSource.options.type)) {
+      return !c.isArray && /^(decimal|numeric|dec|fixed)$/.test(columnType(c).name) && !(Number(c.precision ?? 38) <= 15) && this.rounds("decimal");
+    }
     if (this.dataSource.options.type === "oracle") return /^(number|numeric|decimal|dec)$/.test(columnType(c).name) && !(Number(c.precision ?? 38) <= 15);
     return this.dataSource.options.type === "mssql" && !c.isArray && DECIMAL.test(columnType(c).name) && !(Number(c.precision ?? 18) <= 15);
   }
@@ -1004,6 +1032,7 @@ export class TypeormStudioAdapter {
 
   private decimalText(c: ColumnMetadata, ref: string): string {
     if (this.dataSource.options.type === "oracle") return `TO_CHAR(${ref}, 'TM9', 'NLS_NUMERIC_CHARACTERS=''.,''')`;
+    if (this.dataSource.options.type !== "mssql") return this.textCast(ref);
     return /money$/.test(columnType(c).name) ? `CONVERT(VARCHAR(41), ${ref}, 2)` : `CAST(${ref} AS VARCHAR(41))`;
   }
 
@@ -1417,12 +1446,22 @@ export class TypeormStudioAdapter {
       }
     }
     // read as text, see exactDecimal: a number again, as TypeORM gives it, unless that rounds
-    if (typeof v === "string" && this.exactDecimal(c) && fitsNumber(v)) v = Number(v);
+    if (typeof v === "string" && (this.exactDecimal(c) || this.bigInteger(c)) && fitsNumber(v)) v = Number(v);
+    if (typeof v === "string" && /^(datetime|timestamp)$/.test(columnType(c).name) && /mysql|mariadb/.test(this.dataSource.options.type)) v = this.mysqlMoment(v);
     if (typeof v === "string" && this.nativeArray(c)) return parsePgArray(v, (x) => arrayElement(c, x), columnType(c).name === "box" ? ";" : ",") ?? v;
     // for a property of type Number, TypeORM would cut the decimals off
     if (this.dataSource.options.type === "oracle" && this.exactDecimal(c) && !c.transformer) return v;
     const value: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
     return columnType(c).name === "bit" && columnType(c).group === "boolean" ? bitAsBoolean(value) : value;
+  }
+
+  /** A moment read as text (the `dateStrings` option), in the time zone the driver writes it in. */
+  private mysqlMoment(text: string): Date | string {
+    const m = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d(?:\.\d+)?)$/.exec(text);
+    if (!m) return text;
+    const offset = mysqlOffset((this.dataSource.options as { timezone?: unknown }).timezone);
+    const at = offset === null ? new Date(`${m[1]}T${m[2]}`) : new Date(Date.parse(`${m[1]}T${m[2]}Z`) - offset * 60_000);
+    return Number.isNaN(at.getTime()) ? text : at; // 0000-00-00
   }
 
   /**
@@ -2017,7 +2056,8 @@ export class TypeormStudioAdapter {
       }
       const entity = this.toEntity(as, clean, true);
       const exact = this.exactlySaved(as, clean);
-      if (existing === "update" && exact.some((e) => e.column.isPrimary) && (await this.keyTaken(em, m, clean))) {
+      const rounded = exact.some((e) => e.column.isPrimary) || m.primaryColumns.some((c) => (this.exactDecimal(c) || this.bigInteger(c)) && !fitsNumber(String(clean[c.databaseName])));
+      if (existing === "update" && rounded && (await this.keyTaken(em, m, clean))) {
         // save() would look for the rounded key
         const key = this.pkOnly(m, clean);
         await this.updateRows(em, m, [{ row: key, changes: Object.fromEntries(Object.entries(clean).filter(([k]) => !(k in key))) }]);
@@ -2202,7 +2242,7 @@ export class TypeormStudioAdapter {
     if (/^jsonb?$/.test(name) && /postgres|cockroach|mysql|mariadb/.test(t)) return this.textCast(ref);
     if (t === "oracle" && name === "date") return `TO_CHAR(${ref}, 'YYYY-MM-DD HH24:MI:SS')`;
     if (t === "oracle" && name === "json") return `JSON_SERIALIZE(${ref} RETURNING CLOB)`;
-    if ((t === "mssql" && DECIMAL.test(name)) || (t === "oracle" && this.exactDecimal(c))) return this.decimalText(c, ref);
+    if ((t === "mssql" && DECIMAL.test(name)) || (t !== "mssql" && this.exactDecimal(c))) return this.decimalText(c, ref);
     return this.exactInteger(c, ref);
   }
 
@@ -2211,6 +2251,7 @@ export class TypeormStudioAdapter {
    * is read as text there, as the other databases do; smaller ones stay numbers.
    */
   private exactInteger(c: ColumnMetadata, ref: string): string {
+    if (this.bigInteger(c)) return this.textCast(ref);
     if (!/sqlite|sqljs|capacitor|cordova|expo|nativescript|react-native/.test(String(this.dataSource.options.type))) return ref;
     if (!/^(bigint|int8|unsigned big int)$/.test(columnType(c).name)) return ref;
     return `CASE WHEN typeof(${ref}) = 'integer' AND ${ref} NOT BETWEEN -9007199254740991 AND 9007199254740991 THEN CAST(${ref} AS TEXT) ELSE ${ref} END`;

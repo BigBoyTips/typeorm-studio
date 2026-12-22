@@ -3599,3 +3599,42 @@ test("a request without its table or SQL, or with something else in their place,
   }
   assert.equal((await dispatch({ procedure: "insights", sort: {} })).error.message, "`sort` must be text");
 });
+
+test("big numbers and moments are exact however the application set up its driver", { skip: !/postgres|mysql|mariadb/.test(DB) && "other drivers have no such options" }, async () => {
+  const E = new EntitySchema({
+    name: "StudioExact",
+    tableName: "studio_exact",
+    columns: { id: { type: "bigint", primary: true }, price: { type: "decimal", precision: 24, scale: 2 }, at: { type: DB === "postgres" ? "timestamptz" : "timestamp", nullable: true }, name: { type: String } },
+  });
+  const { types } = DB === "postgres" ? require("pg") : {};
+  const options = DB === "postgres"
+    ? { extra: { types: { getTypeParser: (oid, format) => (oid === 20 || oid === 1700 ? Number : types.getTypeParser(oid, format)) } } }
+    : { supportBigNumbers: false, bigNumberStrings: false, dateStrings: true, timezone: "+02:00", extra: { decimalNumbers: true } };
+  const own = new DataSource({ ...CONNECTIONS[DB], ...options, entities: [E], synchronize: true });
+  await own.initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const rows = async (request) => {
+      const r = await run(request);
+      assert.equal(r.ok, true, r.error?.message);
+      return r.result.rows;
+    };
+    const at = "2024-02-29T10:20:30.000Z";
+    const even = { id: 9007199254740992, price: "1234567890123456789.12", at, name: "even" }, odd = { ...even, id: "9007199254740993", name: "odd" };
+    const plain = (list) => JSON.parse(JSON.stringify(list)).sort((a, b) => (a.name < b.name ? -1 : 1));
+    assert.deepEqual(plain(await rows({ procedure: "insert", table: "StudioExact", rows: [even, odd] })), [even, odd]);
+    const all = () => rows({ procedure: "query", table: "StudioExact", pageIndex: 0, pageSize: 9, sortOrder: [{ column: "name", direction: "asc" }] });
+    const loaded = await all();
+    assert.deepEqual(plain(loaded), [even, odd], "as they are stored");
+    await rows({ procedure: "update", table: "StudioExact", updates: [{ row: { id: loaded[1].id }, changes: { name: "odder" }, original: { name: "odd" } }] });
+    assert.deepEqual((await all()).map((r) => r.name), ["even", "odder"], "that row, not the one its rounded key belongs to");
+    assert.equal((await rows({ procedure: "insert", table: "StudioExact", rows: [{ ...odd, name: "oddest" }], existing: "update" }))[0].name, "oddest");
+    assert.deepEqual((await all()).map((r) => r.name), ["even", "oddest"]);
+    await run({ procedure: "delete", table: "StudioExact", rows: [{ id: loaded[1].id }] });
+    assert.deepEqual((await all()).map((r) => r.name), ["even"]);
+    assert.deepEqual((await rows({ procedure: "insert", table: "StudioExact", rows: [{ id: "7", price: "1.50", name: "small" }] }))[0], { id: 7, price: 1.5, at: null, name: "small" }, "as the driver gives it where nothing is lost");
+  } finally {
+    await own.query("DROP TABLE studio_exact");
+    await own.destroy();
+  }
+});

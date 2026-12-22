@@ -517,6 +517,10 @@ All notable changes to this project are listed here. The format follows
   their own, where they were joined to the next statement. It also takes `:name` placeholders on MySQL, MariaDB and
   Oracle, and PL/SQL.
 - API: a request without its `table` or `sql` says which one is missing, not "Cannot read properties of undefined".
+- **Editing or deleting a row could reach another one** when the application has its driver read `bigint` columns as
+  numbers (`parseInt8: true` or a type parser on PostgreSQL, `supportBigNumbers: false` on MySQL and MariaDB) and a key is
+  larger than 2^53: 9007199254740993 was read as 9007199254740992. Such keys, and large decimals with `decimalNumbers`,
+  are now read with every digit. With `dateStrings`, `timestamp` columns of MySQL and MariaDB are moments again.
 
 ## [2.2.2] - 2026-12-20
 
