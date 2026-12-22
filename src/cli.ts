@@ -15,7 +15,8 @@ Usage:
 
 Options:
   -d, --dataSource <path>  File exporting a DataSource (default export or any named export)
-  -p, --port <n>           Port (default 5555)
+  -p, --port <n>           Port (default 5555, or the next free one up to 5564;
+                           0 picks any free port)
       --host <host>        Host to bind (default 127.0.0.1)
       --allowed-host <name>
                            Also answer to this host name (repeatable). localhost and IP
@@ -32,9 +33,14 @@ Options:
   -h, --help              Show help
 `;
 
+const DEFAULT_PORT = 5555;
+/** Without -p, ports DEFAULT_PORT … DEFAULT_PORT + PORT_TRIES - 1 are tried in turn. */
+const PORT_TRIES = 10;
+
 function parseArgs(argv: string[]) {
-  const out: { dataSource?: string; port: number; host: string; readOnly: boolean; allowedHosts: string[]; token: boolean; runTimeoutMs?: number; open: boolean } = {
-    port: 5555,
+  const out: { dataSource?: string; port: number; portGiven: boolean; host: string; readOnly: boolean; allowedHosts: string[]; token: boolean; runTimeoutMs?: number; open: boolean } = {
+    port: DEFAULT_PORT,
+    portGiven: false,
     host: "127.0.0.1",
     readOnly: false,
     allowedHosts: [],
@@ -51,7 +57,15 @@ function parseArgs(argv: string[]) {
       process.exit(0);
     } else if (a === "-o" || a === "--open") out.open = true;
     else if (a === "-d" || a === "--dataSource" || a === "--data-source") out.dataSource = argv[++i];
-    else if (a === "-p" || a === "--port") out.port = Number(argv[++i]);
+    else if (a === "-p" || a === "--port") {
+      const v = String(argv[++i] ?? "");
+      if (!/^\d+$/.test(v) || Number(v) > 65535) {
+        console.error(`--port takes a number from 0 to 65535 (got "${v}")`);
+        process.exit(1);
+      }
+      out.port = Number(v);
+      out.portGiven = true;
+    }
     else if (a === "--host") out.host = argv[++i];
     else if (a === "--read-only") out.readOnly = true;
     else if (a === "--no-token") out.token = false;
@@ -117,7 +131,7 @@ function openBrowser(url: string) {
   }
 }
 
-/** Same lookup rule as the TypeORM CLI: any exported DataSource instance. */
+/** Same lookup rule as the TypeORM CLI: any exported DataSource instance, or the module itself. */
 async function loadDataSource(file: string): Promise<DataSource> {
   const full = path.resolve(process.cwd(), file);
   if (/\.(c|m)?ts$/.test(full)) {
@@ -146,7 +160,8 @@ async function loadDataSource(file: string): Promise<DataSource> {
   } catch (e) {
     throw new Error(`Could not load ${file}: ${describeLoadError(e)}`);
   }
-  const candidates = [mod.default, ...Object.values(mod)];
+  // `module.exports = dataSource` (CommonJS) makes the module itself the DataSource
+  const candidates = [mod, mod.default, ...Object.values(mod)];
   const ds = candidates.find((v) => v instanceof DataSource || (v && (v as DataSource).constructor?.name === "DataSource"));
   if (!ds) throw new Error(`${file} does not export a DataSource`);
   return ds as DataSource;
@@ -193,6 +208,27 @@ function warnIfNoEntities(ds: DataSource) {
   );
 }
 
+/**
+ * With -p, that port or a clear error. Without it, the default port or, when another program
+ * (often a second Studio) holds it, the next free one.
+ */
+async function listenOnFreePort<T>(args: { port: number; portGiven: boolean }, listen: (port: number) => Promise<T>): Promise<T> {
+  const tries = args.portGiven ? 1 : PORT_TRIES;
+  for (let i = 0; ; i++) {
+    try {
+      return await listen(args.port + i);
+    } catch (e) {
+      if ((e as { code?: string }).code !== "EADDRINUSE") throw e;
+      if (i + 1 < tries) continue;
+      throw new Error(
+        args.portGiven
+          ? `Port ${args.port} is already in use. Pick another with -p, or -p 0 for any free port.`
+          : `Ports ${args.port}–${args.port + tries - 1} are all in use. Pick one with -p, or -p 0 for any free port.`,
+      );
+    }
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.dataSource) {
@@ -209,13 +245,14 @@ async function main() {
   }
   warnIfNoEntities(ds);
   const token = args.token ? createStudioToken() : undefined;
-  const server = await startStudio(ds, { port: args.port, host: args.host, readOnly: args.readOnly, allowedHosts: args.allowedHosts, token, runTimeoutMs: args.runTimeoutMs });
+  const server = await listenOnFreePort(args, (port) => startStudio(ds, { port, host: args.host, readOnly: args.readOnly, allowedHosts: args.allowedHosts, token, runTimeoutMs: args.runTimeoutMs }));
   if (!["127.0.0.1", "localhost", "::1"].includes(args.host)) {
     console.warn(
       `Warning: Studio is listening on ${args.host}. Anyone who can reach this address${token ? " and has the link" : ""} can read and change your database${args.readOnly ? "" : " and run SQL"}. Put authentication in front of it or use --read-only.`,
     );
   }
   const port = (server.address() as { port: number }).port;
+  if (!args.portGiven && port !== args.port) console.log(`Port ${args.port} is in use, so Studio took ${port}.`);
   const host = args.host.includes(":") ? `[${args.host}]` : args.host;
   const query = token ? `?token=${token}` : "";
   console.log(
