@@ -1067,6 +1067,43 @@ test("a new row never overwrites the row that has its key", async () => {
   }
 });
 
+test("rows and values with microseconds are found, saved, deleted and copied", { skip: DB === "sqlite" }, async () => {
+  const at = { type: { postgres: "timestamptz", mysql: "datetime", mariadb: "datetime", mssql: "datetime2" }[DB], ...(/mysql|mariadb/.test(DB) ? { precision: 6 } : {}) };
+  const T = new EntitySchema({ name: "StudioMoment", tableName: "studio_moment", columns: { dev: { type: Number, primary: true }, at: { ...at, primary: true }, seen: { ...at, nullable: true }, note: { type: String, length: 50, nullable: true } } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [T], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const ok = async (req) => { const r = await run(req); assert.ok(r.ok, r.error?.message); return JSON.parse(JSON.stringify(r.result, jsonReplacer)); };
+    const table = "StudioMoment";
+    const time = (us) => `'2024-02-29 10:11:12.${us}'`;
+    const fill = async () => {
+      await own.query("DELETE FROM studio_moment");
+      await own.query(`INSERT INTO studio_moment VALUES (1, ${time("123000")}, ${time("500000")}, 'exact'), (2, ${time("123456")}, ${time("500999")}, 'finer'), (3, ${time("123100")}, ${time("501000")}, 'twin'), (3, ${time("123200")}, NULL, 'twin')`);
+    };
+    await fill();
+    const read = async (operator, value) => (await ok({ procedure: "query", table, pageIndex: 0, pageSize: 9, ...(operator ? { filter: { kind: "FilterGroup", id: "root", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column: "seen", operator, value, after: "and" }] } } : {}) })).rows;
+    const all = await read();
+    const seen = all[0].seen, next = all[2].seen;
+    assert.equal(all[1].seen, seen, "both are shown to the millisecond");
+    for (const [operator, value, n] of [["=", seen, 2], ["!=", seen, 1], [">", seen, 1], [">=", seen, 3], ["<", seen, 0], ["<=", seen, 2], ["in", [seen, next], 3], ["not in", [seen], 2], ["between", [seen, seen], 2]]) assert.equal((await read(operator, value)).length, n, operator);
+    for (const row of all.slice(0, 2)) {
+      const { rows } = await ok({ procedure: "update", table, updates: [{ row, changes: { note: "new" }, original: { note: row.note } }] });
+      assert.equal(rows[0].note, "new");
+    }
+    for (const req of [{ procedure: "update", table, updates: [{ row: all[2], changes: { note: "x" } }] }, { procedure: "delete", table, rows: [all[2]] }, { procedure: "rows-sql", table, rows: [all[2]] }]) assert.match((await run(req)).error?.message ?? "", /2 rows of StudioMoment have the key dev 3.*less than a millisecond/, req.procedure);
+    assert.deepEqual((await read()).map((r) => r.note), ["new", "new", "twin", "twin"]);
+    const text = async () => JSON.stringify(await own.query(`SELECT dev, ${{ postgres: "at::text, seen::text", mssql: "CONVERT(VARCHAR(40), at, 126) a, CONVERT(VARCHAR(40), seen, 126) s" }[DB] ?? "CAST(at AS CHAR) a, CAST(seen AS CHAR) s"} FROM studio_moment WHERE dev < 3 ORDER BY dev`));
+    const before = await text();
+    const { sql } = await ok({ procedure: "rows-sql", table, rows: all.slice(0, 2) });
+    assert.equal((await ok({ procedure: "delete", table, rows: all.slice(0, 2) })).affected, 2);
+    await ok({ procedure: "raw", sql });
+    assert.equal(await text(), before, "copied with their microseconds");
+  } finally {
+    await own.query("DROP TABLE studio_moment");
+    await own.destroy();
+  }
+});
+
 test("geometry is read, saved, filtered and copied as TypeORM reads it", { skip: !/postgres|mysql|mariadb|mssql/.test(DB) }, async (t) => {
   if (DB === "postgres") {
     const [ext] = await ds.query("SELECT 1 FROM pg_available_extensions WHERE name = 'postgis'");

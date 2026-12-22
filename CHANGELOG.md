@@ -354,6 +354,11 @@ All notable changes to this project are listed here. The format follows
   importing a row with a key already in the table changed the row there without a word, and
   "Undo" then deleted it. Studio now asks first. The API refuses (error name `RowExists`)
   unless the request says `existing: "update"`.
+- **Rows with a timestamp in their key**: with microseconds in it, as `now()` gives, a row
+  could not be edited, deleted or copied. On SQL Server, editing a row keyed by a `datetime2`
+  reported success and saved nothing. Filtering by such a value found nothing either. Studio
+  now matches the millisecond it shows, and refuses to guess when two rows share it.
+- Rows copied as SQL keep the microseconds of their dates.
 
 ## [2.2.2] - 2026-12-20
 
