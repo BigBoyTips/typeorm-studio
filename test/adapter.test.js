@@ -3,6 +3,7 @@ require("reflect-metadata");
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { DataSource, EntitySchema } = require("typeorm");
+const { jsonReplacer } = require("../dist/adapter");
 const { createStudioDispatcher, RUN_MAX_ROWS } = require("../dist");
 const { splitStatements } = require("../dist/adapter");
 
@@ -394,6 +395,53 @@ test("a request of the wrong shape is answered with what is wrong", async () => 
     assert.equal(r.ok, false);
     assert.equal(r.error.name, "StudioError");
     assert.match(r.error.message, message);
+  }
+});
+
+test("binary values and binary keys: edited, copied, filtered, deleted", async () => {
+  const key = DB === "sqlite" ? { type: "blob" } : DB === "postgres" ? { type: "bytea" } : { type: "binary", length: 16 };
+  const blob = { type: DB === "postgres" ? "bytea" : DB === "mssql" ? "varbinary" : "blob", ...(DB === "mssql" ? { length: "max" } : {}), nullable: true };
+  const Pic = new EntitySchema({ name: "StudioPic", tableName: "studio_pic", columns: { id: { ...key, primary: true }, name: { type: String, length: 50 }, data: blob } });
+  const Use = new EntitySchema({
+    name: "StudioPicUse", tableName: "studio_pic_use",
+    columns: { id: { type: Number, primary: true }, picId: { ...key, nullable: true } },
+    relations: { pic: { type: "many-to-one", target: "StudioPic", joinColumn: { name: "picId" }, nullable: true } },
+  });
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [Pic, Use], synchronize: true });
+  await own.initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const ok = async (req) => { const r = await run(req); assert.ok(r.ok, r.error?.message); return JSON.parse(JSON.stringify(r.result, jsonReplacer)); };
+    // the second differs from the first only in a byte that isn't valid text
+    const hex = ["00112233445566778899aabbccddeeff", "00112233445566778899aabbccddeefe", "aa112233445566778899aabbccddee00"];
+    const sent = hex.map((h) => ({ $binary: Buffer.from(h, "hex").toString("base64") }));
+    const bytes = { $binary: "AAH/" };
+    // as sent, as the text in an exported file, as hex
+    await ok({ procedure: "insert", table: "StudioPic", rows: [{ id: sent[0], name: "a", data: bytes }, { id: JSON.stringify(sent[1]), name: "b", data: JSON.stringify(bytes) }, { id: "0x" + hex[2], name: "c", data: "0x0001ff" }] });
+    const rows = async (table, filter) => (await ok({ procedure: "query", table, pageIndex: 0, pageSize: 9, filter })).rows;
+    const all = (await rows("StudioPic")).sort((a, b) => (a.name < b.name ? -1 : 1));
+    assert.deepEqual(all, ["a", "b", "c"].map((name, i) => ({ id: sent[i], name, data: bytes })));
+    const [a, b] = all;
+    const one = (column, operator, value) => ({ kind: "FilterGroup", id: "g", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column, operator, value, after: "and" }] });
+    assert.deepEqual((await rows("StudioPic", one("id", "=", "0x" + hex[1]))).map((r) => r.name), ["b"]);
+    assert.equal((await rows("StudioPic", one("id", "in", ["0x" + hex[0], "0x" + hex[2]]))).length, 2);
+
+    const saved = await ok({ procedure: "update", table: "StudioPic", updates: [{ row: { id: a.id }, changes: { name: "a2", data: "0x" }, original: { name: "a", data: bytes } }] });
+    assert.deepEqual(saved.rows, [{ id: a.id, name: "a2", data: { $binary: "" } }]);
+    const sql = (await ok({ procedure: "rows-sql", table: "StudioPic", rows: [{ id: b.id }, { id: a.id }] })).sql.toLowerCase().split("\n");
+    assert.ok(sql.length === 2 && sql[0].includes(hex[1]) && sql[1].includes(hex[0]), sql.join("\n"));
+
+    // a foreign key given as sent was stored as NULL
+    await ok({ procedure: "insert", table: "StudioPicUse", rows: [{ id: 1, picId: a.id }] });
+    const moved = await ok({ procedure: "update", table: "StudioPicUse", updates: [{ row: { id: 1 }, changes: { picId: b.id }, original: { picId: a.id } }] });
+    assert.deepEqual(moved.rows, [{ id: 1, picId: b.id }]);
+    assert.equal((await rows("StudioPicUse", one("picId", "=", "0x" + hex[1]))).length, 1);
+    assert.equal((await ok({ procedure: "delete", table: "StudioPic", rows: [{ id: a.id }] })).affected, 1);
+    assert.deepEqual((await rows("StudioPic")).map((r) => r.name).sort(), ["b", "c"]);
+  } finally {
+    await own.query("DROP TABLE studio_pic_use");
+    await own.query("DROP TABLE studio_pic");
+    await own.destroy();
   }
 });
 

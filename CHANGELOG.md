@@ -289,6 +289,14 @@ All notable changes to this project are listed here. The format follows
   `Decimal128` 12.30. The console accepts `UUID("…")` and `BinData(0, "…")`.
 - MongoDB: `binary` fields imported or copied from an export are stored as the bytes, not as
   the text `{"$binary": …}`.
+- **Tables with a binary key, such as `BINARY(16)` UUIDs, can be edited.** Saving, deleting,
+  copying as SQL and filtering by the key failed or found nothing, and pointing a binary
+  foreign key at another row stored `NULL`.
+- **Binary values survive export and import.** Importing an exported file stored the text
+  `{"$binary": …}` instead of the bytes. Duplicated rows keep their binary values, and
+  saves that change one can be undone.
+- Binary values up to 32 bytes show as hex, such as `0x0001ff`, and can be typed, pasted
+  and filtered that way. Text starting with `0x` in a binary column is now read as hex.
 
 ## [2.2.2] - 2026-12-20
 
