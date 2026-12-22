@@ -796,6 +796,7 @@
             el("span", { class: "name", text: c.name }),
             el("span", { class: "type", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }),
             el("span", { class: "hctl" + (pinned || sorted ? " on" : "") },
+              el("button", { class: "stats", title: "Values in this column", "aria-label": `Values in ${c.name}`, onclick: (e) => { e.stopPropagation(); openColumnStats(c, e.currentTarget.closest("th")); } }, ico("activity")),
               el("button", { class: pinned ? "on" : "", title: pinned ? "Unpin column" : "Pin column", "aria-label": pinned ? "Unpin column" : "Pin column", onclick: (e) => { e.stopPropagation(); togglePin(gc.key); } }, ico("pin")),
               el("button", { class: sorted ? "on" : "", title: "Sort (Shift: add to sort)", "aria-label": sorted === "asc" ? "Sort descending" : sorted === "desc" ? "Clear sort" : "Sort ascending", onclick: (e) => { e.stopPropagation(); toggleSort(c.name, e.shiftKey); } }, ico(sorted === "asc" ? "down" : "up"))),
           ),
@@ -906,6 +907,64 @@
           el("button", { class: sorted ? "on" : "", title: "Sort (Shift: add to sort)", "aria-label": sorted === "asc" ? "Sort descending" : sorted === "desc" ? "Clear sort" : "Sort ascending", onclick: (e) => { e.stopPropagation(); toggleSort(c.name, e.shiftKey); } }, ico(sorted === "asc" ? "down" : "up")),
           el("button", { title: "Remove joined column", "aria-label": `Remove joined column ${c.name}`, onclick: (e) => { e.stopPropagation(); setJoins(joinKeys().filter((k) => k !== c.name)); } }, ico("x")))),
       resizeHandle(gc.key));
+  }
+  /* ---------- column statistics (header button) ---------- */
+  /** The column's values under the current filter and search; a value or "null" filters on it. */
+  async function openColumnStats(c, th) {
+    const pop = $("#popover");
+    closeFloating();
+    const body = el("div", { class: "pv-body cs" }, el("div", { class: "imp-head" }, `${c.name} `, el("span", { class: "muted small", text: c.dbType || c.type })), el("p", { class: "note", text: "Counting…" }));
+    pop.replaceChildren(body);
+    floatingOnClose = null;
+    place(pop, th, { width: 340 });
+    const table = S.table;
+    let r;
+    try {
+      r = await call("column-stats", { table, column: c.name, filter: S.filter, search: S.search || undefined });
+    } catch (e) {
+      if (pop.contains(body)) body.replaceChildren(body.firstChild, el("p", { class: "note error", text: e.message }));
+      return;
+    }
+    if (!pop.contains(body) || S.table !== table) return; // closed, or another table opened meanwhile
+    const pct = (n) => (r.rows ? `${Math.round((n / r.rows) * 1000) / 10}%` : "0%");
+    // as the grid shows it: timestamps in local time, true/false for booleans
+    const show = (v) => { const d = asDate(c, v); return d ? localStamp(d) : c.group === "boolean" ? String(v === true || v === 1 || v === "1" || v === "true" || v === "t") : asText(v, c); };
+    const filtered = S.filter.filters.length || S.search;
+    const canFilter = !(c.isArray || ["json", "binary", "datetime"].includes(c.group));
+    const filterOn = (operator, value) => {
+      closeFloating();
+      if (!confirmDiscard()) return;
+      S.pills.push({ kind: "ColumnFilter", id: uid(), column: c.name, operator, value: NO_VALUE.has(operator) ? null : value, after: "and" });
+      applyPills();
+    };
+    const facts = [
+      ["Rows", r.rows.toLocaleString() + (filtered ? " (filtered)" : "")],
+      ["Nulls", `${r.nulls.toLocaleString()} · ${pct(r.nulls)}`],
+      r.distinct !== null ? ["Distinct", r.distinct.toLocaleString()] : null,
+      r.min !== undefined && r.min !== null ? ["Min", show(r.min)] : null,
+      r.max !== undefined && r.max !== null ? ["Max", show(r.max)] : null,
+    ].filter(Boolean);
+    const max = Math.max(1, ...r.top.map((t) => t.count));
+    const topRows = r.top.map((t) => {
+      const text = asText(t.value, c);
+      const shown = show(t.value);
+      const row = el("li", { class: "cs-top" + (canFilter ? " pick" : ""), title: canFilter ? `Only rows where ${c.name} = ${shown}` : shown },
+        el("span", { class: "cs-bar", style: { width: `${(t.count / max) * 100}%` } }),
+        el("span", { class: "cs-val", text: shown === "" ? "(empty string)" : shown }),
+        el("span", { class: "cs-n", text: `${t.count.toLocaleString()} · ${pct(t.count)}` }));
+      if (canFilter) { row.tabIndex = 0; row.onclick = () => filterOn("=", text); row.onkeydown = (e) => { if (e.key === "Enter") filterOn("=", text); }; }
+      return row;
+    });
+    // replaceChildren would print a null as the text "null": leave empty parts out
+    body.replaceChildren(...[
+      body.firstChild,
+      el("dl", { class: "cs-facts" }, facts.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v, title: v })])),
+      r.top.length ? el("div", { class: "cs-head", text: r.distinct > r.top.length ? `Top ${r.top.length} of ${r.distinct.toLocaleString()} values` : "Values" }) : null,
+      r.top.length ? el("ul", { class: "cs-list" }, topRows) : el("p", { class: "note", text: r.distinct === null ? "Values of this type aren't grouped." : "No values." }),
+      r.nulls ? el("button", { class: "btn cs-nulls", onclick: () => filterOn("is null") }, `Only the ${plural(r.nulls, "null row")}`) : null,
+    ].filter(Boolean));
+    pop.querySelector(".cs-top.pick")?.focus();
+    position(pop, th);
   }
   function buildRows(from, to) {
     const range = selectionRange();

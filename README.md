@@ -65,8 +65,11 @@ edits and filters them as ObjectIds.
 - **Column headers** show `name type`. The type is the database's own name
   (`int4`, `varchar`, `timestamp`, `user_role_enum`…). Headers also show a key
   icon for primary and foreign keys and a red `*` for required columns. On
-  hover you get **pin** (column sticks to the left) and **sort** (Shift adds a
-  second sort). Primary keys come first, then columns in alphabetical order.
+  hover you get **values**, **pin** (column sticks to the left) and **sort**
+  (Shift adds a second sort). **Values** shows, under the current filter and
+  search, the row count, nulls, distinct values, the range and the 10 most common
+  values with their share. Click one to filter on it. It runs under the same
+  5 s limit as search. Primary keys come first, then columns in alphabetical order.
 - **Filters**: pick a column from a searchable menu, then an operator from
   grouped lists (comparison, text, list, null checks). Each filter becomes a
   **pill** with column, operator, value, ✓ and ✕. Click the join between two
@@ -469,6 +472,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `count` | `tables?` | `{ [entity]: number }` |
 | `table-structure` | `table` | `{ primaryKey[], indexes[], uniques[], checks[], exclusions[], note? }`: read from the database catalog (MongoDB: the collection's indexes) |
 | `row-estimates` | none | `{ rows: { [entity]: number }, exact }`: from the catalog without scanning (PostgreSQL `reltuples`, InnoDB `TABLE_ROWS`, SQL Server partition rows, MongoDB `estimatedDocumentCount`); exact `COUNT(*)` on SQLite |
+| `column-stats` | `table, column, filter?, search?` | `{ rows, nulls, distinct, min?, max?, top[] }` |
 | `sql-schema` | none | `{ dialect, namespace }` |
 | `sql-lint` | `sql` | `{ diagnostics[] }` |
 | `sql-explain` | `sql, analyze?` | `{ plans[{ statement, from, to, text, rows, note, error }] }` (at most 20 statements) |
