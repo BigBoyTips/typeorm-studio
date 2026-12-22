@@ -684,8 +684,8 @@ export class TypeormStudioAdapter {
     return { sql };
   }
 
-  /** One value as a SQL literal in this database's dialect. */
-  private literal(v: unknown): string {
+  /** A query parameter as a SQL literal in this database's dialect. */
+  private parameterLiteral(v: unknown): string {
     const t = this.dataSource.options.type;
     const mysql = t === "mysql" || t === "mariadb" || t === "aurora-mysql";
     const quote = (s: string) => `${t === "mssql" ? "N" : ""}'${(mysql ? s.replace(/\\/g, "\\\\") : s).replace(/'/g, "''")}'`;
@@ -695,7 +695,7 @@ export class TypeormStudioAdapter {
     if (typeof v === "number" || typeof v === "bigint") return t === "postgres" || t === "cockroachdb" || t === "aurora-postgres" ? `'${v}'` : String(v);
     if (typeof v === "boolean") return t === "postgres" || t === "cockroachdb" || t === "aurora-postgres" ? String(v).toUpperCase() : v ? "1" : "0";
     if (v instanceof Date) return quote(t === "postgres" || t === "cockroachdb" ? v.toISOString() : v.toISOString().replace("T", " ").replace("Z", ""));
-    if (Buffer.isBuffer(v)) return t === "postgres" || t === "cockroachdb" ? `'\\x${v.toString("hex")}'` : `X'${v.toString("hex")}'`;
+    if (Buffer.isBuffer(v)) return t === "postgres" || t === "cockroachdb" ? `'\\x${v.toString("hex")}'` : t === "mssql" ? `0x${v.toString("hex")}` : `X'${v.toString("hex")}'`;
     if (typeof v === "object") return quote(JSON.stringify(v));
     return quote(String(v));
   }
@@ -716,7 +716,7 @@ export class TypeormStudioAdapter {
     return sql.replace(re, (all, quoted: string | undefined, n: string | undefined) => {
       if (quoted) return all;
       const i = n === "?" ? next++ : t === "postgres" || t === "cockroachdb" || t === "aurora-postgres" || t === "oracle" ? Number(n) - 1 : Number(n);
-      return i < params.length ? this.literal(params[i]) : all;
+      return i < params.length ? this.parameterLiteral(params[i]) : all;
     });
   }
 
