@@ -90,7 +90,10 @@ edits and filters them as ObjectIds.
     number (or isn't a whole number, for integer columns);
   - JSON: checked as you type;
   - true/false and enum: a pick list;
-  - dates: a picker that edits in local time, with **Now**.
+  - dates: a picker that edits in local time, with **Now**;
+  - foreign keys: the rows of the referenced table, each with its key and name
+    (its `name`, `title`, `label`, `email`… column). Type to search them, then
+    pick one with the arrow keys and Enter, or click it.
   - Every editor has **Esc** to cancel and **Set NULL** for nullable columns.
 - **Row counts** beside the table names come from the database's catalog, so
   they cost no table scan. Estimates show as `~1.2k`. SQLite counts exactly, and

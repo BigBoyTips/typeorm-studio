@@ -1686,6 +1686,7 @@
     let input;
     let read;
     let saveBtn = null;
+    let pick = null;
     const errLine = el("div", { class: "field-err", id: "field-err", "aria-live": "polite" });
     if (c.group === "datetime") {
       const dateOnly = c.type === "date";
@@ -1705,7 +1706,8 @@
       const auto = () => { if (!numeric && c.group !== "json") { input.style.height = "auto"; input.style.height = Math.min(300, input.scrollHeight + 2) + "px"; } };
       input.addEventListener("input", () => { auto(); if (errLine.textContent || c.group === "json" || numeric) validate(); });
       saveBtn = el("button", { type: "button", onclick: () => trySave() }, el("kbd", {}, c.group === "json" ? "Ctrl/Cmd+Enter" : "Enter"), "Save");
-      pop.replaceChildren(el("div", { class: "pv-body" }, input, errLine),
+      if (c.fk && S.tables.get(c.fk.entity)) pick = fkPicker(c, input, current, (v) => commit(v));
+      pop.replaceChildren(el("div", { class: "pv-body" }, input, errLine, pick ? pick.el : null),
         foot(saveBtn, numeric || c.group === "json" ? null : el("span", {}, el("kbd", {}, "Shift+Enter"), " newline")));
       setTimeout(auto, 0);
     }
@@ -1741,6 +1743,8 @@
     input.addEventListener("keydown", (e) => {
       e.stopPropagation();
       if (e.key === "Escape") { e.preventDefault(); cancel(); }
+      else if (pick && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); pick.move(e.key === "ArrowDown" ? 1 : -1); }
+      else if (pick && pick.active() && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); pick.choose(); }
       else if (e.key === "Enter" && (c.group !== "json" ? !e.shiftKey : e.ctrlKey || e.metaKey)) { e.preventDefault(); trySave(); }
       else if (e.key === "Tab") { e.preventDefault(); trySave(); onTab(e.shiftKey ? -1 : 1); }
     });
@@ -1750,6 +1754,62 @@
     input.focus();
     if (initialText !== undefined && input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
     else if (input.select) input.select();
+  }
+  /** The column that names a row of a table: name, title, label, email…, else its first text column. */
+  function labelColumn(t) {
+    const text = t.columns.filter((c) => c.group === "string" && !c.isPrimary && !c.fk);
+    for (const re of [/^(name|title|label|display_?name|full_?name)$/i, /name$|title$/i, /^(email|username|login|slug|code|sku)$/i]) {
+      const hit = text.find((c) => re.test(c.name));
+      if (hit) return hit;
+    }
+    return text[0] || null;
+  }
+  /**
+   * Rows of the referenced table under a foreign-key editor, found as you type (by the table's
+   * search), so a key can be picked by what the row is called. Arrow keys move, Enter picks.
+   */
+  function fkPicker(c, input, current, choose) {
+    const ref = S.tables.get(c.fk.entity);
+    const label = labelColumn(ref);
+    const list = el("div", { class: "opt-list fk-pick", role: "listbox", "aria-label": `Rows of ${ref.tableName}` });
+    const status = el("div", { class: "note fk-note" });
+    const box = el("div", { class: "fk-box" }, status, list);
+    let rows = [];
+    let idx = -1;
+    let seq = 0;
+    let timer = null;
+    const paint = () => [...list.children].forEach((b, i) => { b.classList.toggle("cur", i === idx); b.setAttribute("aria-selected", String(i === idx)); });
+    const load = async () => {
+      const term = input.value.trim();
+      const my = ++seq;
+      status.textContent = "Searching…";
+      let r;
+      try {
+        r = await call("query", { table: ref.id, pageIndex: 0, pageSize: 8, count: false, search: term && String(term) !== String(current ?? "") ? term : undefined });
+      } catch (e) {
+        if (my === seq) status.textContent = e.message;
+        return;
+      }
+      if (my !== seq || !box.isConnected) return;
+      rows = r.rows;
+      idx = -1;
+      list.replaceChildren(...rows.map((row) => {
+        const key = row[c.fk.column];
+        const name = label ? row[label.name] : null;
+        return el("button", { type: "button", role: "option", class: "fk-opt" + (String(key) === String(current) ? " now" : ""), title: `${ref.tableName}.${c.fk.column} = ${key}`, onmousedown: (e) => e.preventDefault(), onclick: () => choose(key) },
+          el("span", { class: "fk-key", text: String(key) }),
+          el("span", { class: "fk-label", text: name === null || name === undefined ? "" : String(name) }));
+      }));
+      status.textContent = rows.length ? `${ref.tableName}${label ? ` · ${label.name}` : ""} — ↑↓ to pick` : `No ${ref.tableName} rows match`;
+    };
+    input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(load, 200); });
+    setTimeout(load, 0);
+    return {
+      el: box,
+      active: () => idx >= 0,
+      move: (d) => { if (!rows.length) return; idx = idx < 0 ? (d > 0 ? 0 : rows.length - 1) : (idx + d + rows.length) % rows.length; paint(); list.children[idx].scrollIntoView({ block: "nearest" }); },
+      choose: () => { if (idx >= 0) choose(rows[idx][c.fk.column]); },
+    };
   }
   const INT_TYPE = /^(tinyint|smallint|mediumint|int|integer|bigint|int2|int4|int8|serial|smallserial|bigserial)$/;
   function prettyJson(s) { try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s; } }

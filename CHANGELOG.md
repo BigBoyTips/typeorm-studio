@@ -39,6 +39,9 @@ All notable changes to this project are listed here. The format follows
   written as literals of your database's dialect (quoting, booleans, binary,
   dates; `SET IDENTITY_INSERT` around them on SQL Server). New `rows-sql`
   procedure, allowed in read-only mode.
+- **Foreign-key picker**: editing a foreign-key cell lists rows of the
+  referenced table by key and name, searched as you type. Arrow keys and Enter
+  pick one.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
