@@ -115,6 +115,9 @@ All notable changes to this project are listed here. The format follows
 - **Is empty** / **Is not empty** filters: NULL or `''` for text columns (and a
   missing field on MongoDB), with no value to type. Before, that took two filters
   joined with OR.
+- **Export** can leave out the columns you've hidden in the grid ("Only the N
+  visible columns", remembered), and has a **CSV for Excel** option with a UTF-8
+  byte-order mark, so Excel no longer garbles accents and non-Latin text.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.

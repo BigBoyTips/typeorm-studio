@@ -216,7 +216,9 @@ edits and filters them as ObjectIds.
   under a name (the dialog lists what will be kept), then reapply them from the **Views** menu. The button shows the
   view you're on. Views are kept per table in the browser's local storage.
 - **Export** every row that matches the current filters, search and sort (not
-  just the page you see) as CSV or JSON, with all columns. One export stops at
+  just the page you see) as CSV or JSON, with all columns, or only the columns
+  you haven't hidden. **CSV for Excel** adds a UTF-8 byte-order mark, so Excel
+  shows accents and other non-ASCII text correctly. One export stops at
   100,000 rows and says so.
 - **TypeORM code**: **Export → TypeORM find() code** writes the table's filters,
   sort order and page as a `repository.find({ where, order, relations, skip,
