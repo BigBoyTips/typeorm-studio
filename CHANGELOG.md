@@ -41,6 +41,19 @@ All notable changes to this project are listed here. The format follows
 - On PostgreSQL, a procedure's OUT and INOUT values are output parameters instead
   of a result row, and a function run reports the rows it changed.
 
+### Fixed
+
+- **Run SQL** runs a script of several statements. Before, SQLite, MySQL and
+  MariaDB refused it, PostgreSQL returned no rows, and SQL Server showed only the
+  first result. Each statement now runs in turn on one connection, and the `raw`
+  reply lists every statement's result (`results`). A failed statement stops the
+  script, and the results so far come back with its error.
+- A transaction that SQL leaves open (`BEGIN` without `COMMIT`, or a failed
+  statement inside one) is rolled back, so the connection doesn't go back to the
+  pool with it. Before, a lone `BEGIN` on PostgreSQL left a pooled connection in
+  a transaction.
+- Run SQL reports the rows an `INSERT` changed on PostgreSQL and SQLite.
+
 ## [2.2.2] - 2026-12-20
 
 ### Fixed
