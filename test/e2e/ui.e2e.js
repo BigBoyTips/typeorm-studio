@@ -530,6 +530,24 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await go("#table=post"); // where the next step expects to be
   });
 
+  await step("Ctrl/⌘+A selects every loaded cell; Shift+PageDown extends a range", async () => {
+    const t = await colIndex("title");
+    await cell(2, t).click();
+    await page.keyboard.press("ControlOrMeta+a");
+    const all = await page.locator("#grid td[data-r]").count();
+    const picked = await page.locator("#grid td.in-range, #grid td.focus").count();
+    assert(all > 0 && picked === all, `${picked} of ${all} cells`);
+    const rows = new Set(await page.$$eval("#grid td[data-r]", (tds) => tds.map((td) => td.dataset.r))).size;
+    assert((await page.evaluate(() => window.getSelection().toString())) === "", "no page text selected");
+    await page.keyboard.press("ControlOrMeta+c");
+    const clip = await page.evaluate(() => navigator.clipboard.readText());
+    assert(clip.split("\n").length === rows, `${clip.split("\n").length} lines`);
+    await cell(0, t).click();
+    await page.keyboard.press("Shift+PageDown");
+    assert((await page.locator(`#grid td.in-range[data-c="${t}"]`).count()) >= 10, "page range");
+    await page.keyboard.press("Escape");
+  });
+
   await step("row selection: copy as JSON, Delete N rows", async () => {
     await page.locator("#grid tbody td.rowsel").nth(0).click();
     await page.locator("#grid tbody td.rowsel").nth(2).click({ modifiers: ["Shift"] });

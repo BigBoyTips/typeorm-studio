@@ -118,6 +118,8 @@ All notable changes to this project are listed here. The format follows
 - **Export** can leave out the columns you've hidden in the grid ("Only the N
   visible columns", remembered), and has a **CSV for Excel** option with a UTF-8
   byte-order mark, so Excel no longer garbles accents and non-Latin text.
+- **Ctrl/⌘+A** in the grid selects every loaded cell, ready to copy, and Shift+PageUp
+  / PageDown extend a range a page at a time. Before, Ctrl/⌘+A selected the page's text.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
