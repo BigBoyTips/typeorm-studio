@@ -369,6 +369,11 @@ All notable changes to this project are listed here. The format follows
   writes now take turns, and wait for a transaction the application has open.
 - **Undo** put the old values back, or deleted the new rows, even when someone had changed
   them after the save. It asks first now. In the API, `delete` takes `asLoaded: true` for this.
+- **PostgreSQL arrays:** changing one element stored the others changed too: `numeric[]`
+  rounded, timestamps without their microseconds, enum values split at a comma. Each keeps
+  what it holds now. `json[]`, `jsonb[]` and `interval[]` columns can be saved, and "Copy as SQL"
+  runs back for every element type. In the API, `date[]` elements are `2024-02-29`, and a number
+  that would lose digits is text.
 
 ## [2.2.2] - 2026-12-20
 

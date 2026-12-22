@@ -1,3 +1,4 @@
+import { isExactMoment, jsonArrayText, parsePgArray, pgMoment, quoteNumbers } from "./pg-array";
 import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTableForeignKey, DataSource, EntityMetadata, ObjectLiteral, QueryRunner, SelectQueryBuilder, WhereExpressionBuilder } from "typeorm";
 import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
 import type { RelationMetadata } from "typeorm/metadata/RelationMetadata";
@@ -255,6 +256,24 @@ export function typeName(column: ColumnMetadata): string {
 }
 
 const DECIMAL = /^(decimal|numeric|dec|money|smallmoney)$/;
+
+/** One element of a PostgreSQL array, from its text to what a column of its type is shown as. */
+function arrayElement(c: ColumnMetadata, text: string): unknown {
+  const { name, group } = columnType(c);
+  if (group === "json" && name !== "hstore") return JSON.parse(text);
+  if (group === "boolean") return /^t/i.test(text);
+  if (group === "binary" && text.startsWith("\\x")) return Buffer.from(text.slice(2), "hex");
+  if (group === "datetime") return name === "date" ? text : pgMoment(text);
+  if (group === "numeric" && !/money/.test(name)) {
+    const n = Number(text);
+    return /float|double|real/.test(name) || String(n) === text && Number.isSafeInteger(Math.trunc(n)) && !/bigint|int8/.test(name) ? n : text;
+  }
+  if (name === "point") {
+    const m = /^\(([^,]+),([^)]+)\)$/.exec(text);
+    return m ? { x: Number(m[1]), y: Number(m[2]) } : text;
+  }
+  return (c.enum as unknown[] | undefined)?.includes(Number(text)) ? Number(text) : text;
+}
 
 /** Whether a JavaScript number holds this decimal as it is written, 0.10 included. */
 function fitsNumber(text: string): boolean {
@@ -833,8 +852,13 @@ export class TypeormStudioAdapter {
   }
 
   /** The columns whose new value the SQL Server driver would round or refuse, with SQL that keeps it and a value nearby that it takes. */
-  private exactlySaved(m: EntityMetadata, values: Record<string, unknown>): { column: ColumnMetadata; sql: string; params: ObjectLiteral; near: number }[] {
-    if (this.dataSource.options.type !== "mssql") return [];
+  private exactlySaved(m: EntityMetadata, values: Record<string, unknown>): { column: ColumnMetadata; sql: string; params: ObjectLiteral; near: unknown }[] {
+    // TypeORM writes a list for a json[] column as one JSON value. {} is what it makes of an empty array.
+    const lists = m.columns.filter((c) => c.databaseName in values && this.nativeArray(c) && /^jsonb?$/.test(columnType(c).name)).flatMap((c, i) => {
+      const text = this.persist(c, this.coerce(c, values[c.databaseName]));
+      return typeof text === "string" ? [{ column: c, sql: `CAST(:list${i} AS ${columnType(c).name}[])`, params: { [`list${i}`]: text }, near: {} }] : [];
+    });
+    if (this.dataSource.options.type !== "mssql") return lists;
     return m.columns.flatMap((c, i) => {
       if (!(c.databaseName in values) || !this.exactDecimal(c) || c.isPrimary) return [];
       const v = this.persist(c, this.coerce(c, values[c.databaseName]));
@@ -851,6 +875,7 @@ export class TypeormStudioAdapter {
 
   /** A column as Studio reads it. Everything but geometry and SQLite's big integers comes as it is. */
   private readAs(c: ColumnMetadata, ref: string): string {
+    if (this.nativeArray(c)) return `CAST(${ref} AS text)`;
     if (this.exactDecimal(c)) return this.decimalText(c, ref);
     const spatial = this.spatial(c);
     if (!spatial) return this.exactInteger(c, ref);
@@ -1158,9 +1183,15 @@ export class TypeormStudioAdapter {
     }
   }
 
+  /** A PostgreSQL array, which is read and written as text: see pg-array.ts. A transformer gets what TypeORM gives it. */
+  private nativeArray(c: ColumnMetadata): boolean {
+    return c.isArray && !c.transformer && /postgres|cockroach/.test(this.dataSource.options.type) && columnType(c).name !== "cube";
+  }
+
   private hydrated(v: unknown, c: ColumnMetadata): unknown {
     // read as text, see exactDecimal: a number again, as TypeORM gives it, unless that rounds
     if (typeof v === "string" && this.exactDecimal(c) && fitsNumber(v)) v = Number(v);
+    if (typeof v === "string" && this.nativeArray(c)) return parsePgArray(v, (x) => arrayElement(c, x), columnType(c).name === "box" ? ";" : ",") ?? v;
     const value: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
     return columnType(c).name === "bit" && columnType(c).group === "boolean" ? bitAsBoolean(value) : value;
   }
@@ -1262,7 +1293,12 @@ export class TypeormStudioAdapter {
   private coerce(c: ColumnMetadata, v: unknown): unknown {
     if (v === null || v === undefined) return v;
     // native arrays (Postgres int[], text[]…): each element is coerced like a value of the column's type
-    if (c.isArray) return this.parseArray(c, v).map((x) => (x === null ? null : this.coerceValue(c, x)));
+    if (c.isArray) {
+      const list = this.parseArray(c, v);
+      if (/^jsonb?$/.test(columnType(c).name)) return list; // its elements are values already
+      const each = (x: unknown): unknown => (x === null ? null : Array.isArray(x) ? x.map(each) : typeof x === "string" && isExactMoment(x) ? x : this.coerceValue(c, x));
+      return list.map(each);
+    }
     return this.coerceValue(c, v);
   }
 
@@ -1270,28 +1306,23 @@ export class TypeormStudioAdapter {
   private parseArray(c: ColumnMetadata, v: unknown): unknown[] {
     if (Array.isArray(v)) return v;
     const s = String(v).trim();
+    const { name } = columnType(c);
+    const json = /^jsonb?$/.test(name);
     if (s === "" || s === "{}" || s === "[]") return [];
     if (s.startsWith("[")) {
       let list: unknown;
       try {
-        list = JSON.parse(s);
+        list = JSON.parse(/bigint|int8|decimal|numeric|money/.test(name) ? quoteNumbers(s) : s);
       } catch {
         throw new StudioError(`Invalid array for ${c.databaseName}: write it as JSON, like [1, 2] or ["a", "b"]`);
       }
       if (!Array.isArray(list)) throw new StudioError(`Invalid array for ${c.databaseName}`);
       return list;
     }
-    const body = s.startsWith("{") && s.endsWith("}") ? s.slice(1, -1) : s;
     // {a,"b, c",NULL}: quoted elements may hold commas; a bare NULL is null
-    const out: unknown[] = [];
-    const re = /\s*(?:"((?:[^"\\]|\\.)*)"|([^,]*?))\s*(?:,|$)/gy;
-    let m: RegExpExecArray | null;
-    while (re.lastIndex < body.length && (m = re.exec(body))) {
-      if (m[1] !== undefined) out.push(m[1].replace(/\\(.)/g, "$1"));
-      else out.push(/^null$/i.test(m[2]) ? null : m[2]);
-      if (m[0] === "") break;
-    }
-    return out;
+    const list = parsePgArray(s.startsWith("{") ? s : `{${s}}`, json ? (x) => { try { return JSON.parse(x) as unknown; } catch { throw new StudioError(`Invalid JSON for ${c.databaseName}`); } } : (x) => x);
+    if (!list) throw new StudioError(`Invalid array for ${c.databaseName}: write it as JSON, like [1, 2] or ["a", "b"]`);
+    return list;
   }
 
   private coerceValue(c: ColumnMetadata, v: unknown): unknown {
@@ -1368,6 +1399,7 @@ export class TypeormStudioAdapter {
   private persist(c: ColumnMetadata, v: unknown): unknown {
     if (v === null || v === undefined) return v;
     let out: unknown;
+    if (Array.isArray(v) && this.nativeArray(c) && /^jsonb?$/.test(columnType(c).name)) return jsonArrayText(v);
     try {
       out = this.dataSource.driver.preparePersistentValue(v, c);
     } catch {
@@ -1783,6 +1815,7 @@ export class TypeormStudioAdapter {
     const spatial = this.spatial(c);
     if (spatial === "geojson") return ref; // PostGIS gives and takes its own hexadecimal form, SRID included
     if (spatial) return `CASE WHEN ${ref} IS NULL THEN NULL ELSE CONCAT(${this.dataSource.options.type === "mssql" ? `${ref}.STSrid` : `ST_SRID(${ref})`}, ';', ${this.readAs(c, ref)}) END`;
+    if (this.nativeArray(c)) return this.readAs(c, ref);
     if ((c.isPrimary && readsKey) || c.isArray) return this.exactInteger(c, ref);
     const t = String(this.dataSource.options.type);
     const { name, group } = columnType(c);
