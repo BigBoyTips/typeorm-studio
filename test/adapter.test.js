@@ -62,12 +62,20 @@ const Book = new EntitySchema({
     published: { type: Boolean, default: false },
     created: { type: DB === "postgres" ? "timestamp" : "datetime", createDate: true },
   },
-  relations: { author: { type: "many-to-one", target: "Author", inverseSide: "books", nullable: true, onDelete: "SET NULL" } },
+  relations: {
+    author: { type: "many-to-one", target: "Author", inverseSide: "books", nullable: true, onDelete: "SET NULL" },
+    genres: { type: "many-to-many", target: "Genre", joinTable: true },
+  },
+});
+// A many-to-many relation, for its junction table (book_genres_genre).
+const Genre = new EntitySchema({
+  name: "Genre",
+  columns: { id: { type: Number, primary: true, generated: true }, name: { type: String } },
 });
 
 let ds, call;
 before(async () => {
-  ds = new DataSource({ ...CONNECTIONS[DB], entities: [Author, Book, Agency, Passport], synchronize: true, dropSchema: true });
+  ds = new DataSource({ ...CONNECTIONS[DB], entities: [Author, Book, Agency, Passport, Genre], synchronize: true, dropSchema: true });
   await ds.initialize();
   const d = createStudioDispatcher(ds);
   call = async (req) => {
@@ -155,6 +163,22 @@ test("insert through FK column, update, set relation null, delete", async () => 
   const del = await call({ procedure: "delete", table: "Book", rows: [{ id: row.id }] });
   assert.equal(del.affected, 1);
   await assert.rejects(call({ procedure: "update", table: "Book", updates: [{ row: { id: row.id }, changes: { pages: 1 } }] }), /no longer exists/);
+});
+
+test("junction tables of many-to-many relations take inserts and deletes", async () => {
+  const junction = ds.entityMetadatas.find((m) => m.tableType === "junction");
+  assert.ok(junction, "Book.genres has a junction table");
+  const t = (await call({ procedure: "introspect" })).tables.find((x) => x.id === junction.name);
+  assert.equal(t.kind, "junction");
+  const [bookCol, genreCol] = t.columns.map((c) => c.name);
+  const genres = await ds.getRepository("Genre").save([{ name: "Sci-fi" }, { name: "Poetry" }]);
+  const ins = await call({ procedure: "insert", table: t.id, rows: [{ [bookCol]: "1", [genreCol]: String(genres[0].id) }, { [bookCol]: "2", [genreCol]: String(genres[1].id) }] });
+  assert.deepEqual(ins.rows.map((r) => [r[bookCol], r[genreCol]]), [[1, genres[0].id], [2, genres[1].id]]);
+  const book = await ds.getRepository("Book").findOne({ where: { id: 1 }, relations: { genres: true } });
+  assert.deepEqual(book.genres.map((x) => x.name), ["Sci-fi"], "the relation sees the inserted row");
+  const del = await call({ procedure: "delete", table: t.id, rows: ins.rows });
+  assert.equal(del.affected, 2);
+  await ds.getRepository("Genre").delete(genres.map((x) => x.id));
 });
 
 test("read-only mode blocks writes and raw SQL", async () => {
