@@ -502,19 +502,43 @@
       onPick: setPageSize,
     });
   }
+  /** Tables pinned to the top of the sidebar, per database (the same table name means different things elsewhere). */
+  const pinsKey = () => `pinned-tables:${S.meta.driver}:${S.meta.database || ""}`;
+  const pinnedTables = () => new Set(store.get(pinsKey(), []));
+  function togglePinTable(id) {
+    const pins = pinnedTables();
+    if (pins.has(id)) pins.delete(id); else pins.add(id);
+    store.set(pinsKey(), [...pins]);
+    renderSidebar();
+    $(`#tables .t-pin[data-id="${CSS.escape(id)}"]`)?.focus();
+  }
   function renderSidebar() {
     $("#more-btn").classList.toggle("active", S.view !== "table");
     const q = $("#tables-search").value.trim().toLowerCase();
+    const pins = pinnedTables();
     const list = S.meta.tables
       .filter((t) => schemaOf(t) === S.schema)
       .filter((t) => !q || t.tableName.toLowerCase().includes(q) || t.id.toLowerCase().includes(q))
-      .sort((a, b) => a.tableName.localeCompare(b.tableName));
-    const nav = $("#tables");
-    nav.replaceChildren(...(list.length ? list.map((t) => el("a", {
-      href: "#", class: S.view === "table" && t.id === S.table ? "active" : "",
-      title: `${t.id} (${t.kind}${t.readOnly ? ", read-only" : ""})${t.comment ? `\n\n${t.comment}` : ""}`,
-      onclick: (e) => { e.preventDefault(); openTable(t.id); },
-    }, el("span", { class: "t-name", text: t.tableName }), rowBadge(t))) : [el("div", { class: "none", text: "No matching tables" })]));
+      .sort((a, b) => Number(pins.has(b.id)) - Number(pins.has(a.id)) || a.tableName.localeCompare(b.tableName));
+    const item = (t) => {
+      const pinned = pins.has(t.id);
+      return el("div", { class: "t-row" + (pinned ? " pinned" : "") },
+        el("a", {
+          href: "#", class: S.view === "table" && t.id === S.table ? "active" : "",
+          title: `${t.id} (${t.kind}${t.readOnly ? ", read-only" : ""})${t.comment ? `\n\n${t.comment}` : ""}`,
+          onclick: (e) => { e.preventDefault(); openTable(t.id); },
+        }, el("span", { class: "t-name", text: t.tableName }), rowBadge(t)),
+        el("button", {
+          type: "button", class: "t-pin", "data-id": t.id, "aria-pressed": String(pinned),
+          "aria-label": `${pinned ? "Unpin" : "Pin"} ${t.tableName}`, title: pinned ? "Unpin from the top" : "Pin to the top",
+          onclick: () => togglePinTable(t.id),
+        }, ico("pin")));
+    };
+    const rows = list.map(item);
+    // a line between the pinned tables and the rest
+    const split = list.findIndex((t) => !pins.has(t.id));
+    if (split > 0) rows.splice(split, 0, el("div", { class: "t-split", role: "separator" }));
+    $("#tables").replaceChildren(...(rows.length ? rows : [el("div", { class: "none", text: "No matching tables" })]));
   }
   /* ---------- row counts in the sidebar ---------- */
   // catalog estimates ({ rows: {entity: n}, exact }, exact on SQLite), refreshed after writes,
