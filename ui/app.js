@@ -2959,14 +2959,12 @@
       ["sql", "code", isMongo() ? "Query" : "SQL", S.caps.sqlEditor],
       ["queries", "activity", "Queries", S.caps.insights],
     ].filter((i) => i[3]);
-    $("#menu").replaceChildren(el("div", { class: "m-items", role: "menu" },
+    $("#menu").replaceChildren(el("div", { class: "m-items tall", role: "menu" },
       el("div", { class: "m-group", text: "Studio" }),
       items.map(([view, icon, label]) => el("button", {
         class: "m-item" + (S.view === view ? " cur" : ""), role: "menuitem", "data-view": view, "aria-current": S.view === view ? "page" : null,
         onclick: () => { closeFloating(); setView(view); },
       }, ico(icon), el("span", { text: label }), S.view === view ? ico("check", "m-cur-ico") : null)),
-      el("div", { class: "m-sep" }),
-      el("button", { class: "m-item", role: "menuitem", id: "shortcuts-item", onclick: () => openShortcuts() }, ico("info"), el("span", { text: "Keyboard shortcuts" }), el("kbd", { class: "hint", text: "?" })),
       el("div", { class: "m-sep" }),
       el("button", { class: "m-item", role: "menuitem", id: "palette-item", onclick: () => { closeFloating(); openPalette(); } },
         ico("search"), el("span", { text: "Jump to…" }), el("kbd", { class: "m-kbd", text: `${MOD_KEY}+K` })),
@@ -2984,10 +2982,11 @@
         title: showUtc ? "Times are shown and edited in UTC" : `Times are shown and edited in local time (${tzLabel()})`,
         onclick: () => { closeFloating(); setShowUtc(!showUtc); toast(showUtc ? "Times are shown in UTC" : `Times are shown in local time (${tzLabel()})`); },
       }, ico("clock"), el("span", { text: "Show times in UTC" }), showUtc ? ico("check", "m-cur-ico") : null),
-      S.meta.readOnly ? null : el("div", { class: "m-sep" }),
       S.meta.readOnly ? null : el("label", { class: "m-item m-check", title: "Make the tables read-only in this browser, so nothing is changed by accident" },
         el("input", { type: "checkbox", id: "lock-toggle", checked: isLocked(), onchange: (e) => { setLocked(e.target.checked); e.target.checked = isLocked(); } }),
-        el("span", { text: "Lock edits" }), el("span", { class: "hint", text: "this database" }))));
+        el("span", { text: "Lock edits" }), el("span", { class: "hint", text: "this database" })),
+      el("div", { class: "m-sep" }),
+      el("button", { class: "m-item", role: "menuitem", id: "shortcuts-item", onclick: () => openShortcuts() }, ico("info"), el("span", { text: "Keyboard shortcuts" }), el("kbd", { class: "hint", text: "?" }))));
     floatingOnClose = null;
     place($("#menu"), $("#more-btn"), { width: 240 });
     ($("#menu .m-item.cur") || $("#menu .m-item"))?.focus();

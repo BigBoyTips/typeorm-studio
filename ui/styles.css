@@ -729,6 +729,8 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 .menu .jn-rel .ico-chevron { transform: rotate(-90deg); transition: transform .12s; }
 .menu .jn-rel .ico-chevron.open { transform: none; }
 .menu .m-items.jn { max-height: min(460px, 70vh); }
+/* the ⋯ menu: every entry in view where the window is tall enough */
+.menu .m-items.tall { max-height: calc(100vh - 72px); }
 .menu .jn-search { width: calc(100% - 12px); margin: 2px 6px 6px; padding: 7px 10px; border: 1px solid var(--border-2); border-radius: 8px; background: var(--bg); color: var(--fg); font: inherit; font-size: 13px; }
 .menu .m-empty { padding: 8px 10px; color: var(--muted); font-size: 13px; }
 .menu .jn-note { padding: 4px 10px 6px; font-size: 12px; line-height: 1.4; }
