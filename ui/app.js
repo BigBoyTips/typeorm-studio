@@ -2130,8 +2130,9 @@
       input.addEventListener("input", () => { auto(); if (errLine.textContent || c.group === "json" || numeric) validate(); });
       saveBtn = el("button", { type: "button", onclick: () => trySave() }, el("kbd", {}, c.group === "json" ? "Ctrl/Cmd+Enter" : "Enter"), "Save");
       if (c.fk && S.tables.get(c.fk.entity)) pick = fkPicker(c, input, current, (v) => commit(v));
+      const formatBtn = c.group === "json" ? el("button", { type: "button", title: "Indent the JSON (Shift+Alt+F)", onclick: () => formatInput() }, "Format") : null;
       pop.replaceChildren(el("div", { class: "pv-body" }, input, errLine, pick ? pick.el : null),
-        foot(saveBtn, numeric || c.group === "json" ? null : el("span", {}, el("kbd", {}, "Shift+Enter"), " newline")));
+        foot(saveBtn, formatBtn, numeric || c.group === "json" ? null : el("span", {}, el("kbd", {}, "Shift+Enter"), " newline")));
       setTimeout(auto, 0);
     }
     /** What is wrong with the typed value, shown under the field as you type ("" when it is fine). */
@@ -2155,10 +2156,32 @@
       if (saveBtn) saveBtn.disabled = !!p;
       return !p;
     }
+    /** Puts the caret where the JSON stops being valid. */
+    function showJsonError() {
+      if (c.group !== "json") return;
+      try { JSON.parse(input.value); } catch (e) {
+        const at = jsonErrorAt(input.value, e.message);
+        if (at >= 0) input.setSelectionRange(at, at);
+      }
+    }
+    function formatInput() {
+      if (c.group !== "json" || !input.value.trim()) return;
+      if (!validate()) { input.focus(); showJsonError(); return; }
+      const next = formatJson(input.value.trim());
+      if (next !== input.value) {
+        // through execCommand when it works, so Ctrl+Z undoes the formatting
+        input.focus();
+        input.select();
+        if (!document.execCommand?.("insertText", false, next)) input.value = next;
+      }
+      input.setSelectionRange(0, 0);
+      input.scrollTop = 0;
+      input.focus();
+    }
     const trySave = (leaving = false) => {
       if (!validate()) {
         if (leaving) toast(`${c.name} was not changed: ${problem()}`, true);
-        else input.focus();
+        else { input.focus(); showJsonError(); }
         return;
       }
       commit(read());
@@ -2168,6 +2191,7 @@
       if (e.key === "Escape") { e.preventDefault(); cancel(); }
       else if (pick && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); pick.move(e.key === "ArrowDown" ? 1 : -1); }
       else if (pick && pick.active() && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); pick.choose(); }
+      else if (c.group === "json" && e.shiftKey && e.altKey && e.code === "KeyF") { e.preventDefault(); formatInput(); }
       else if (e.key === "Enter" && (c.group !== "json" ? !e.shiftKey : e.ctrlKey || e.metaKey)) { e.preventDefault(); trySave(); }
       else if (e.key === "Tab") { e.preventDefault(); trySave(); onTab(e.shiftKey ? -1 : 1); }
     });
@@ -2235,7 +2259,47 @@
     };
   }
   const INT_TYPE = /^(tinyint|smallint|mediumint|int|integer|bigint|int2|int4|int8|serial|smallserial|bigserial)$/;
-  function prettyJson(s) { try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s; } }
+  // re-indents the text without parsing it into values, so big numbers and \u escapes stay exactly as written
+  function prettyJson(s) { try { JSON.parse(s); return formatJson(s); } catch { return s; } }
+  /** Indents valid JSON text by two spaces, keeping every literal as it is. */
+  function formatJson(text) {
+    let out = "", ind = 0, inStr = false, esc = false;
+    const nl = () => "\n" + "  ".repeat(ind);
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inStr) {
+        out += ch;
+        if (esc) esc = false;
+        else if (ch === "\\") esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") continue;
+      if (ch === '"') { inStr = true; out += ch; continue; }
+      if (ch === "{" || ch === "[") {
+        let j = i + 1;
+        while (j < text.length && " \t\n\r".includes(text[j])) j++;
+        if (text[j] === (ch === "{" ? "}" : "]")) { out += ch + text[j]; i = j; continue; } // {} and [] stay on one line
+        ind++;
+        out += ch + nl();
+        continue;
+      }
+      if (ch === "}" || ch === "]") { ind--; out += nl() + ch; continue; }
+      if (ch === ",") { out += "," + nl(); continue; }
+      if (ch === ":") { out += ": "; continue; }
+      out += ch;
+    }
+    return out;
+  }
+  /** Where JSON.parse stopped, from its message: "position 14" (Chrome) or "line 2 column 6" (Firefox). -1 if it doesn't say. */
+  function jsonErrorAt(text, message) {
+    const pos = /position (\d+)/.exec(message);
+    if (pos) return Math.min(text.length, Number(pos[1]));
+    const lc = /line (\d+) column (\d+)/.exec(message);
+    if (!lc) return /unexpected end/i.test(message) ? text.length : -1;
+    const lines = text.split("\n").slice(0, Number(lc[1]) - 1);
+    return Math.min(text.length, lines.reduce((n, l) => n + l.length + 1, 0) + Number(lc[2]) - 1);
+  }
 
   /* ---------- keyboard navigation, copy & paste ---------- */
   function moveFocus(dr, dc, extend = false) {
