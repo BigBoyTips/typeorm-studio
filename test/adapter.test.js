@@ -398,6 +398,77 @@ test("a request of the wrong shape is answered with what is wrong", async () => 
   }
 });
 
+test("moving a row in a tree entity moves it in TypeORM's tree too", async () => {
+  const kinds = ["materialized-path", "nested-set", ...(DB === "mssql" ? [] : ["closure-table"])]; // SQL Server refuses the closure table's cascades
+  for (const type of kinds) {
+    const Leaf = new EntitySchema({
+      name: "StudioLeaf", tableName: "studio_leaf", trees: [{ type }],
+      columns: { id: { type: Number, primary: true }, name: { type: String, length: 50 } },
+      relations: {
+        up: { type: "many-to-one", target: "StudioLeaf", inverseSide: "downs", joinColumn: { name: "upId" }, treeParent: true, nullable: true },
+        downs: { type: "one-to-many", target: "StudioLeaf", inverseSide: "up", treeChildren: true },
+      },
+    });
+    const own = new DataSource({ ...CONNECTIONS[DB], entities: [Leaf], synchronize: true });
+    await own.initialize();
+    try {
+      const run = createStudioDispatcher(own);
+      const move = (id, upId) => run({ procedure: "update", table: "StudioLeaf", updates: [{ row: { id }, changes: { upId, name: `moved ${id}` } }] });
+      for (const row of [{ id: 1, upId: null }, { id: 2, upId: 1 }, { id: 3, upId: 1 }, { id: 4, upId: 2 }]) {
+        const r = await run({ procedure: "insert", table: "StudioLeaf", rows: [{ ...row, name: "x" }] });
+        assert.ok(r.ok, r.error?.message);
+      }
+      const below = async (id) => (await own.getTreeRepository("StudioLeaf").findDescendants({ id, name: "" })).map((x) => x.id).sort();
+      assert.deepEqual([await below(2), await below(3)], [[2, 4], [3]], type);
+      const r = await move(2, 3);
+      assert.ok(r.ok, r.error?.message);
+      assert.deepEqual([r.result.rows[0].upId, r.result.rows[0].name], [3, "moved 2"]);
+      assert.deepEqual([await below(1), await below(2), await below(3)], [[1, 2, 3, 4], [2, 4], [2, 3, 4]], `${type}: with the rows below it`);
+      for (const [id, to] of [[2, 2], [3, 4]]) assert.match((await move(id, to)).error?.message ?? "", /under itself or a row below it/);
+      assert.match((await move(9, 1)).error?.message ?? "", /no longer exists/);
+    } finally {
+      if (type === "closure-table") await own.query("DROP TABLE studio_leaf_closure");
+      await own.query("DROP TABLE studio_leaf");
+      await own.destroy();
+    }
+  }
+});
+
+test("a row added to a parent entity gets the type its type column names", async () => {
+  const { Animal, Cat, Dog } = (() => {
+    const { Entity, TableInheritance, ChildEntity, Column, PrimaryColumn } = require("typeorm");
+    class Animal {}
+    class Cat extends Animal {}
+    class Dog extends Animal {}
+    PrimaryColumn({ type: "integer" })(Animal.prototype, "id");
+    Column({ type: "varchar", length: 40 })(Animal.prototype, "name");
+    Entity("studio_animal")(Animal);
+    TableInheritance({ column: { type: "varchar", name: "kind", length: 20 } })(Animal);
+    Column({ type: "integer", nullable: true })(Cat.prototype, "lives");
+    ChildEntity("cat")(Cat);
+    Column({ type: "varchar", length: 40, nullable: true })(Dog.prototype, "breed");
+    ChildEntity("dog")(Dog);
+    return { Animal, Cat, Dog };
+  })();
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [Animal, Cat, Dog], synchronize: true });
+  await own.initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const add = (table, row) => run({ procedure: "insert", table, rows: [row] });
+    const [rex] = (await add("Animal", { id: 1, name: "Rex", kind: "dog", breed: "lab", lives: null })).result.rows;
+    assert.deepEqual(rex, { id: 1, name: "Rex", kind: "dog", breed: "lab", lives: null });
+    assert.equal((await add("Cat", { id: 2, name: "Tom", lives: 9 })).result.rows[0].kind, "cat");
+    assert.match((await add("Animal", { id: 3, name: "x", kind: "dog", lives: 9 })).error.message, /lives is not a column of Dog/);
+    assert.equal((await run({ procedure: "query", table: "Dog", pageIndex: 0, pageSize: 9 })).result.filteredRowCount, 1);
+    // a dog can't be changed as if it were a cat
+    assert.equal((await run({ procedure: "update", table: "Cat", updates: [{ row: { id: 1 }, changes: { name: "no" } }] })).ok, false);
+    assert.equal((await run({ procedure: "delete", table: "Cat", rows: [{ id: 1 }] })).result.affected, 0);
+  } finally {
+    await own.query("DROP TABLE studio_animal");
+    await own.destroy();
+  }
+});
+
 test("binary values and binary keys: edited, copied, filtered, deleted", async () => {
   const key = DB === "sqlite" ? { type: "blob" } : DB === "postgres" ? { type: "bytea" } : { type: "binary", length: 16 };
   const blob = { type: DB === "postgres" ? "bytea" : DB === "mssql" ? "varbinary" : "blob", ...(DB === "mssql" ? { length: "max" } : {}), nullable: true };
