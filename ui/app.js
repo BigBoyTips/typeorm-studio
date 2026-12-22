@@ -2750,7 +2750,145 @@
       header.addEventListener("pointerup", up);
     });
   }
+  /* ---------- export the diagram (SVG or PNG) ---------- */
+  const xmlEsc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  /** Words of `text` in lines no wider than `max` pixels, measured in `font`. */
+  function wrapText(text, font, max) {
+    const ctx = (wrapText.ctx ||= document.createElement("canvas").getContext("2d"));
+    ctx.font = font;
+    const lines = [];
+    let line = "";
+    for (const word of text.split(/\s+/).filter(Boolean)) {
+      const next = line ? line + " " + word : word;
+      if (line && ctx.measureText(next).width > max) { lines.push(line); line = word; } else line = next;
+    }
+    if (line) lines.push(line);
+    return lines;
+  }
+  /**
+   * The diagram as a standalone SVG: cards are redrawn from their laid-out boxes and computed
+   * colours (so the file looks like the screen, in the current theme), lines and labels are copied.
+   */
+  function diagramSvg() {
+    const stage = $("#viz-stage");
+    const cards = [...stage.querySelectorAll(".erd")];
+    if (!cards.length) return null;
+    const k = vz.k || 1;
+    const css = (node) => getComputedStyle(node);
+    const parts = [];
+    let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+    const grow = (x, y, w, h) => { x1 = Math.min(x1, x); y1 = Math.min(y1, y); x2 = Math.max(x2, x + w); y2 = Math.max(y2, y + h); };
+    const text = (str, x, y, node, extra = "") => {
+      const c = css(node);
+      return `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" fill="${c.color}" font-size="${c.fontSize}" font-weight="${c.fontWeight}" dominant-baseline="central"${extra}>${xmlEsc(str)}</text>`;
+    };
+    // relation lines and their labels, already in the stage's coordinates
+    const lines = $("#viz-lines");
+    for (const p of lines.querySelectorAll("path")) {
+      const c = css(p);
+      parts.push(`<path d="${p.getAttribute("d")}" fill="none" stroke="${c.stroke}" stroke-width="${c.strokeWidth}" stroke-dasharray="${c.strokeDasharray === "none" ? "" : c.strokeDasharray}" opacity="${c.opacity}"/>`);
+      const b = p.getBBox();
+      grow(b.x, b.y, b.width, b.height);
+    }
+    for (const g of lines.querySelectorAll("g")) {
+      for (const r of g.querySelectorAll("rect")) {
+        const c = css(r);
+        parts.push(`<rect x="${r.getAttribute("x")}" y="${r.getAttribute("y")}" width="${r.getAttribute("width")}" height="${r.getAttribute("height")}" rx="${r.getAttribute("rx") || 0}" fill="${c.fill}" stroke="${c.stroke}" stroke-width="${c.strokeWidth}"/>`);
+      }
+      for (const t of g.querySelectorAll("text")) {
+        const c = css(t);
+        parts.push(`<text x="${t.getAttribute("x")}" y="${t.getAttribute("y")}" fill="${c.fill}" font-size="${c.fontSize}" font-weight="${c.fontWeight}" text-anchor="${t.getAttribute("text-anchor") || c.textAnchor}" dominant-baseline="${t.getAttribute("dominant-baseline") || "auto"}">${xmlEsc(t.textContent)}</text>`);
+      }
+    }
+    for (const card of cards) {
+      const x = card.offsetLeft, y = card.offsetTop, w = card.offsetWidth, h = card.offsetHeight;
+      grow(x, y, w, h);
+      const box = card.getBoundingClientRect();
+      // a child's box inside the card, in diagram units
+      const at = (node) => { const r = node.getBoundingClientRect(); return { x: (r.left - box.left) / k, y: (r.top - box.top) / k, w: r.width / k, h: r.height / k }; };
+      const c = css(card);
+      const border = c.borderTopColor && c.borderTopWidth !== "0px" && c.borderTopColor !== "rgba(0, 0, 0, 0)" ? c.borderTopColor : css($("#viz")).color;
+      const g = [`<g transform="translate(${x},${y})">`, `<rect width="${w}" height="${h}" rx="12" fill="${c.backgroundColor}" stroke="${border}" stroke-opacity="0.25"/>`];
+      const head = card.querySelector("header");
+      const hb = at(head);
+      const hc = css(head);
+      g.push(text(head.querySelector("span").textContent, 12, hb.y + hb.h / 2, head.querySelector("span")));
+      g.push(`<line x1="0" x2="${w}" y1="${(hb.y + hb.h).toFixed(1)}" y2="${(hb.y + hb.h).toFixed(1)}" stroke="${hc.borderBottomColor}" stroke-dasharray="3 3"/>`);
+      for (const row of card.querySelectorAll(".row")) {
+        const rb = at(row);
+        const cy = rb.y + rb.h / 2;
+        for (const key of row.querySelectorAll(".key")) {
+          const kb = at(key);
+          const kc = css(key);
+          g.push(`<circle cx="${(kb.x + kb.w / 2).toFixed(1)}" cy="${cy.toFixed(1)}" r="${(kb.w / 2).toFixed(1)}" fill="${kc.backgroundColor}"/>`);
+          const mark = key.classList.contains("nul") ? "?" : key.classList.contains("pk") ? "P" : "F";
+          g.push(`<text x="${(kb.x + kb.w / 2).toFixed(1)}" y="${cy.toFixed(1)}" fill="${kc.color}" font-size="9" font-weight="700" text-anchor="middle" dominant-baseline="central">${mark}</text>`);
+        }
+        const n = row.querySelector(".n"), t = row.querySelector(".t");
+        g.push(text(n.textContent, at(n).x, cy, n));
+        g.push(text(t.textContent, w - 10, cy, t, ' text-anchor="end"'));
+      }
+      const rels = card.querySelector(".rels");
+      if (rels) {
+        const rb = at(rels);
+        const rc = css(rels);
+        g.push(`<line x1="0" x2="${w}" y1="${rb.y.toFixed(1)}" y2="${rb.y.toFixed(1)}" stroke="${rc.borderTopColor}" stroke-dasharray="3 3"/>`);
+        const lh = parseFloat(rc.lineHeight) || parseFloat(rc.fontSize) * 1.4;
+        wrapText(rels.textContent, `${rc.fontWeight} ${rc.fontSize} ${rc.fontFamily}`, w - 20).forEach((l, i) => g.push(text(l, 10, rb.y + parseFloat(rc.paddingTop) + lh * (i + 0.5), rels)));
+      }
+      g.push("</g>");
+      parts.push(g.join(""));
+    }
+    const pad = 24;
+    const W = Math.ceil(x2 - x1 + pad * 2), H = Math.ceil(y2 - y1 + pad * 2);
+    const bg = css($("#viz")).backgroundColor;
+    const font = css(cards[0]).fontFamily.replace(/"/g, "'");
+    return {
+      width: W, height: H,
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="${(x1 - pad).toFixed(1)} ${(y1 - pad).toFixed(1)} ${W} ${H}" font-family="${xmlEsc(font)}">`
+        + `<rect x="${(x1 - pad).toFixed(1)}" y="${(y1 - pad).toFixed(1)}" width="${W}" height="${H}" fill="${bg}"/>`
+        + parts.join("") + "</svg>",
+    };
+  }
+  const diagramName = (ext) => `${(S.meta.database || "diagram").split(/[\\/]/).pop().replace(/\.\w+$/, "")}${S.schema ? "-" + S.schema : ""}.${ext}`;
+  async function exportDiagram(format) {
+    const d = diagramSvg();
+    if (!d) return toast("There's no table to export", true);
+    if (format === "svg") { download(diagramName("svg"), d.svg, "image/svg+xml"); return toast("Exported the diagram as SVG"); }
+    // PNG: the SVG drawn on a canvas at twice the size, for sharp text
+    const img = new Image();
+    try {
+      // a data: URL, since Studio's Content-Security-Policy allows no blob: images
+      await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = () => reject(new Error("The diagram couldn't be drawn")); img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(d.svg); });
+      const scale = Math.min(2, 16000 / Math.max(d.width, d.height)); // browsers cap canvas size
+      const canvas = el("canvas", { width: Math.round(d.width * scale), height: Math.round(d.height * scale) });
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      if (!blob) throw new Error("The diagram is too large for a PNG; export it as SVG");
+      const a = el("a", { href: URL.createObjectURL(blob), download: diagramName("png") });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      toast("Exported the diagram as PNG");
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+  function openDiagramExportMenu() {
+    const m = $("#menu");
+    const btn = $("#viz-export");
+    m.replaceChildren(el("div", { class: "m-items", role: "menu" },
+      el("div", { class: "m-group", text: "Export the diagram" }),
+      el("button", { class: "m-item", role: "menuitem", "data-format": "svg", onclick: () => { closeFloating(); exportDiagram("svg"); } }, ico("download"), el("span", { text: "SVG" }), el("span", { class: "hint", text: "vector, for docs" })),
+      el("button", { class: "m-item", role: "menuitem", "data-format": "png", onclick: () => { closeFloating(); exportDiagram("png"); } }, ico("download"), el("span", { text: "PNG" }), el("span", { class: "hint", text: "image, 2×" }))));
+    floatingOnClose = null;
+    btn.setAttribute("aria-expanded", "true");
+    place(m, btn, { width: 240 });
+    m.querySelector(".m-item").focus();
+  }
   function wireVisualizer() {
+    $("#viz-export").onclick = openDiagramExportMenu;
     const viz = $("#viz");
     wireVizFind();
     viz.addEventListener("pointerdown", (e) => {

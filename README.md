@@ -193,6 +193,9 @@ edits and filters them as ObjectIds.
   whose table and column names don't match. Matching columns are marked.
   Enter selects the next match and moves the diagram to it (Shift+Enter goes
   back), and Esc clears the box.
+- **Export**: save the diagram as **SVG** (vector, for docs and design
+  reviews) or **PNG** (2×), drawn as it's laid out on screen and in the
+  current theme.
 - **Schema drift**: the SQL that `synchronize` would run to make the database
   match your entities (computed, never executed), plus which migrations have
   run.
