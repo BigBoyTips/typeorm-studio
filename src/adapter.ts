@@ -59,7 +59,7 @@ export function describeKey(pk: Record<string, unknown>): string {
 
 export const FILTER_OPERATORS: FilterOperator[] = [
   "=", "!=", ">", ">=", "<", "<=", "is null", "is not null",
-  "contains", "not contains", "starts with", "ends with", "like", "in",
+  "contains", "not contains", "starts with", "ends with", "like", "in", "not in",
 ];
 
 export const MAX_PAGE_SIZE = 1000;
@@ -537,10 +537,14 @@ export class TypeormStudioAdapter {
         return ilike(`%${likeEsc(str)}`);
       case "like":
         return [`${this.textCast(ref)} LIKE :${p}`, { [p]: str }];
-      case "in": {
+      case "in":
+      case "not in": {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
-        if (!list.length) return ["1 = 0", {}];
-        return [`${this.comparable(cr)} IN (:...${p})`, { [p]: list.map((v) => this.persist(col, this.coerce(col, v))) }];
+        const not = f.operator === "not in";
+        if (!list.length) return [not ? "1 = 1" : "1 = 0", {}];
+        const params = { [p]: list.map((v) => this.persist(col, this.coerce(col, v))) };
+        // like "not contains", NULLs count as "not one of these" (SQL's NOT IN alone would drop them)
+        return [not ? `${ref} IS NULL OR ${this.comparable(cr)} NOT IN (:...${p})` : `${this.comparable(cr)} IN (:...${p})`, params];
       }
       case "=":
       case "!=":

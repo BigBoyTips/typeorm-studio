@@ -68,6 +68,9 @@ All notable changes to this project are listed here. The format follows
   column's default, and with a header the generated key and the managed columns
   are left to the database, so copied rows insert as new ones. Over saved rows,
   lines past the loaded rows are reported instead of dropped silently.
+- **Is not one of** (`not in`) filter operator, next to *is one of*. Like
+  *does not contain*, it keeps rows where the column is NULL, which SQL's
+  `NOT IN` alone would drop. On MongoDB it is `$nin`.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
@@ -171,6 +174,12 @@ All notable changes to this project are listed here. The format follows
   rows pending, so saving again inserted them a second time.
 - The MongoDB suite runs in CI too, on a `mongo` service in docker-compose
   (`docker compose up -d --wait mongo`).
+
+### Fixed
+
+- MongoDB: *is one of* on an array field matched only documents whose whole
+  array equalled one typed value. Each value is now matched against the
+  array's elements.
 
 ## [2.2.2] - 2026-12-20
 
