@@ -1486,6 +1486,50 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("exported and copied text comes back as it was: NULL, empty, \"NULL\", formulas", async () => {
+    const api = (body) => page.evaluate(async (b) => (await (await fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) })).json()).result, body);
+    const texts = [null, "", "NULL", "=1+1", "'=x", "'quoted", "a,\"b\"\n\tc", " x "];
+    const all = async () => (await api({ procedure: "query", table: "Profile", pageIndex: 0, pageSize: 200, sortOrder: [{ column: "id", direction: "asc" }] })).rows;
+    const max = Math.max(...(await all()).map((r) => r.id));
+    const added = async () => (await all()).filter((r) => r.id > max);
+    const clean = async () => { const rows = await added(); if (rows.length) await api({ procedure: "delete", table: "Profile", rows }); };
+    const filter = { kind: "FilterGroup", id: "g", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column: "id", operator: ">", value: max, after: "and" }] };
+    const open = async () => { await page.goto("about:blank"); await go(`#table=profile&view=table&sort=id:asc&filter=${encodeURIComponent(JSON.stringify(filter))}`); await settle(300); };
+    try {
+      await api({ procedure: "insert", table: "Profile", rows: texts.map((bio) => ({ bio, settings: { n: bio } })) });
+      await open();
+      const bio = await colIndex("bio");
+      // copied and pasted over other values
+      await cell(0, bio).click();
+      for (let i = 1; i < texts.length; i++) await page.keyboard.press("Shift+ArrowDown");
+      await page.keyboard.press("Control+c");
+      await settle(200);
+      const rows = await added();
+      await api({ procedure: "update", table: "Profile", updates: rows.map((r) => ({ row: { id: r.id }, changes: { bio: "other" } })) });
+      await open();
+      await cell(0, bio).click();
+      await page.keyboard.press("Control+v");
+      await page.click("#save-btn");
+      await settle(600);
+      assert(JSON.stringify((await added()).map((r) => r.bio)) === JSON.stringify(texts), "pasted: " + JSON.stringify((await added()).map((r) => r.bio)));
+      // exported and imported
+      await page.click("#export-btn");
+      const [dl] = await Promise.all([page.waitForEvent("download"), page.locator("#menu button", { hasText: "CSV" }).first().click()]);
+      const file = await dl.path();
+      const csv = require("fs").readFileSync(file, "utf8");
+      assert(csv.includes("'=1+1"), "still safe to open in a spreadsheet: " + csv);
+      await clean();
+      await page.setInputFiles("#import-file", { name: "p.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
+      await page.click("#import-confirm");
+      await page.click("#save-btn");
+      await settle(700);
+      const back = (await added()).map((r) => JSON.stringify([r.bio, r.settings])).sort();
+      assert(JSON.stringify(back) === JSON.stringify(texts.map((t) => JSON.stringify([t, { n: t }])).sort()), "imported: " + back);
+    } finally {
+      await clean();
+    }
+  });
+
   await step("date editor: opening one changes nothing, milliseconds are kept, half a date isn't NULL", async () => {
     const api = (body) => page.evaluate(async (b) => (await (await fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) })).json()).result, body);
     // 01:30 the second time that night: the clocks went back at 02:00

@@ -469,6 +469,23 @@ test("a row added to a parent entity gets the type its type column names", async
   }
 });
 
+test("a simple-array edited as the list it is shown as", async () => {
+  const Bag = new EntitySchema({ name: "StudioBag", tableName: "studio_bag", columns: { id: { type: Number, primary: true }, items: { type: "simple-array", nullable: true } } });
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [Bag], synchronize: true });
+  await own.initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    await run({ procedure: "insert", table: "StudioBag", rows: [{ id: 1, items: ["a", "b"] }] });
+    for (const [typed, want] of [['["a","c"]', ["a", "c"]], ["a,d", ["a", "d"]], ["[1]", ["1"]], ["[x", ["[x"]], [["e"], ["e"]], [null, null]]) {
+      const r = await run({ procedure: "update", table: "StudioBag", updates: [{ row: { id: 1 }, changes: { items: typed } }] });
+      assert.deepEqual(r.result?.rows[0].items, want, JSON.stringify(typed));
+    }
+  } finally {
+    await own.query("DROP TABLE studio_bag");
+    await own.destroy();
+  }
+});
+
 test("binary values and binary keys: edited, copied, filtered, deleted", async () => {
   const key = DB === "sqlite" ? { type: "blob" } : DB === "postgres" ? { type: "bytea" } : { type: "binary", length: 16 };
   const blob = { type: DB === "postgres" ? "bytea" : DB === "mssql" ? "varbinary" : "blob", ...(DB === "mssql" ? { length: "max" } : {}), nullable: true };
