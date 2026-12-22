@@ -1104,6 +1104,35 @@ test("rows and values with microseconds are found, saved, deleted and copied", {
   }
 });
 
+test("decimals keep every digit", { skip: DB === "sqlite" }, async () => {
+  const T = new EntitySchema({ name: "StudioDecimal", tableName: "studio_decimal", columns: { id: { type: Number, primary: true }, d: { type: "decimal", precision: 28, scale: 6, nullable: true }, small: { type: "decimal", precision: 10, scale: 2, nullable: true }, fine: { type: "decimal", precision: 38, scale: 18, nullable: true }, ...(DB === "mssql" ? { cash: { type: "money", nullable: true } } : {}), v: { type: Number, version: true } } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [T], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const ok = async (req) => { const r = await run(req); assert.ok(r.ok, r.error?.message); return JSON.parse(JSON.stringify(r.result, jsonReplacer)); };
+    const table = "StudioDecimal", big = "1234567890123456.789012", bigger = "-9876543210987654.123456";
+    const cash = DB === "mssql" ? { cash: "922337203685477.5807" } : {};
+    await own.query("DELETE FROM studio_decimal");
+    const { rows: [row] } = await ok({ procedure: "insert", table, rows: [{ id: 1, d: big, small: "0.10", fine: 123.5, ...cash }] });
+    assert.deepEqual({ ...row, small: Number(row.small), fine: Number(row.fine) }, { id: 1, d: big, small: 0.1, fine: 123.5, ...cash, v: 1 });
+    if (DB === "mssql") assert.equal(row.small, 0.1, "a number, as TypeORM gives it");
+    await ok({ procedure: "insert", table, rows: [{ id: 2, d: "1.5" }, { id: 3, d: null }] });
+    const { rows: [saved] } = await ok({ procedure: "update", table, updates: [{ row, changes: { d: bigger, fine: "0.123456789012345678", ...(DB === "mssql" ? { cash: "-900000000000000.1234" } : {}) }, original: { d: row.d } }] });
+    assert.equal(saved.d, bigger);
+    assert.equal(saved.fine, "0.123456789012345678");
+    assert.equal(saved.v, 2, "one save, one version");
+    if (DB === "mssql") assert.equal(saved.cash, "-900000000000000.1234");
+    const find = async (operator, value) => (await ok({ procedure: "query", table, pageIndex: 0, pageSize: 9, sortOrder: [{ column: "d", direction: "asc" }], filter: { kind: "FilterGroup", id: "root", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column: "d", operator, value, after: "and" }] } })).rows.map((r) => r.id);
+    assert.deepEqual(await find("=", bigger), [1]);
+    assert.deepEqual(await find("<", "2"), [1, 2], "sorted as numbers");
+    assert.equal((await ok({ procedure: "column-stats", table, column: "d" })).min, bigger);
+    assert.match((await run({ procedure: "update", table, updates: [{ row, changes: { d: "12345678901234567890123456.1234567" } }] })).error?.message ?? "", /./, "too large is an error");
+  } finally {
+    await own.query("DROP TABLE studio_decimal");
+    await own.destroy();
+  }
+});
+
 test("geometry is read, saved, filtered and copied as TypeORM reads it", { skip: !/postgres|mysql|mariadb|mssql/.test(DB) }, async (t) => {
   if (DB === "postgres") {
     const [ext] = await ds.query("SELECT 1 FROM pg_available_extensions WHERE name = 'postgis'");

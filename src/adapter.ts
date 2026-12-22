@@ -244,6 +244,23 @@ export function typeName(column: ColumnMetadata): string {
   return String(t).toLowerCase();
 }
 
+const DECIMAL = /^(decimal|numeric|dec|money|smallmoney)$/;
+
+/** Whether a JavaScript number holds this decimal as it is written, 0.10 included. */
+function fitsNumber(text: string): boolean {
+  const plain = (s: string) => {
+    const m = /^([-+]?)0*(\d*)(?:\.(\d*?)0*)?$/.exec(s.trim());
+    return m ? `${m[1] === "-" ? "-" : ""}${m[2] || "0"}.${m[3] ?? ""}` : s;
+  };
+  return plain(String(Number(text))) === plain(text);
+}
+
+/** A decimal with every digit after the first `n` made 0: rounding could go past the largest value a column takes. */
+function firstDigits(text: string, n: number): number {
+  let seen = 0;
+  return Number(text.replace(/\d/g, (d) => (seen || d !== "0" ? (++seen > n ? "0" : d) : d)));
+}
+
 /** MySQL's drivers return a BIT as bytes. A single 0 or 1 is false or true; others stay what they are. */
 function bitAsBoolean(v: unknown): unknown {
   const bytes = v instanceof Uint8Array ? v : sentBinary(v)?.data;
@@ -574,12 +591,12 @@ export class TypeormStudioAdapter {
       // not COUNT(col): SQL Server refuses it for ntext and image columns
       const q = scoped(runner).select("COUNT(*)", "rows").addSelect(`SUM(CASE WHEN ${ref} IS NULL THEN 0 ELSE 1 END)`, "nonnull");
       if (groupable) q.addSelect(`COUNT(DISTINCT ${ref})`, "distinct");
-      if (comparable) q.addSelect(`MIN(${ref})`, "min").addSelect(`MAX(${ref})`, "max");
+      if (comparable) q.addSelect(this.readAs(col, `MIN(${ref})`), "min").addSelect(this.readAs(col, `MAX(${ref})`), "max");
       const s = (await q.getRawOne<Record<string, unknown>>()) ?? {};
       let top: { value: unknown; count: number }[] = [];
       if (groupable) {
         const raw = await scoped(runner)
-          .select(ref, "value")
+          .select(this.readAs(col, ref), "value")
           .addSelect("COUNT(*)", "n")
           .andWhere(`${ref} IS NOT NULL`)
           .groupBy(ref)
@@ -784,8 +801,39 @@ export class TypeormStudioAdapter {
     return `${type}::STGeomFromText(:${name}, ${type === "geography" ? 4326 : 0}).ToString()`;
   }
 
+  /** SQL Server's driver reads and writes decimals as JavaScript numbers, which keep about 15 digits. */
+  private exactDecimal(c: ColumnMetadata): boolean {
+    return this.dataSource.options.type === "mssql" && !c.isArray && DECIMAL.test(columnType(c).name) && !(Number(c.precision ?? 18) <= 15);
+  }
+
+  private tableSql(m: EntityMetadata): string {
+    return m.tablePath.split(".").map((p) => this.esc(p)).join(".");
+  }
+
+  private decimalText(c: ColumnMetadata, ref: string): string {
+    return /money$/.test(columnType(c).name) ? `CONVERT(VARCHAR(41), ${ref}, 2)` : `CAST(${ref} AS VARCHAR(41))`;
+  }
+
+  /** The columns whose new value the SQL Server driver would round or refuse, with SQL that keeps it and a value nearby that it takes. */
+  private exactlySaved(m: EntityMetadata, values: Record<string, unknown>): { column: ColumnMetadata; sql: string; params: ObjectLiteral; near: number }[] {
+    if (this.dataSource.options.type !== "mssql") return [];
+    return m.columns.flatMap((c, i) => {
+      if (!(c.databaseName in values) || !this.exactDecimal(c) || c.isPrimary) return [];
+      const v = this.persist(c, this.coerce(c, values[c.databaseName]));
+      const text = typeof v === "number" || typeof v === "string" ? String(v).trim() : "";
+      if (!/^[-+]?(\d+\.?\d*|\.\d+)$/.test(text)) return [];
+      // earlier versions of the driver also refuse more than 64 bits, which 123.5 needs in a decimal(38, 18)
+      const most = Number.MAX_SAFE_INTEGER / 10 ** Number(c.scale ?? 0);
+      if (fitsNumber(text) && Math.abs(Number(text)) <= most) return [];
+      const { name } = columnType(c);
+      const type = /money$/.test(name) ? name : `decimal(${Number(c.precision ?? 18)}, ${Number(c.scale ?? 0)})`;
+      return [{ column: c, sql: `CAST(:exact${i} AS ${type})`, params: { [`exact${i}`]: text }, near: Math.sign(Number(text)) * Math.min(most, Math.abs(firstDigits(text, 15))) }];
+    });
+  }
+
   /** A column as Studio reads it. Everything but geometry and SQLite's big integers comes as it is. */
   private readAs(c: ColumnMetadata, ref: string): string {
+    if (this.exactDecimal(c)) return this.decimalText(c, ref);
     const spatial = this.spatial(c);
     if (!spatial) return this.exactInteger(c, ref);
     if (spatial === "wkt") return this.dataSource.options.type === "mssql" ? `${ref}.ToString()` : `ST_AsText(${ref})`;
@@ -1093,6 +1141,8 @@ export class TypeormStudioAdapter {
   }
 
   private hydrated(v: unknown, c: ColumnMetadata): unknown {
+    // read as text, see exactDecimal: a number again, as TypeORM gives it, unless that rounds
+    if (typeof v === "string" && this.exactDecimal(c) && fitsNumber(v)) v = Number(v);
     const value: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
     return columnType(c).name === "bit" && columnType(c).group === "boolean" ? bitAsBoolean(value) : value;
   }
@@ -1487,6 +1537,8 @@ export class TypeormStudioAdapter {
           continue;
         }
         const entity = this.toEntity(as, clean);
+        const exact = this.exactlySaved(as, clean);
+        for (const e of exact) e.column.setEntityValue(entity, e.near);
         // A many-to-many junction's columns are virtual relation columns, which repo.create()
         // drops, so the row would be inserted as NULLs; insert its values as they are.
         const saved = m.tableType === "junction" ? (await em.createQueryBuilder().insert().into(m.target).values(entity).execute(), entity) : await repo.save(repo.create(entity));
@@ -1494,6 +1546,14 @@ export class TypeormStudioAdapter {
         for (const c of m.primaryColumns) {
           const v = c.getEntityValue(saved);
           pkRow[c.databaseName] = v;
+        }
+        // by table name, so that this isn't one more version of the row
+        if (exact.length) {
+          const [where, params] = this.keyCondition(m, pkRow, (c) => this.esc(c.databaseName));
+          const set = exact.map((e) => `${this.esc(e.column.databaseName)} = ${e.sql}`).join(", ");
+          const driver = this.dataSource.driver as unknown as { escapeQueryWithParameters(sql: string, params: ObjectLiteral, native: ObjectLiteral): [string, unknown[]] };
+          const [sql, values] = driver.escapeQueryWithParameters(`UPDATE ${this.tableSql(m)} SET ${set} WHERE ${where}`, Object.assign({}, params, ...exact.map((e) => e.params)), {});
+          await em.query(sql, values);
         }
         out.push(pkRow);
       }
@@ -1542,7 +1602,10 @@ export class TypeormStudioAdapter {
           await repo.save(repo.create(this.toEntity(m, { ...this.pkOnly(m, u.row), ...u.changes })));
           continue;
         }
-        const res = await em.createQueryBuilder().update(m.target).set(this.toEntity(m, u.changes)).where(...this.keyCondition(m, u.row, (c) => this.esc(c.databaseName))).execute();
+        const set = this.toEntity(m, u.changes);
+        const exact = this.exactlySaved(m, u.changes);
+        for (const e of exact) e.column.setEntityValue(set, () => e.sql);
+        const res = await em.createQueryBuilder().update(m.target).set(set).setParameters(Object.assign({}, ...exact.map((e) => e.params))).where(...this.keyCondition(m, u.row, (c) => this.esc(c.databaseName))).execute();
         // MySQL reports 0 affected rows for no-op updates, so confirm before failing.
         if (res.affected === 0 && !(await this.lockedRow(em, m, u.row))) {
           throw new StudioError(`Row no longer exists in ${m.name}`);
@@ -1582,7 +1645,7 @@ export class TypeormStudioAdapter {
     if (rows.length > 1000) throw new StudioError("Copy at most 1000 rows as SQL at a time");
     // Computed columns can't be written, and property-only columns aren't in the table.
     const cols = m.columns.filter((c) => !c.generatedType && !c.isVirtualProperty && !isRowVersion(typeName(c), this.dataSource.options.type));
-    const target = m.tablePath.split(".").map((p) => this.esc(p)).join(".");
+    const target = this.tableSql(m);
     const head = `INSERT INTO ${target} (${cols.map((c) => this.esc(c.databaseName)).join(", ")}) VALUES`;
     if (!m.primaryColumns.length) throw new StudioError(`${m.name} has no primary key`);
     for (const row of rows) for (const c of m.primaryColumns) if (!(c.databaseName in row)) throw new StudioError(`Row is missing primary key ${c.databaseName}`);
@@ -1636,8 +1699,7 @@ export class TypeormStudioAdapter {
       if (t === "mssql" && /^(datetime2|datetimeoffset)$/.test(name)) return `CONVERT(VARCHAR(40), ${ref}, 126)`;
     }
     if (/^jsonb?$/.test(name) && /postgres|cockroach|mysql|mariadb/.test(t)) return this.textCast(ref);
-    if (t === "mssql" && /^(decimal|numeric|dec)$/.test(name)) return `CAST(${ref} AS VARCHAR(41))`;
-    if (t === "mssql" && /money$/.test(name)) return `CONVERT(VARCHAR(41), ${ref}, 2)`;
+    if (t === "mssql" && DECIMAL.test(name)) return this.decimalText(c, ref);
     return this.exactInteger(c, ref);
   }
 
