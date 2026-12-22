@@ -120,6 +120,12 @@ All notable changes to this project are listed here. The format follows
   byte-order mark, so Excel no longer garbles accents and non-Latin text.
 - **Ctrl/⌘+A** in the grid selects every loaded cell, ready to copy, and Shift+PageUp
   / PageDown extend a range a page at a time. Before, Ctrl/⌘+A selected the page's text.
+- **MongoDB console**: more of mongosh works. `db.c.count(filter)` and
+  `db.c.find(filter).count()` count the whole match (as mongosh does, skip and
+  limit don't apply), `getIndexes()` lists indexes, `.explain()` (optionally
+  with a verbosity) after `find` or `aggregate` returns the query plan, and
+  `db.getName()` and `db.getCollectionInfos(filter)` are available. Lint
+  accepts them too.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
