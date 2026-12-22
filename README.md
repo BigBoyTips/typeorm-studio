@@ -41,7 +41,9 @@ logo are this project's own.
 Other databases TypeORM supports may work, but are untested.
 
 **MongoDB** gets a mongosh-style console instead of the SQL editor (for
-example `db.users.find({ age: { $gt: 30 } }).sort({ name: 1 })`), and raw
+example `db.users.find({ age: { $gt: 30 } }).sort({ name: 1 })`; mongosh's
+`count()`, `find(…).count()`, `getIndexes()`, `.explain()`, `db.getName()` and
+`db.getCollectionInfos()` work too), and raw
 filters take a MongoDB query document instead of a SQL `WHERE` clause. The
 Queries view, the Objects view and schema drift are not available for MongoDB.
 Mark ObjectId reference fields with `@Column({ type: "objectId" })` so Studio
