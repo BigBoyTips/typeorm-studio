@@ -1,4 +1,4 @@
-import { Brackets as OwnBrackets, DataSource, EntityMetadata, ObjectLiteral, QueryRunner, SelectQueryBuilder, WhereExpressionBuilder } from "typeorm";
+import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTableForeignKey, DataSource, EntityMetadata, ObjectLiteral, QueryRunner, SelectQueryBuilder, WhereExpressionBuilder } from "typeorm";
 import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
 import type { RelationMetadata } from "typeorm/metadata/RelationMetadata";
 import type {
@@ -167,6 +167,17 @@ const Brackets: typeof OwnBrackets = (() => {
   }
 })();
 const ALIAS = "t";
+
+/** Schema-builder classes, also from the project's typeorm copy (see Brackets). */
+function schemaClasses(): { Table: typeof OwnTable; TableForeignKey: typeof OwnTableForeignKey } {
+  try {
+    const own = projectRequire("typeorm");
+    if (own.Table && own.TableForeignKey) return { Table: own.Table, TableForeignKey: own.TableForeignKey };
+  } catch {
+    /* fall through */
+  }
+  return { Table: OwnTable, TableForeignKey: OwnTableForeignKey };
+}
 
 /* ------------------------------------------------------------------ */
 /* Type normalisation                                                  */
@@ -1395,6 +1406,41 @@ export class TypeormStudioAdapter {
       return open ? said : null;
     }
     return null;
+  }
+
+  /**
+   * The CREATE TABLE statement (plus its indexes and foreign keys) that TypeORM's schema
+   * builder would run for this entity, in the database's own dialect. Built in "SQL memory"
+   * mode: nothing is executed (a few drivers still read the catalog, e.g. Postgres for enums).
+   */
+  async tableDdl(table: string): Promise<{ statements: string[]; note: string | null }> {
+    const m = this.meta(table);
+    if (m.tableType === "view") {
+      let expr: string | null = null;
+      try {
+        // as TypeORM does when it creates the view: a function returns a query builder
+        expr = typeof m.expression === "function" ? m.expression(this.dataSource).getQuery() : (m.expression ?? null);
+      } catch {
+        expr = null;
+      }
+      return {
+        statements: expr ? [`CREATE VIEW ${this.dataSource.driver.escape(m.tableName)} AS ${expr.trim()}`] : [],
+        note: expr ? "From the @ViewEntity expression" : "This view's query could not be built",
+      };
+    }
+    const { Table, TableForeignKey } = schemaClasses();
+    const t = Table.create(m, this.dataSource.driver);
+    t.foreignKeys = m.foreignKeys.map((fk) => TableForeignKey.create(fk, this.dataSource.driver));
+    const runner = this.dataSource.createQueryRunner();
+    try {
+      runner.enableSqlMemory();
+      await runner.createTable(t, false, true, true);
+      const statements = runner.getMemorySql().upQueries.map((q) => q.query.trim()).filter(Boolean);
+      return { statements, note: "What TypeORM would create from the entity; the live table may differ (see schema drift)" };
+    } finally {
+      runner.disableSqlMemory();
+      await runner.release();
+    }
   }
 
   /* ---------- SQL editor support ---------- */

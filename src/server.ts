@@ -119,7 +119,7 @@ const LOCKED_PAGE = `<!doctype html><meta charset="utf-8"><title>TypeORM Studio<
 <h1 style="font-size:1.25rem">This Studio needs its access token</h1>
 <p>Open the link that <code>typeorm-studio</code> printed in your terminal. It ends with <code>?token=…</code>.</p>`;
 
-const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "insights", "schema-diff", "migrations", "db-objects", "db-object", "table-structure", "row-estimates", "column-stats", "rows-sql"]);
+const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "table-ddl", "insights", "schema-diff", "migrations", "db-objects", "db-object", "table-structure", "row-estimates", "column-stats", "rows-sql"]);
 
 const formatSeconds = (ms: number) => `${Math.round(ms / 100) / 10} s`;
 
@@ -223,6 +223,9 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         return adapter.sqlSchema();
       case "sql-explain":
         return adapter.explainPlans(req.sql, req.analyze === true);
+      case "table-ddl":
+        if (adapter instanceof MongoStudioAdapter) throw new StudioError("CREATE TABLE is not available for MongoDB");
+        return adapter.tableDdl(req.table);
       case "sql-lint":
         return adapter.lint(req.sql);
       case "insights":
