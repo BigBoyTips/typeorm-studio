@@ -3581,6 +3581,37 @@
       btn.disabled = false;
     }
   }
+  /**
+   * A text file as text. Excel and SQL Server's tools write UTF-16 or the system's old code page as readily as
+   * UTF-8, and reading those as UTF-8 would turn é into a mark that says nothing. `legacy`: a code page was assumed.
+   */
+  async function readTextFile(file) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const as = (name, fatal) => new TextDecoder(name, { fatal }).decode(bytes); // leaves out a byte-order mark
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) return { text: as("utf-16le") };
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) return { text: as("utf-16be") };
+    // UTF-16 without the mark: every other byte of plain letters is zero
+    const start = bytes.subarray(0, 200), zeros = [0, 1].map((odd) => start.filter((b, i) => i % 2 === odd && b === 0).length);
+    if (start.length >= 4 && Math.max(...zeros) > start.length * 0.3 && Math.min(...zeros) === 0) return { text: as(zeros[1] ? "utf-16le" : "utf-16be") };
+    try {
+      return { text: as("utf-8", true) };
+    } catch {
+      return { text: as("windows-1252"), legacy: true };
+    }
+  }
+  const SEPARATORS = { ",": "commas", ";": "semicolons", "\t": "tabs", "|": "vertical bars" };
+  /** What stands between the cells: Excel writes semicolons where the decimal sign is a comma. The one whose headers are this table's columns. */
+  function separatorOf(text, name) {
+    const usual = /\.tsv$/i.test(name) ? "\t" : ",";
+    const score = (sep) => {
+      const headers = parseDelimited(text.slice(0, 20000), sep)[0] || [];
+      return [headers.filter((h) => importColumn(T(), h.trim())).length, sep === usual ? 1 : 0, headers.length];
+    };
+    const better = (a, b) => { const i = a.findIndex((x, k) => x !== b[k]); return i >= 0 && a[i] > b[i]; };
+    let best = usual, top = score(usual);
+    for (const sep of Object.keys(SEPARATORS)) { const s = score(sep); if (better(s, top)) { best = sep; top = s; } }
+    return best;
+  }
   /** Reads a CSV/TSV (header row first) or a JSON array of objects into { headers, records, json }. */
   function parseImport(text, name) {
     text = text.replace(/^﻿/, "");
@@ -3591,8 +3622,10 @@
       if (!records.every((x) => x && typeof x === "object" && !Array.isArray(x))) throw new Error("expected a JSON array of objects");
       return { headers: [...new Set(records.flatMap((x) => Object.keys(x)))], records, json: true };
     }
-    const firstLine = text.slice(0, text.search(/\r?\n|$/));
-    const sep = /\.tsv$/i.test(name) || (!/\.csv$/i.test(name) && firstLine.includes("\t") && !firstLine.includes(",")) ? "\t" : ",";
+    // Excel's own hint, as a first line
+    const said = /^"?sep=([,;|\t])"?[ \t]*\r?\n/i.exec(text);
+    if (said) text = text.slice(said[0].length);
+    const sep = said ? said[1] : separatorOf(text, name);
     const grid = parseDelimited(text, sep).filter((r) => r.some((cell, i) => cell !== "" || wasQuoted(r, i)));
     if (!grid.length) throw new Error("the file is empty");
     const headers = grid[0].map((h) => h.trim());
@@ -3629,7 +3662,9 @@
     if (!file || !T() || isReadOnly()) return;
     let parsed;
     try {
-      parsed = parseImport(await file.text(), file.name);
+      const { text, legacy } = await readTextFile(file);
+      if (text.includes("\u0000")) throw new Error("it is not a text file. Save a spreadsheet as CSV first");
+      parsed = { ...parseImport(text, file.name), legacy };
     } catch (err) {
       toast(`Could not read ${file.name}: ${err.message}`, true);
       return;
@@ -3638,7 +3673,7 @@
     if (parsed.records.length > IMPORT_MAX_ROWS) { toast(`${file.name} has ${parsed.records.length.toLocaleString()} rows. Import at most ${IMPORT_MAX_ROWS.toLocaleString()} at a time.`, true); return; }
     showImportDialog(file.name, parsed);
   }
-  function showImportDialog(fileName, { headers, records, json }) {
+  function showImportDialog(fileName, { headers, records, json, legacy }) {
     const t = T();
     const matched = [];
     const ignored = [];
@@ -3684,6 +3719,7 @@
         el("div", { class: "imp-head", text: `Import ${plural(records.length, "row")} into ${t.tableName}` }),
         el("div", { class: "note", text: `From ${fileName}. ${matched.length} of ${headers.length} columns match:` }),
         el("div", { class: "imp-cols", text: matched.map((m) => m.c.name).join(", ") }),
+        legacy ? el("div", { class: "imp-warn", text: "The file isn't UTF-8, so it was read as Western European (Windows-1252). If letters come out wrong, save it as “CSV UTF-8” and import that." }) : null,
         ignored.length ? el("div", { class: "imp-warn", text: `Ignored (no such column): ${ignored.join(", ")}` }) : null,
         unset.length ? el("div", { class: "imp-warn", text: `Left out (a new row can't set ${unset.length === 1 ? "it" : "them"}): ${unset.join(", ")}` }) : null,
         missing.length ? el("div", { class: "imp-warn", text: `Required but not in the file: ${missing.map((c) => c.name).join(", ")}. Fill them in before saving.` }) : null,
@@ -5158,11 +5194,11 @@
   async function openSqlFile(file) {
     if (!file) return;
     if (file.size > FILE_MAX) { toast(`${file.name} is larger than 5 MB; open it with a database tool instead`, true); return; }
-    const text = await file.text();
+    const { text, legacy } = await readTextFile(file);
     if (text.includes("\u0000")) { toast(`${file.name} is not a text file`, true); return; }
     await openSqlWith(text);
     sqlFileName = file.name;
-    toast(`Opened ${file.name}`);
+    toast(`Opened ${file.name}${legacy ? ". It isn't UTF-8, so it was read as Windows-1252: check accented letters" : ""}`, false, legacy ? { ms: 8000 } : {});
   }
   function saveSqlFile() {
     if (!editor) return;

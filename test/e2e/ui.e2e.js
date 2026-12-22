@@ -701,6 +701,42 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await api({ procedure: "delete", table: "Tag", rows: [{ id: gone.id }] });
   });
 
+  await step("import reads what Excel writes: semicolons, tabs, UTF-16 and Windows-1252", async () => {
+    await go("#table=tag&view=table&sort=id:asc");
+    const label = await colIndex("label");
+    const utf16be = (s) => Buffer.from("\ufeff" + s, "utf16le").swap16();
+    const marked = (s) => Buffer.from("\ufeff" + s, "utf16le");
+    for (const [what, name, buffer, want, warns] of [
+      ["semicolons", "t.csv", Buffer.from("id;label\r\n;Zoë, the 1st\r\n"), "Zoë, the 1st"],
+      ["semicolons, quoted", "t.csv", Buffer.from('\ufeff"id";"label"\r\n;"a;b"\r\n'), "a;b"],
+      ["Excel's hint", "t.csv", Buffer.from("sep=;\r\nid;label\r\n;hint\r\n"), "hint"],
+      ["commas still", "t.csv", Buffer.from('id,label\n,"a;b;c"\n'), "a;b;c"],
+      ["one column", "t.csv", Buffer.from("label\na;b\n"), "a;b"],
+      ["tabs in a .csv", "t.csv", Buffer.from("id\tlabel\n\ttab, bed\n"), "tab, bed"],
+      ["Unicode Text", "t.txt", marked("id\tlabel\r\n\tភ្នំពេញ é\r\n"), "ភ្នំពេញ é"],
+      ["UTF-16, no mark", "t.csv", Buffer.from("id,label\r\n,plain é\r\n", "utf16le"), "plain é"],
+      ["UTF-16 big-endian", "t.csv", utf16be("id,label\r\n,big é\r\n"), "big é"],
+      ["Windows-1252", "t.csv", Buffer.from("id;label\r\n;caf\xe9 \x80 5\r\n", "latin1"), "café € 5", true],
+    ]) {
+      await page.setInputFiles("#import-file", { name, mimeType: "text/csv", buffer });
+      await page.waitForSelector("#import-confirm");
+      const text = await page.textContent("#popover");
+      assert(/isn't UTF-8/.test(text) === !!warns, `${what}: ${text}`);
+      await page.click("#import-confirm");
+      const got = (await cell(0, label).textContent()).trim();
+      assert(got === want, `${what}: ${got}`);
+      await page.click("#discard-btn");
+    }
+    await page.setInputFiles("#import-file", { name: "t.xlsx", mimeType: "application/zip", buffer: Buffer.concat([Buffer.from("PK\x03\x04"), Buffer.from([0, 0, 0, 1, 2, 0, 0, 255, 254, 0, 0, 0])]) });
+    await page.waitForSelector(".toast.error:has-text('not a text file')");
+    await page.evaluate(() => document.querySelectorAll("#toast .toast").forEach((t) => t.remove()));
+    // a script as SQL Server Management Studio saves it
+    await go("#view=sql");
+    await page.setInputFiles("#sql-file", { name: "script.sql", mimeType: "application/sql", buffer: marked("SELECT 'é' AS a;\r\n") });
+    await page.waitForSelector(".toast:has-text('Opened script.sql')");
+    assert((await page.textContent(".cm-content")).includes("SELECT 'é' AS a;"), await page.textContent(".cm-content"));
+  });
+
   await step("joined columns that no longer exist are left out, and the table still opens", async () => {
     const key = "typeorm-studio:joins";
     await go("#table=tag&view=table");

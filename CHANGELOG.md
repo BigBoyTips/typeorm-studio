@@ -423,6 +423,10 @@ All notable changes to this project are listed here. The format follows
 - Embedded with a `token`, the link with `?token=…` led to the start page of the app instead of Studio.
 - A table whose joined column no longer exists (a renamed relation, or another project with an entity of the
   same name on the same address) showed "Unknown relation" and no rows. That column is left out now.
+- **Import reads the files Excel writes.** A CSV with semicolons, as Excel saves it where the decimal sign is a
+  comma, was refused. In a file that isn't UTF-8 every accented letter became `�`, and was saved like that.
+  UTF-16 files ("Unicode Text") work too.
+- SQL files in UTF-16, the default of SQL Server Management Studio, open instead of being "not a text file".
 
 ## [2.2.2] - 2026-12-20
 

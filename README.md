@@ -287,7 +287,8 @@ was made (the time it carries in its first 4 bytes).
   columns and page written in as values, into the SQL view to edit or run.
 - **Import** a CSV, TSV (header row first) or JSON (array of objects) file.
   Headers are matched to columns by database name or property path, and Studio
-  lists any it ignores. Rows are added as **draft rows**, so you can review and
+  lists any it ignores. Files from Excel work as they are: with commas,
+  semicolons or tabs, in UTF-8, UTF-16 or Windows-1252. Rows are added as **draft rows**, so you can review and
   edit them before **Save** writes them in one transaction. Empty cells use the
   column's default, and `NULL` sets a nullable column to NULL. Values for
   generated and managed columns (such as an auto-increment `id`) are skipped
