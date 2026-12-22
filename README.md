@@ -219,6 +219,9 @@ edits and filters them as ObjectIds.
   them in when you save.
 - **Reopens where you left off**: a link without a table (the one the CLI
   prints, say) opens the table you had open last in that database.
+- **Ctrl/⌘+F** (or **/** outside the grid) opens the table search, which
+  searches every row, not just the ones on screen. Press Ctrl/⌘+F again in the
+  search box for the browser's own find.
 - **Show and hide columns** from the eye menu. The choice is remembered per
   table, like pinned columns and widths. On wide tables, type to find a
   column, then **Show only these columns** to hide the rest.

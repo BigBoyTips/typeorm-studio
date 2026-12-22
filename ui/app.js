@@ -5446,6 +5446,21 @@
     $("#tables-refresh").onclick = async () => { await bootMeta(); renderSchemas(); renderSidebar(); toast("Tables refreshed"); };
 
     $("#search-btn").onclick = () => { $("#search-field").classList.remove("hidden"); $("#search-btn").classList.add("hidden"); $("#search").focus(); };
+    // Ctrl/Cmd+F (or /) in the table view searches the table: the browser's own find only sees the
+    // rows that are drawn. A second Ctrl/Cmd+F, from the search box, is the browser's find again.
+    document.addEventListener("keydown", (e) => {
+      if (S.view !== "table" || !T() || e.defaultPrevented || e.altKey || e.shiftKey) return;
+      const t = e.target instanceof Element ? e.target : null;
+      const typing = !!t && !!t.closest("input, textarea, select, [contenteditable], .cm-editor, dialog");
+      const mod = e.ctrlKey || e.metaKey;
+      const find = mod && e.key.toLowerCase() === "f" && !typing;
+      const slash = !mod && e.key === "/" && !typing && t !== $("#grid-wrap") && !floatingAnchor;
+      if (!find && !slash) return;
+      e.preventDefault();
+      if (floatingAnchor) closeFloating();
+      $("#search-btn").onclick();
+      $("#search").select();
+    });
     const runSearch = debounce(() => { if (!T() || !confirmDiscard()) return; S.search = $("#search").value; S.page = 0; resetPending(); writeHash(); load(); }, 300);
     $("#search").addEventListener("input", runSearch);
     const clearSearch = () => { $("#search").value = ""; if (S.search) { S.search = ""; S.page = 0; resetPending(); writeHash(); load(); } syncSearchUi(); };
