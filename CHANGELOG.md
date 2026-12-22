@@ -105,6 +105,11 @@ All notable changes to this project are listed here. The format follows
   taken, for example by a second Studio, and says so. With `-p`, a taken port
   stops it with a clear message instead of a raw `EADDRINUSE` error, and `-p` must
   be a number from 0 to 65535.
+- **Column order**: drag a header onto another to reorder the grid's columns,
+  or pick "As declared in the entity" in the eye menu instead of the default (key
+  first, then A–Z). The order is remembered per table and used by the row
+  preview, Copy as and Export too. Pinned columns still come first, and joined
+  columns stay next to their foreign key.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
