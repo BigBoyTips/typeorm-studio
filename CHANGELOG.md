@@ -516,6 +516,7 @@ All notable changes to this project are listed here. The format follows
 - Format in the SQL view keeps scripts working: `GO` (SQL Server), `/` (Oracle) and `DELIMITER` (MySQL) stay on lines of
   their own, where they were joined to the next statement. It also takes `:name` placeholders on MySQL, MariaDB and
   Oracle, and PL/SQL.
+- API: a request without its `table` or `sql` says which one is missing, not "Cannot read properties of undefined".
 
 ## [2.2.2] - 2026-12-20
 

@@ -3588,3 +3588,14 @@ test("Format keeps the lines that only a database's own tools read: GO, a slash,
   );
   assert.deepEqual(cut("postgres", "SELECT 1\nGO\n/\nDELIMITER $$"), [["SELECT 1\nGO\n/\nDELIMITER $$"]]);
 });
+
+test("a request without its table or SQL, or with something else in their place, says so", async () => {
+  const dispatch = createStudioDispatcher(ds);
+  for (const request of [{ procedure: "query" }, { procedure: "insert", table: {}, rows: [] }, { procedure: "table-ddl", table: 5 }]) {
+    assert.equal((await dispatch(request)).error.message, "`table` must be text", JSON.stringify(request));
+  }
+  for (const sql of [undefined, null, 5, ["SELECT 1"]]) {
+    for (const procedure of ["raw", "sql-lint", "sql-explain", "db-object-save"]) assert.equal((await dispatch({ procedure, type: "view", sql })).error.message, "`sql` must be text", procedure);
+  }
+  assert.equal((await dispatch({ procedure: "insights", sort: {} })).error.message, "`sort` must be text");
+});
