@@ -12,6 +12,8 @@ All notable changes to this project are listed here. The format follows
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
   Read-only mode turns it off.
+- Columns marked `select: false`, such as password hashes, are masked in the table
+  view until you click the eye in their header.
 - The test suite runs on MariaDB and SQL Server in CI too, and so does the browser
   test.
 

@@ -327,6 +327,26 @@
     const ms = d.getMilliseconds();
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}${ms ? "." + String(ms).padStart(3, "0") : ""}`;
   }
+  /*
+   * Columns the entity marks `select: false` (password hashes, tokens) show dots, so they aren't
+   * on screen by accident. The eye in the header shows them, until the page is reloaded.
+   */
+  const MASK = "••••••";
+  const revealed = new Set();
+  const maskKey = (c) => `${S.table}.${c.name}`;
+  const masked = (c, v) => !!c?.isMasked && v !== null && v !== undefined && !revealed.has(maskKey(c));
+  function toggleReveal(c) {
+    const k = maskKey(c);
+    if (!revealed.delete(k)) revealed.add(k);
+    renderGrid();
+  }
+  function revealButton(c) {
+    if (!c.isMasked) return null;
+    const on = revealed.has(maskKey(c));
+    const label = `${on ? "Hide" : "Show"} the values of ${c.name}`;
+    return el("button", { class: on ? "on" : "", title: on ? label : `${label} (select: false in the entity)`, "aria-label": label, "aria-pressed": String(on), "data-act": "reveal", onclick: (e) => { e.stopPropagation(); toggleReveal(c); } }, ico("eye"));
+  }
+  const maskNote = () => el("span", { class: "null", title: "Hidden: select: false in the entity", "aria-label": "hidden value", role: "img", text: MASK });
   function format(c, v) {
     if (v === null || v === undefined) return el("span", { class: "null", text: "NULL" });
     const d = asDate(c, v);
@@ -759,7 +779,8 @@
             sorted ? ico(sorted === "asc" ? "up" : "down", "sorted") : null,
             el("span", { class: "name", text: c.name }),
             el("span", { class: "type", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }),
-            el("span", { class: "hctl" + (pinned || sorted ? " on" : "") },
+            el("span", { class: "hctl" + (pinned || sorted ? " on" : c.isMasked ? " on eye-only" : "") },
+              revealButton(c),
               el("button", { class: pinned ? "on" : "", title: pinned ? "Unpin column" : "Pin column", "aria-label": pinned ? "Unpin column" : "Pin column", onclick: (e) => { e.stopPropagation(); togglePin(gc.key); } }, ico("pin")),
               el("button", { class: sorted ? "on" : "", title: "Sort (Shift: add to sort)", "aria-label": sorted === "asc" ? "Sort descending" : sorted === "desc" ? "Clear sort" : "Sort ascending", onclick: (e) => { e.stopPropagation(); toggleSort(c.name, e.shiftKey); } }, ico(sorted === "asc" ? "down" : "up"))),
           ),
@@ -865,7 +886,8 @@
         sorted ? ico(sorted === "asc" ? "up" : "down", "sorted") : null,
         el("span", { class: "name" }, el("span", { class: "via", text: c.joined.path + "." }), c.joined.column),
         el("span", { class: "type", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") }),
-        el("span", { class: "hctl" + (pinned || sorted ? " on" : "") },
+        el("span", { class: "hctl" + (pinned || sorted ? " on" : c.isMasked ? " on eye-only" : "") },
+          revealButton(c),
           el("button", { class: pinned ? "on" : "", title: pinned ? "Unpin column" : "Pin column", "aria-label": pinned ? "Unpin column" : "Pin column", onclick: (e) => { e.stopPropagation(); togglePin(gc.key); } }, ico("pin")),
           el("button", { class: sorted ? "on" : "", title: "Sort (Shift: add to sort)", "aria-label": sorted === "asc" ? "Sort descending" : sorted === "desc" ? "Clear sort" : "Sort ascending", onclick: (e) => { e.stopPropagation(); toggleSort(c.name, e.shiftKey); } }, ico(sorted === "asc" ? "down" : "up")),
           el("button", { title: "Remove joined column", "aria-label": `Remove joined column ${c.name}`, onclick: (e) => { e.stopPropagation(); setJoins(joinKeys().filter((k) => k !== c.name)); } }, ico("x")))),
@@ -966,9 +988,9 @@
     let content;
     if (gc.joined && dr.kind === "new") content = "";
     else if (dr.kind === "new" && !set) content = unsetText(c);
-    else content = format(c, v);
+    else content = masked(c, v) ? maskNote() : format(c, v);
     if (c.fk && v !== null && v !== undefined && dr.kind === "row") {
-      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("button", { class: "go fk-go", "data-act": "fk", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}` }, ico("arrow"))));
+      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("button", { class: "go fk-go", "data-act": "fk", title: `Open ${c.fk.entity} where ${c.fk.column} = ${masked(c, v) ? MASK : v}`, "aria-label": `Open referenced ${c.fk.entity}` }, ico("arrow"))));
     } else td.append(content);
     return td;
   }
@@ -1043,6 +1065,7 @@
       const { dr, gc } = at(td);
       if (!dr || !gc || !gc.col) return;
       const v = cellValue(dr, gc.col.name);
+      if (masked(gc.col, v)) return;
       const d = asDate(gc.col, v);
       td.title = d ? `${localStamp(d)} (local, ${tzLabel()})\n${d.toISOString()} (UTC)` : asText(v, gc.col).slice(0, 400);
     });
@@ -1197,13 +1220,14 @@
           ? el("div", { class: "rp-val rp-edit", role: "button", tabindex: "0", title: "Click to edit", "aria-label": `Edit ${c.name}` }, panelValue(dr, gc, v))
           : el("div", { class: "rp-val" }, panelValue(dr, gc, v)),
         c.fk && v !== null && v !== undefined && dr.kind === "row"
-          ? el("button", { class: "icon-btn sm", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: () => followFk(c, v) }, ico("arrow")) : null));
+          ? el("button", { class: "icon-btn sm", title: `Open ${c.fk.entity} where ${c.fk.column} = ${masked(c, v) ? MASK : v}`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: () => followFk(c, v) }, ico("arrow")) : null));
   }
   /** A value in full: text keeps its line breaks, JSON is indented, timestamps also show UTC. */
   function panelValue(dr, gc, v) {
     const c = gc.col;
     const note = (text) => el("span", { class: "v null", text });
     if (dr.kind === "new" && !(c.name in dr.data)) return note(gc.joined ? "(after saving)" : unsetText(c));
+    if (masked(c, v)) return maskNote();
     if (v === "") return note("(empty string)");
     const d = asDate(c, v);
     if (d) return el("span", { class: "v" }, highlight(localStamp(d)), el("span", { class: "null rp-utc", text: `${d.toISOString()} (UTC)` }));
