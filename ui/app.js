@@ -3933,7 +3933,7 @@
       if (c.fk && oneToOne(c)) return c.nullable ? null : refKeys[c.name][i % refKeys[c.name].length];
       if (c.fk) return refKeys[c.name].length ? pick(refKeys[c.name]) : null;
       if (c.isArray && c.type !== "array") {
-        const items = [i, i + 1].map((n) => value({ ...c, isArray: false }, n));
+        const items = [i, i + 1].map((n) => value({ ...c, group: c.itemGroup || c.group, isArray: false }, n));
         if (items.some((v) => v === null || v === undefined)) return undefined;
         return JSON.stringify(c.group === "json" ? items.map((v) => JSON.parse(v)) : items);
       }
@@ -4431,7 +4431,7 @@
       } else {
         const c = columnByName(p.column);
         // the values a boolean or enum column can hold, offered as suggestions under the value box
-        const choices = !c ? [] : c.group === "boolean" ? ["true", "false"] : c.enumValues?.length ? c.enumValues.map(String) : [];
+        const choices = !c || c.isArray ? [] : c.group === "boolean" ? ["true", "false"] : c.enumValues?.length ? c.enumValues.map(String) : [];
         if (choices.length && p.operator !== "in" && !(p.operator && NO_VALUE.has(p.operator))) nodes.push(el("datalist", { id: `vals-${p.id}` }, choices.map((v) => el("option", { value: v }))));
         nodes.push(el("div", { class: "pill" + (p.dirty ? " dirty" : ""), "data-id": p.id },
           el("span", { class: "col" }, ico(T().columns.some((x) => x.name === p.column) ? "db" : "link"), p.column),
@@ -6824,6 +6824,10 @@
   async function bootMeta() {
     S.meta = await call("introspect");
     S.caps = S.meta.capabilities || {};
+    // a boolean[] isn't true or false, and a timestamptz[] isn't a date: such a list is shown and edited as [a, b]
+    for (const t of S.meta.tables) {
+      for (const c of t.columns) if (c.isArray && ["boolean", "enum", "datetime", "time"].includes(c.group)) { c.itemGroup = c.group; c.group = "raw"; }
+    }
     S.tables = new Map(S.meta.tables.map((t) => [t.id, t]));
   }
   async function boot() {

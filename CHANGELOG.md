@@ -443,6 +443,8 @@ All notable changes to this project are listed here. The format follows
   MySQL and MariaDB no `float` equalled the number shown, and "is one of" found no JSON. On SQL Server,
   `hierarchyid` is shown as text such as `/1/2/`, and `real` can be compared with numbers past 64 bits.
 - "Is empty" also finds empty PostgreSQL arrays; on a text array it was an error.
+- **PostgreSQL's arrays of true/false, enums and dates are lists.** A `boolean[]` was shown as `false`, and the
+  editor offered one value or one date, which replaced the whole array. They're shown and edited as `[true,false]`.
 
 ## [2.2.2] - 2026-12-20
 

@@ -1042,6 +1042,47 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("arrays of booleans, enums and dates are shown and edited as lists", async () => {
+    // only PostgreSQL has them: the UI is told that Post has, and gets such values
+    const lists = { title: ["boolean", [true, false]], body: ["enum", ["x", "y"]], views: ["datetime", ["2026-01-05T10:00:00.000Z"]] };
+    let saved = null;
+    await page.route("**/api", async (route) => {
+      const { procedure, ...req } = JSON.parse(route.request().postData() || "{}");
+      if (procedure === "save") { saved = req; return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: false, error: { message: "seen" } }) }); }
+      if (procedure !== "introspect" && !(procedure === "query" && req.table === "Post")) return route.fallback();
+      const response = await route.fetch();
+      const json = await response.json();
+      if (procedure === "query") for (const row of json.result.rows) for (const c in lists) row[c] = lists[c][1];
+      else for (const c of json.result.tables.find((t) => t.id === "Post").columns) if (lists[c.name]) Object.assign(c, { group: lists[c.name][0], isArray: true, enumValues: lists[c.name][0] === "enum" ? ["x", "y"] : [] });
+      await route.fulfill({ response, json });
+    });
+    try {
+      await go("#table=post");
+      await page.reload();
+      await settle(900);
+      for (const [name, [, value]] of Object.entries(lists)) {
+        const at = await colIndex(name);
+        assert((await cell(0, at).textContent()).trim() === JSON.stringify(value), `${name}: ${await cell(0, at).textContent()}`);
+        await cell(0, at).dblclick();
+        assert((await page.inputValue("#popover textarea")) === JSON.stringify(value), `${name} in the editor`);
+        await page.keyboard.press("Enter");
+        assert(!(await page.isVisible("#save-btn")), `${name}: nothing changed`);
+      }
+      await cell(0, await colIndex("title")).dblclick();
+      await page.fill("#popover textarea", "[false]");
+      await page.keyboard.press("Enter");
+      await page.click("#save-btn");
+      await page.waitForSelector(".toast:has-text('seen')");
+      assert(JSON.stringify(saved.updates[0].changes) === '{"title":"[false]"}', JSON.stringify(saved));
+      await page.click("#discard-btn");
+      await page.evaluate(() => document.querySelectorAll("#toast .toast").forEach((t) => t.remove()));
+    } finally {
+      await page.unroute("**/api");
+      await page.reload();
+      await settle(900);
+    }
+  });
+
   await step("compare two selected rows, differences marked", async () => {
     await go("#table=user");
     await page.locator("#grid tbody td.rowsel").nth(0).click();
