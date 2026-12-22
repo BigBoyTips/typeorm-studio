@@ -335,6 +335,39 @@ test("boolean text in any spelling spreadsheets and databases use; anything else
   await call({ procedure: "delete", table: "Book", rows: ins.rows.map((r) => ({ id: r.id })) });
 });
 
+test("relative dates in filters: now, today and offsets", async () => {
+  const n = async (op, value) => (await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 50, filter: g([f("created", op, value)]) })).filteredRowCount;
+  assert.equal(await n(">", "now-1d"), 30);
+  assert.equal(await n(">", "now + 1 day"), 0);
+  assert.equal(await n(">=", "yesterday"), 30);
+  assert.equal(await n("<", "tomorrow+1w"), 30);
+  assert.equal(await n("<", "today-1y"), 0);
+  await assert.rejects(call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 5, filter: g([f("created", ">", "now-3parsecs")]) }), /Unknown unit "parsecs".*\(created\)/);
+  // not a date column: the text is compared as it is
+  assert.equal((await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 5, filter: g([f("title", "=", "today")]) })).filteredRowCount, 0);
+  // `today` names a day, so it means the whole of it, like a written-out date does
+  assert.ok((await n("=", "today")) > 0 && (await n("=", "today")) === (await n(">=", "today")), "= today finds rows made today");
+  assert.equal(await n("=", "yesterday"), 0);
+  assert.equal(await n(">", "today"), 0, "after today");
+});
+
+test("relativeDate parses words and offsets in local time", () => {
+  const { relativeDate } = require("../dist/relative-date");
+  const at = new Date(2024, 0, 31, 15, 30); // 31 Jan 2024, 15:30 local
+  assert.equal(relativeDate("now", false, at).getTime(), at.getTime());
+  assert.equal(relativeDate(" Today ", false, at).getTime(), new Date(2024, 0, 31).getTime());
+  assert.equal(relativeDate("yesterday", true, at), "2024-01-30");
+  assert.equal(relativeDate("tomorrow", true, at), "2024-02-01");
+  assert.equal(relativeDate("today-7d", true, at), "2024-01-24");
+  assert.equal(relativeDate("today - 2 weeks", true, at), "2024-01-17");
+  assert.equal(relativeDate("now-90min", false, at).getTime(), new Date(2024, 0, 31, 14, 0).getTime());
+  assert.equal(relativeDate("now+2h", false, at).getTime(), new Date(2024, 0, 31, 17, 30).getTime());
+  assert.equal(relativeDate("today+1mo", true, at), "2024-03-02", "JavaScript month overflow: 31 Feb → 2 Mar");
+  assert.equal(relativeDate("today-1y", true, at), "2023-01-31");
+  for (const v of ["2024-01-01", "nowhere", "today 7d", "", 5, null]) assert.equal(relativeDate(v, false, at), undefined, String(v));
+  assert.throws(() => relativeDate("now-3parsecs"), /Unknown unit/);
+});
+
 test("sql-schema lists tables and columns for autocomplete", async () => {
   const r = await call({ procedure: "sql-schema" });
   assert.equal(r.dialect, DIALECT);

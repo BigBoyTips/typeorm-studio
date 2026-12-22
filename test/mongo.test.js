@@ -141,6 +141,12 @@ test("boolean text in any spelling; anything else is an error", { skip }, async 
   await assert.rejects(q({ filter: g([f("published", "=", "maybe")]) }), /not true or false/);
 });
 
+test("relative dates in filters", { skip }, async () => {
+  assert.equal((await q({ filter: g([f("created", ">", "now-1d")]) })).filteredRowCount, 30);
+  assert.equal((await q({ filter: g([f("created", "<", "yesterday")]) })).filteredRowCount, 0);
+  assert.equal((await q({ filter: g([f("created", ">", "now+1h")]) })).filteredRowCount, 0);
+});
+
 test("in / is null / ObjectId equality", { skip }, async () => {
   assert.equal((await q({ filter: g([f("pages", "in", "10, 20, 30")]) })).filteredRowCount, 3);
   assert.equal((await q({ filter: g([f("pages", "not in", "10, 20, 30")]) })).filteredRowCount, 27);

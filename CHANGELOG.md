@@ -76,6 +76,11 @@ All notable changes to this project are listed here. The format follows
   column header's and sidebar's tooltips. Commented column names get a dotted
   underline. `introspect` returns `comment` (or `null`) for each table and column.
   The example's `post` table, `post.views` and `user.active` have comments.
+- **Relative dates in filters**: on date and datetime columns, `now`, `today`,
+  `yesterday` and `tomorrow`, optionally with an offset (`today-7d`, `now-2h`,
+  `today+1mo`, `now - 3 weeks`). They are resolved when the query runs, so a
+  saved view such as "created in the last 7 days" stays current. This works
+  for every procedure that takes a filter, on SQL databases and MongoDB.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
