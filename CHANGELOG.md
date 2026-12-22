@@ -109,6 +109,8 @@ All notable changes to this project are listed here. The format follows
 
 - Saving new rows together with edits, when the edits then failed, kept the new
   rows pending, so saving again inserted them a second time.
+- The MongoDB suite runs in CI too, on a `mongo` service in docker-compose
+  (`docker compose up -d --wait mongo`).
 
 ## [2.2.2] - 2026-12-20
 

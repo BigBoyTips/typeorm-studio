@@ -29,12 +29,13 @@ jobs:
         run: npm pack --dry-run
 
   # The catalog queries and the SQL dialects differ per database, so SQLite alone isn't enough.
+  # Each entry names a docker-compose service and an npm script (test:<db>).
   databases:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        db: [postgres, mysql, mariadb, mssql]
+        db: [postgres, mysql, mariadb, mssql, mongo]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
