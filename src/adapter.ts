@@ -806,6 +806,14 @@ export class TypeormStudioAdapter {
     return this.dataSource.options.type === "mssql" && !c.isArray && DECIMAL.test(columnType(c).name) && !(Number(c.precision ?? 18) <= 15);
   }
 
+  /** Set columns of one row with plain SQL: no listeners, and not one more version of the row. */
+  private async writeColumns(em: { query(sql: string, params: unknown[]): Promise<unknown> }, m: EntityMetadata, row: Record<string, unknown>, set: { column: ColumnMetadata; sql: string }[], params: ObjectLiteral) {
+    const [where, key] = this.keyCondition(m, row, (c) => this.esc(c.databaseName));
+    const driver = this.dataSource.driver as unknown as { escapeQueryWithParameters(sql: string, params: ObjectLiteral, native: ObjectLiteral): [string, unknown[]] };
+    const [sql, values] = driver.escapeQueryWithParameters(`UPDATE ${this.tableSql(m)} SET ${set.map((s) => `${this.esc(s.column.databaseName)} = ${s.sql}`).join(", ")} WHERE ${where}`, { ...key, ...params }, {});
+    await em.query(sql, values);
+  }
+
   private tableSql(m: EntityMetadata): string {
     return m.tablePath.split(".").map((p) => this.esc(p)).join(".");
   }
@@ -1390,6 +1398,69 @@ export class TypeormStudioAdapter {
   }
 
   /** Refuse a parent that is the row itself or below it: its tree would become a loop. */
+  /**
+   * Writes the materialized paths of a moved row and of the rows below it, from their parents. TypeORM's
+   * save() replaces the old path in them wherever it occurs: moving 1 also changes the "1." in 1.11.13.
+   */
+  private async writePaths(em: { createQueryBuilder(): SelectQueryBuilder<ObjectLiteral>; query(sql: string, params: unknown[]): Promise<unknown> }, m: EntityMetadata, moved: Record<string, unknown>) {
+    const joins = m.treeParentRelation!.joinColumns;
+    const path = m.materializedPathColumn!;
+    const find = async (rows: Record<string, unknown>[], on: (c: ColumnMetadata) => [ColumnMetadata, ColumnMetadata]) => {
+      const found: Record<string, unknown>[] = [];
+      for (let from = 0; from < rows.length; from += 200) {
+        const params: ObjectLiteral = {};
+        const any = rows.slice(from, from + 200).map((row, r) => `(${joins.map((c, i) => {
+          const [column, source] = on(c);
+          params[`v${r}_${i}`] = this.persist(column, this.coerce(column, row[source.databaseName]));
+          return `${this.ref(column.databaseName)} = :v${r}_${i}`;
+        }).join(" AND ")})`).join(" OR ");
+        for (const raw of await this.baseSelect(m, em.createQueryBuilder()).withDeleted().andWhere(`(${any})`, params).getRawMany()) found.push(this.hydrate(m, raw));
+      }
+      return found;
+    };
+    const key = (row: Record<string, unknown>) => joins.map((c) => String(row[c.referencedColumn!.databaseName])).join("_");
+    const row = await this.lockedRow(em, m, moved);
+    if (!row) return;
+    const [parent] = joins.every((c) => (row[c.databaseName] ?? null) !== null) ? await find([row], (c) => [c.referencedColumn!, c]) : [];
+    let level = [{ row, above: parent ? String(parent[path.databaseName] ?? "") : "" }];
+    const seen = new Set<string>();
+    while (level.length) {
+      const paths = new Map<string, string>();
+      for (const { row, above } of level) {
+        const own = `${above}${key(row)}.`;
+        paths.set(key(row), own);
+        seen.add(key(row));
+        if (row[path.databaseName] !== own) await this.writeColumns(em, m, row, [{ column: path, sql: ":path" }], { path: own });
+      }
+      const below = await find(level.map((x) => x.row), (c) => [c, c.referencedColumn!]);
+      level = below.filter((r) => !seen.has(key(r))).map((r) => ({ row: r, above: paths.get(joins.map((c) => String(r[c.databaseName])).join("_")) ?? "" }));
+    }
+  }
+
+  /**
+   * Moves a row, and the rows below it, to the end of its new parent in a nested set. TypeORM's save()
+   * puts a row that moves to one above its parent outside that one, where no tree query finds it.
+   */
+  private async moveInNestedSet(em: { createQueryBuilder(): SelectQueryBuilder<ObjectLiteral>; query(sql: string): Promise<unknown> }, m: EntityMetadata, before: Record<string, unknown>) {
+    const [lft, rgt] = [m.nestedSetLeftColumn!, m.nestedSetRightColumn!];
+    const joins = m.treeParentRelation!.joinColumns;
+    const now = await this.lockedRow(em, m, before);
+    if (!now || joins.every((c) => String(now[c.databaseName]) === String(before[c.databaseName]))) return;
+    const qb = this.baseSelect(m, em.createQueryBuilder()).withDeleted();
+    joins.forEach((c, i) => qb.andWhere(`${this.ref(c.referencedColumn!.databaseName)} = :up${i}`, { [`up${i}`]: this.persist(c.referencedColumn!, this.coerce(c, now[c.databaseName])) }));
+    const parent = await qb.getRawOne<Record<string, unknown>>();
+    const [from, to, end] = [Number(now[lft.databaseName]), Number(now[rgt.databaseName]), Number(parent?.[rgt.databaseName])];
+    if (![from, to, end].every(Number.isSafeInteger)) throw new StudioError(`${describeKey(this.pkOnly(m, before))} or its new parent has no place in the tree`);
+    if (end >= from && end <= to) return; // inside itself: a set that was broken before
+    const size = to - from + 1;
+    const shift = (c: ColumnMetadata) => {
+      const x = this.esc(c.databaseName);
+      const others = end > to ? `WHEN ${x} > ${to} AND ${x} < ${end} THEN ${x} - ${size}` : `WHEN ${x} >= ${end} AND ${x} < ${from} THEN ${x} + ${size}`;
+      return `${x} = CASE WHEN ${x} BETWEEN ${from} AND ${to} THEN ${x} + (${end > to ? end - to - 1 : end - from}) ${others} ELSE ${x} END`;
+    };
+    await em.query(`UPDATE ${this.tableSql(m)} SET ${shift(lft)}, ${shift(rgt)} WHERE ${this.esc(rgt.databaseName)} >= ${Math.min(from, end)}`);
+  }
+
   private async assertNoLoop(em: { createQueryBuilder(): SelectQueryBuilder<ObjectLiteral> }, m: EntityMetadata, row: Record<string, unknown>, parent: Record<string, unknown>) {
     const joins = m.treeParentRelation!.joinColumns;
     const key = (r: Record<string, unknown>, name: (c: ColumnMetadata) => string) => JSON.stringify(joins.map((c) => String(sentBinary(r[name(c)])?.data.toString("hex") ?? r[name(c)])));
@@ -1549,11 +1620,7 @@ export class TypeormStudioAdapter {
         }
         // by table name, so that this isn't one more version of the row
         if (exact.length) {
-          const [where, params] = this.keyCondition(m, pkRow, (c) => this.esc(c.databaseName));
-          const set = exact.map((e) => `${this.esc(e.column.databaseName)} = ${e.sql}`).join(", ");
-          const driver = this.dataSource.driver as unknown as { escapeQueryWithParameters(sql: string, params: ObjectLiteral, native: ObjectLiteral): [string, unknown[]] };
-          const [sql, values] = driver.escapeQueryWithParameters(`UPDATE ${this.tableSql(m)} SET ${set} WHERE ${where}`, Object.assign({}, params, ...exact.map((e) => e.params)), {});
-          await em.query(sql, values);
+          await this.writeColumns(em, m, pkRow, exact.map((e) => ({ column: e.column, sql: e.sql })), Object.assign({}, ...exact.map((e) => e.params)));
         }
         out.push(pkRow);
       }
@@ -1592,17 +1659,26 @@ export class TypeormStudioAdapter {
         if (!Object.keys(u.changes).length) continue;
         this.pkWhere(m, u.row); // says which key is missing
         await this.assertOneRow(em, m, u.row);
-        if (m.treeParentRelation?.joinColumns.some((c) => c.databaseName in u.changes)) {
-          // update() writes the parent's key alone; save() also moves the row, and those below it, in
-          // the closure table, path or nested set that TypeORM's tree queries read
+        let place: (() => Promise<void>) | undefined;
+        const joins = m.treeParentRelation?.joinColumns.filter((c) => c.databaseName in u.changes) ?? [];
+        if (joins.length) {
+          // update() writes the parent's key alone; the row, and those below it, also have a place in the
+          // closure table, path or nested set that TypeORM's tree queries read
           if (m.primaryColumns.some((c) => c.databaseName in u.changes)) throw new StudioError("Change the key and the parent of a row in two saves");
           const now = await this.lockedRow(em, m, u.row);
           if (!now) throw new StudioError(`Row no longer exists in ${m.name}`);
           await this.assertNoLoop(em, m, now, { ...now, ...u.changes });
-          await repo.save(repo.create(this.toEntity(m, { ...this.pkOnly(m, u.row), ...u.changes })));
-          continue;
+          const root = joins.some((c) => (this.coerce(c, u.changes[c.databaseName]) ?? null) === null);
+          if (m.materializedPathColumn) place = () => this.writePaths(em, m, u.row);
+          else if (m.nestedSetLeftColumn && !root) place = () => this.moveInNestedSet(em, m, now);
+          else {
+            await repo.save(repo.create(this.toEntity(m, { ...this.pkOnly(m, u.row), ...u.changes })));
+            continue;
+          }
         }
         const set = this.toEntity(m, u.changes);
+        // the parent's key as a column of its own is enough: together they would set it twice
+        if (place && joins.every((c) => !c.isVirtual)) delete set[m.treeParentRelation!.propertyName];
         const exact = this.exactlySaved(m, u.changes);
         for (const e of exact) e.column.setEntityValue(set, () => e.sql);
         const res = await em.createQueryBuilder().update(m.target).set(set).setParameters(Object.assign({}, ...exact.map((e) => e.params))).where(...this.keyCondition(m, u.row, (c) => this.esc(c.databaseName))).execute();
@@ -1610,6 +1686,7 @@ export class TypeormStudioAdapter {
         if (res.affected === 0 && !(await this.lockedRow(em, m, u.row))) {
           throw new StudioError(`Row no longer exists in ${m.name}`);
         }
+        await place?.();
       }
     });
     const keys = updates.map((u) => {
