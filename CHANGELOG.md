@@ -384,6 +384,9 @@ All notable changes to this project are listed here. The format follows
 - **While a save was running,** pressing Ctrl+S again added new rows twice, and what you typed was
   dropped without a word. One save runs at a time, and later changes stay staged. The Back button
   asks before it discards unsaved edits, and a lost connection says that the change may be saved.
+- **Switching tables on a slow connection** left the old table's rows on screen until the new ones
+  came. Deleting or editing one then reached the new table's row with the same key. The old rows
+  now go at once. In the SQL view, Ctrl+Enter no longer runs a query again while it is running.
 
 ## [2.2.2] - 2026-12-20
 

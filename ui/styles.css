@@ -1006,3 +1006,7 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 
 /* a file dragged over the SQL view */
 #view-sql.dropping .sql-top { outline: 2px dashed var(--accent); outline-offset: -4px; }
+
+/* a note that only shows when the wait is long enough to notice */
+.late { animation: late 0s .3s both; }
+@keyframes late { from { visibility: hidden; } to { visibility: visible; } }
