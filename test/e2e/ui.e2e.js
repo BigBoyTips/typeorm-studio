@@ -2457,6 +2457,32 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(!/sort=/.test(page.url()), page.url());
   });
 
+  await step("soft-deleted rows: said to be hidden, shown on request, restored and hidden again", async () => {
+    await go("#table=tag&view=table");
+    const label = await colIndex("label");
+    const labels = () => page.$$eval("#grid tbody tr[data-r]", (trs, i) => trs.map((tr) => tr.querySelector(`td[data-c="${i}"]`).textContent.trim()), label);
+    assert(!(await labels()).includes("obsolete"), "left out, as before");
+    assert((await page.textContent("#deleted-btn")) === "soft-deleted hidden", "and the table says so");
+    await page.click("#deleted-btn");
+    await settle(500);
+    const r = (await labels()).indexOf("obsolete");
+    assert(r >= 0 && (await page.locator("#grid tbody tr.gone").count()) === 1, "shown, marked: " + (await labels()));
+    assert(/deleted=1/.test(page.url()), "a link brings it along: " + page.url());
+    await cell(r, label).click({ button: "right" });
+    await page.click('#menu [data-act="restore"]');
+    assert((await page.locator("#grid tbody tr.gone").count()) === 0, "staged");
+    await page.click("#save-btn");
+    await page.waitForSelector("#save-btn", { state: "hidden" });
+    await page.click("#deleted-btn");
+    await settle(500);
+    assert((await labels()).includes("obsolete"), "restored: in the normal view");
+    await page.locator("#toast button", { hasText: "Undo" }).click();
+    await settle(700);
+    assert(!(await labels()).includes("obsolete"), "undo soft-deletes it again");
+    await go("#table=post&view=table");
+    assert(await page.locator("#deleted-btn").isHidden(), "nothing to say for a table without a deleted date");
+  });
+
   await step("menus, field lists and scroll areas have valid roles", async () => {
     await go("#table=post&view=table");
     if (!(await page.isVisible("#row-panel"))) await page.click("#preview-btn");

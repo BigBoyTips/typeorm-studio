@@ -56,7 +56,7 @@ Identifiers are quoted differently: `"order"` on PostgreSQL and SQLite,
 | `country` | 8 | A text primary key (`code`); a NULL `region` |
 | `address` | 30 | The middle of the join chain |
 | `customer` | 60 | Many column types (uuid, enum, decimal, date, JSON, long and multi-line text). A self-reference (`referredBy` / `referrals`). Joined columns three deep: `address.country.name` |
-| `product` | 25 (22 shown) | A column transformer (`price` is stored in cents). Soft deletes: 3 rows have `deletedAt` set, and the grid hides them, as TypeORM's `find` does |
+| `product` | 25 (22 shown) | A column transformer (`price` is stored in cents). Soft deletes: 3 rows have `deletedAt` set, and the grid hides them, as TypeORM's `find` does, until you click **soft-deleted hidden** below it |
 | `order` | 200 | A table named with an SQL keyword. A version column. Nullable dates (`shippedAt`) |
 | `order_item` | 481 | A composite primary key made of two foreign keys |
 | `event` | 5,000 | Paging, infinite scroll, sorting, search, filters and export |

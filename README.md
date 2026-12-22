@@ -630,6 +630,9 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 
 Filters are a tree of `ColumnFilter`, `SqlFilter` and `FilterGroup` nodes.
 
+`withDeleted: true` on `query`, `export`, `view-sql` and `column-stats` includes
+soft-deleted rows (entities with a `@DeleteDateColumn()`), which are otherwise left out.
+
 `joins` lists related columns as `relation.column` paths, such as
 `["author.name", "author.profile.bio"]`. Only to-one relations can be joined,
 at most 3 relations deep and 24 columns per query. Rows carry the values under

@@ -186,6 +186,10 @@ All notable changes to this project are listed here. The format follows
   as before.
 - The MongoDB suite runs in CI too, on a `mongo` service in docker-compose
   (`docker compose up -d --wait mongo`).
+- **Soft-deleted rows** (entities with a `@DeleteDateColumn()`): the table says when
+  they are hidden, and one click shows them, crossed out. **Restore this row** in the
+  cell menu brings one back. Export, column statistics and Show SQL follow the choice, and
+  so do links. They were left out before without a word. API: `withDeleted`.
 
 ### Changed
 

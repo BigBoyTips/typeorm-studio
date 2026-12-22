@@ -397,6 +397,43 @@ test("a request of the wrong shape is answered with what is wrong", async () => 
   }
 });
 
+test("soft-deleted rows are left out unless asked for, and can be restored", async () => {
+  const Note = new EntitySchema({
+    name: "StudioNote",
+    tableName: "studio_note",
+    columns: { id: { type: Number, primary: true }, text: { type: String }, gone: { type: DB === "postgres" ? "timestamp" : DB === "mssql" ? "datetime2" : "datetime", deleteDate: true, nullable: true } },
+  });
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [Note], synchronize: true });
+  await own.initialize();
+  try {
+    const repo = own.getRepository("StudioNote");
+    await repo.save([{ id: 1, text: "kept" }, { id: 2, text: "dropped" }]);
+    await repo.softDelete(2);
+    const run = createStudioDispatcher(own);
+    const ok = async (req) => { const r = await run({ table: "StudioNote", ...req }); assert.ok(r.ok, r.error?.message); return JSON.parse(JSON.stringify(r.result)); };
+    const page = { procedure: "query", pageIndex: 0, pageSize: 10 };
+    assert.equal((await ok({ procedure: "introspect" })).tables[0].columns.find((c) => c.isDeleteDate).name, "gone");
+    for (const [withDeleted, ids] of [[undefined, [1]], [false, [1]], [true, [1, 2]]]) {
+      const r = await ok({ ...page, withDeleted });
+      assert.deepEqual([r.rows.map((x) => x.id), r.filteredRowCount], [ids, ids.length]);
+      assert.equal((await ok({ procedure: "export", withDeleted })).rows.length, ids.length);
+      assert.equal((await ok({ procedure: "column-stats", column: "text", withDeleted })).rows, ids.length);
+      assert.equal((await own.query((await ok({ ...page, procedure: "view-sql", withDeleted })).sql)).length, ids.length);
+    }
+    // named by its key, a soft-deleted row is found: copied as SQL, edited and restored
+    const [, row] = (await ok({ ...page, withDeleted: true })).rows;
+    assert.match((await ok({ procedure: "rows-sql", rows: [{ id: 2 }] })).sql, /dropped/);
+    const [restored] = (await ok({ procedure: "update", updates: [{ row, changes: { gone: null }, original: { gone: row.gone } }] })).rows;
+    assert.deepEqual(restored, { id: 2, text: "dropped", gone: null });
+    // and set by hand, the row comes back in the reply
+    const [again] = (await ok({ procedure: "update", updates: [{ row, changes: { gone: row.gone } }] })).rows;
+    assert.equal(again?.id, 2);
+  } finally {
+    await own.query("DROP TABLE studio_note");
+    await own.destroy();
+  }
+});
+
 test("timestamps are compared to the millisecond", async () => {
   const Moment = new EntitySchema({
     name: "StudioMoment",
