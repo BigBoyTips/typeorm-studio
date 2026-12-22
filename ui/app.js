@@ -32,6 +32,8 @@
   const store = {
     get(k, d) { try { const v = localStorage.getItem("typeorm-studio:" + k); return v ? JSON.parse(v) : d; } catch { return d; } },
     set(k, v) { try { localStorage.setItem("typeorm-studio:" + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
+    /** One entry of a stored map, by entity id: another tab may have stored others since this one read them. */
+    setEntry(k, map, id) { const all = this.get(k, {}); if (id in map) all[id] = map[id]; else delete all[id]; this.set(k, all); },
   };
   const uid = () => Math.random().toString(36).slice(2, 9);
   const MOD_KEY = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
@@ -270,7 +272,7 @@
   function setColumnOrder(order) {
     if (order === null) delete S.colOrder[S.table];
     else S.colOrder[S.table] = order;
-    store.set("col-order", S.colOrder);
+    store.setEntry("col-order", S.colOrder, S.table);
     S.focus = null;
     S.anchor = null;
     render();
@@ -322,7 +324,7 @@
     const valid = [...new Set(keys)].filter((k) => t && joinedColumn(t, k)).slice(0, MAX_JOINED);
     if (valid.length) S.joins[id] = valid;
     else delete S.joins[id];
-    store.set("joins", S.joins);
+    store.setEntry("joins", S.joins, id);
   }
   /** Change the joined columns of the open table and reload its rows. */
   function setJoins(keys) {
@@ -332,7 +334,7 @@
     if (removed.length) {
       const hidden = hiddenKeys().filter((k) => !removed.includes(k));
       if (hidden.length) S.hidden[S.table] = hidden; else delete S.hidden[S.table];
-      store.set("hidden", S.hidden);
+      store.setEntry("hidden", S.hidden, S.table);
       S.sort = S.sort.filter((x) => !removed.includes(x.column));
     }
     S.focus = null;
@@ -2135,13 +2137,13 @@
     grid.classList.remove("measuring");
     const widths = (S.widths[S.table] ||= {});
     cols.forEach((gc, i) => { if (!only || gc.key === only) widths[gc.key] = Math.min(FIT_MAX, Math.max(FIT_MIN, Math.ceil(natural[i]) + 1)); });
-    store.set("widths", S.widths);
+    store.setEntry("widths", S.widths, S.table);
     wrap.scrollTo(...at);
     layoutColumns(); // also takes the rows out of view back out of the page
   }
   function resetWidths() {
     delete S.widths[S.table];
-    store.set("widths", S.widths);
+    store.setEntry("widths", S.widths, S.table);
     layoutColumns();
   }
   let resizedAt = 0;
@@ -2175,7 +2177,7 @@
           window.removeEventListener("mouseup", up);
           if (!moved) return; // a plain click: redrawing here would swallow a double-click
           resizedAt = Date.now(); // the click that ends a drag is not a click on the header
-          store.set("widths", S.widths);
+          store.setEntry("widths", S.widths, S.table);
           if ((S.pinned[S.table] || []).length) layoutColumns();
         };
         window.addEventListener("mousemove", move);
@@ -2186,7 +2188,7 @@
   function togglePin(key) {
     const pins = S.pinned[S.table] || [];
     S.pinned[S.table] = pins.includes(key) ? pins.filter((k) => k !== key) : [...pins, key];
-    store.set("pinned", S.pinned);
+    store.setEntry("pinned", S.pinned, S.table);
     S.focus = null;
     S.anchor = null;
     renderGrid();
@@ -2930,7 +2932,7 @@
   function setHidden(keys) {
     if (keys.length) S.hidden[S.table] = keys;
     else delete S.hidden[S.table];
-    store.set("hidden", S.hidden);
+    store.setEntry("hidden", S.hidden, S.table);
     S.focus = null;
     S.anchor = null;
     renderToolbar();
@@ -3061,7 +3063,8 @@
 
   /* ---------- saved views (filter, sort, search and hidden columns, per table) ---------- */
   const clone = (v) => JSON.parse(JSON.stringify(v));
-  const savedViews = () => S.views[S.table] || [];
+  /** As stored now: another tab may have saved one. */
+  const savedViews = () => (S.views = store.get("views", S.views))[S.table] || [];
   const viewKey = (v) => JSON.stringify([v.filter || emptyGroup(), v.sort || [], v.search || "", [...(v.hidden || [])].sort(), [...(v.joins || [])].sort()]);
   const currentView = () => ({ filter: S.filter, sort: S.sort, search: S.search, hidden: hiddenKeys(), joins: joinKeys() });
   const activeView = () => { const k = viewKey(currentView()); return savedViews().find((v) => viewKey(v) === k) || null; };
@@ -3079,7 +3082,7 @@
   function storeViews(list) {
     if (list.length) S.views[S.table] = list;
     else delete S.views[S.table];
-    store.set("views", S.views);
+    store.setEntry("views", S.views, S.table);
     renderToolbar();
   }
   /** Name the current view in a popover anchored to the Views button (Enter saves, Esc cancels). */
@@ -3129,7 +3132,7 @@
     const hidden = (v.hidden || []).filter((k) => keys.has(k));
     if (hidden.length) S.hidden[S.table] = hidden;
     else delete S.hidden[S.table];
-    store.set("hidden", S.hidden);
+    store.setEntry("hidden", S.hidden, S.table);
     S.filter = clone(v.filter || emptyGroup());
     S.sort = clone(v.sort || []);
     S.search = v.search || "";
@@ -3149,9 +3152,9 @@
       m.replaceChildren(el("div", { class: "m-items" },
         el("div", { class: "m-group", text: list.length ? `Saved views · ${T().tableName}` : `No saved views for ${T().tableName} yet` }),
         list.map((v) => el("div", { class: "m-row" },
-          el("button", { class: "m-item" + (v === active ? " cur" : ""), title: `Apply “${v.name}”`, onclick: () => { closeFloating(); applyView(v); } },
-            ico(v === active ? "check" : "bookmark"), el("span", { text: v.name }), el("span", { class: "hint", text: describeView(v) })),
-          el("button", { class: "icon-btn bare", title: `Delete view “${v.name}”`, "aria-label": `Delete view ${v.name}`, onclick: () => { storeViews(savedViews().filter((x) => x !== v)); draw(); } }, ico("x")))),
+          el("button", { class: "m-item" + (v.name === active?.name ? " cur" : ""), title: `Apply “${v.name}”`, onclick: () => { closeFloating(); applyView(v); } },
+            ico(v.name === active?.name ? "check" : "bookmark"), el("span", { text: v.name }), el("span", { class: "hint", text: describeView(v) })),
+          el("button", { class: "icon-btn bare", title: `Delete view “${v.name}”`, "aria-label": `Delete view ${v.name}`, onclick: () => { storeViews(savedViews().filter((x) => x.name !== v.name)); draw(); } }, ico("x")))),
         el("div", { class: "m-sep" }),
         el("button", { class: "m-item", onclick: () => { closeFloating(); saveCurrentView(); } }, ico("plus"), el("span", { text: active ? `Update “${active.name}”…` : "Save current view…" })),
         el("button", { class: "m-item", disabled: isDefaultView(), onclick: () => { closeFloating(); applyView({}); } }, ico("x"), el("span", { text: "Reset to all rows and columns" }))));
@@ -4576,7 +4579,7 @@
         header.removeEventListener("pointermove", move);
         header.removeEventListener("pointerup", up);
         vz.positions[id] = { x: card.offsetLeft, y: card.offsetTop };
-        store.set("viz", vz.positions);
+        store.setEntry("viz", vz.positions, id);
       };
       header.addEventListener("pointermove", move);
       header.addEventListener("pointerup", up);

@@ -398,6 +398,8 @@ All notable changes to this project are listed here. The format follows
   the deleted rows goes now. Clearing the search (Escape or its button) did the same and now asks
   first, and Cancel at "Discard them?" leaves the filter bar as it was.
 - An export that finished after you had opened another table held only the columns both tables have.
+- With Studio open in two tabs, saving a view in one deleted the views saved in the other since it was
+  opened. Column widths, hidden, pinned and joined columns and the diagram's layout had the same problem.
 
 ## [2.2.2] - 2026-12-20
 
