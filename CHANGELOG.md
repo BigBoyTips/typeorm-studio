@@ -343,6 +343,9 @@ All notable changes to this project are listed here. The format follows
 - **Bits**: a MySQL `bit(1)` is true or false, and can be saved and filtered (it was shown as
   `0x01`, and saving that failed). PostgreSQL's `bit(4)` is text like `1010`, not a yes or no.
   A SQL Server `rowversion` is left out of rows copied as SQL, which refuses it.
+- **Geometry columns** (MySQL, MariaDB, SQL Server, PostGIS) are shown the way TypeORM reads
+  them, as `POINT(1 2)` or GeoJSON, and can be saved, filtered, sorted and copied as SQL. Before,
+  they failed to save, and on MariaDB saving one could empty it without an error.
 
 ## [2.2.2] - 2026-12-20
 
