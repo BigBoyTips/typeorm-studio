@@ -1669,7 +1669,10 @@ export class TypeormStudioAdapter {
       return list.map(each);
     }
     if (c.transformer && typeof v === "string" && columnType(c).group !== "json") return readTransformed(c, v, (x) => this.coerceValue(c, x));
-    return this.coerceValue(c, v);
+    const out = this.coerceValue(c, v);
+    // TypeORM sets the milliseconds of what it stores in a `datetime` of SQL Server to 0, in the Date itself
+    if (out instanceof Date && this.dataSource.options.type === "mssql" && columnType(c).name === "datetime") Object.defineProperty(out, "setUTCMilliseconds", { value: () => out.getTime(), configurable: true });
+    return out;
   }
 
   /** An array column's input: a JSON array (["a","b"]), a Postgres literal ({1,2}) or a comma list (1, 2). */

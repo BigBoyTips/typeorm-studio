@@ -548,6 +548,9 @@ All notable changes to this project are listed here. The format follows
 - **Filters by a number that the column can't hold.** SQL Server rounded it to the column's decimals first, so `= 2.999`
   on a `decimal(12,2)` found 3.00 and `< 1.004` missed 1.00; `1e3` was an error. On PostgreSQL `> 1.5` on an integer
   column was an error, as was a number beyond the type's range.
+- **SQL Server: milliseconds in a `datetime` column are kept.** Saving 13:30:15.997 stored 13:30:15.000, undoing an
+  edit put the old value back without them, and a filter by a value that has them found nothing. A row whose key has
+  milliseconds can be edited and deleted.
 
 ## [2.2.2] - 2026-12-20
 

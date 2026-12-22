@@ -3888,3 +3888,28 @@ test("a filter by a number that the column can't hold compares with that number"
     await own.destroy();
   }
 });
+
+test("milliseconds are stored, shown, filtered by and undone", async () => {
+  const type = { sqlite: "datetime", postgres: "timestamp", mysql: "datetime", mariadb: "datetime", mssql: "datetime" }[DB];
+  const precision = /mysql|mariadb/.test(DB) ? { precision: 3 } : {};
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioMs", tableName: "studio_ms", columns: { at: { type, ...precision, primary: true }, v: { type, ...precision, nullable: true } } })], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const go = async (request) => { const r = await run({ table: "StudioMs", ...request }); assert.equal(r.ok, true, r.error?.message); return r.result; };
+    const at = "2026-03-05T13:30:15.997Z", other = "2026-03-05T13:30:15.000Z", v = "2026-01-02T03:04:05.250Z";
+    const iso = (rows) => rows.map((r) => [r.at, r.v].map((x) => x && new Date(x).toISOString()));
+    assert.deepEqual(iso((await go({ procedure: "insert", rows: [{ at, v }, { at: other }] })).rows), [[at, v], [other, null]]);
+    const find = async (operator, value) => iso((await go({ procedure: "query", pageIndex: 0, pageSize: 9, sortOrder: [], filter: g([f("at", operator, value)]) })).rows).map(([x]) => x);
+    assert.deepEqual(await find("=", at), [at]);
+    assert.deepEqual(await find("<", at), [other]);
+    assert.deepEqual(await find("in", [at]), [at]);
+    const later = "2026-01-02T03:04:05.750Z";
+    const { rows } = await go({ procedure: "update", updates: [{ row: { at }, changes: { v: later }, original: { v } }] });
+    assert.deepEqual(iso(rows), [[at, later]], "the row with these milliseconds is changed, to these");
+    await go({ procedure: "delete", rows: [{ at }] });
+    assert.deepEqual(await find("is not null"), [other]);
+  } finally {
+    await own.query("DROP TABLE studio_ms");
+    await own.destroy();
+  }
+});
