@@ -27,6 +27,33 @@ export class StudioError extends Error {
   }
 }
 
+/** A save refused because the rows changed since they were loaded. Saving again without `original` overwrites them. */
+export class EditConflict extends StudioError {
+  constructor(message: string) {
+    super(message);
+    this.name = "EditConflict";
+  }
+}
+
+/** JSON-safe encoding for driver values (bigint, Buffer), as replies send them. */
+export function jsonReplacer(_key: string, value: unknown) {
+  if (typeof value === "bigint") return value.toString();
+  if (value && typeof value === "object" && (value as { type?: string }).type === "Buffer" && Array.isArray((value as { data?: unknown }).data)) {
+    return { $binary: Buffer.from((value as { data: number[] }).data).toString("base64") };
+  }
+  return value;
+}
+
+/** Whether a value read now is the one a client was sent earlier (compared as the JSON it was sent as). */
+export function sameSentValue(now: unknown, sent: unknown): boolean {
+  return JSON.stringify(now ?? null, jsonReplacer) === JSON.stringify(sent ?? null);
+}
+
+/** "id 3" or "a 1, b 2": a row named by its primary key, for messages. */
+export function describeKey(pk: Record<string, unknown>): string {
+  return Object.entries(pk).map(([k, v]) => `${k} ${typeof v === "object" ? JSON.stringify(v) : String(v)}`).join(", ");
+}
+
 export const FILTER_OPERATORS: FilterOperator[] = [
   "=", "!=", ">", ">=", "<", "<=", "is null", "is not null",
   "contains", "not contains", "starts with", "ends with", "like", "in",
@@ -836,6 +863,22 @@ export class TypeormStudioAdapter {
     return this.toEntity(m, pk);
   }
 
+  private pkOnly(m: EntityMetadata, row: Record<string, unknown>): Record<string, unknown> {
+    return Object.fromEntries(m.primaryColumns.map((c) => [c.databaseName, row[c.databaseName]]));
+  }
+
+  /** A row as the grid shows it, read inside a transaction and locked against other writers where the database can. */
+  private async lockedRow(em: { createQueryBuilder(): SelectQueryBuilder<ObjectLiteral> }, m: EntityMetadata, pkRow: Record<string, unknown>) {
+    this.pkWhere(m, pkRow); // says which key is missing
+    const qb = this.baseSelect(m, em.createQueryBuilder());
+    m.primaryColumns.forEach((c, i) => {
+      const p = `pk${i}`;
+      qb.andWhere(`${this.ref(c.databaseName)} = :${p}`, { [p]: this.persist(c, this.coerce(c, pkRow[c.databaseName])) });
+    });
+    if (/postgres|cockroach|mysql|mariadb|mssql|oracle/.test(this.dataSource.options.type)) qb.setLock("pessimistic_write");
+    return this.hydrate(m, await qb.getRawOne());
+  }
+
   private async reload(m: EntityMetadata, pkRow: Record<string, unknown>) {
     const qb = this.baseSelect(m);
     m.primaryColumns.forEach((c, i) => {
@@ -876,11 +919,29 @@ export class TypeormStudioAdapter {
     return { rows: await Promise.all(inserted.map((pk) => this.reload(m, pk))) };
   }
 
-  async update(table: string, updates: { row: Record<string, unknown>; changes: Record<string, unknown> }[]) {
+  /**
+   * Save edits in one transaction. With `original` (the values the changed columns had when the
+   * client loaded the row), each row is first read again, locked where the database can, and the
+   * save is refused with an EditConflict if any of those columns changed since: nothing is saved.
+   */
+  async update(table: string, updates: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[]) {
     const m = this.meta(table);
     this.assertWritable(m);
     await this.dataSource.transaction(async (em) => {
       const repo = em.getRepository(m.target);
+      const conflicts: string[] = [];
+      for (const u of updates) {
+        if (!u.original || typeof u.original !== "object" || !Object.keys(u.changes).length) continue;
+        const now = await this.lockedRow(em, m, u.row);
+        if (!now) throw new StudioError(`Row no longer exists in ${m.name}`);
+        const changed = Object.keys(u.changes).filter((k) => k in u.original! && !sameSentValue(now[k], u.original![k]));
+        if (changed.length) conflicts.push(`${describeKey(this.pkOnly(m, u.row))} (${changed.join(", ")})`);
+      }
+      if (conflicts.length) {
+        throw new EditConflict(
+          `Not saved: ${conflicts.length === 1 ? "a row" : `${conflicts.length} rows`} of ${m.name} changed since you loaded ${conflicts.length === 1 ? "it" : "them"}: ${conflicts.join("; ")}.`,
+        );
+      }
       for (const u of updates) {
         if (!Object.keys(u.changes).length) continue;
         const where = this.pkWhere(m, u.row);

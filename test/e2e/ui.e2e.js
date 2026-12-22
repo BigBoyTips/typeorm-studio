@@ -164,6 +164,27 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await cell(0, t).textContent()).trim() === "Edited in Studio", "persisted");
   });
 
+  await step("a save over a change made elsewhere asks before overwriting it", async () => {
+    await go("#table=tag&view=table&sort=id:asc");
+    const label = await colIndex("label"), id = await colIndex("id");
+    const tagId = (await cell(0, id).textContent()).trim();
+    await cell(0, label).dblclick();
+    await page.waitForSelector("#popover textarea");
+    await page.fill("#popover textarea", "e2e mine");
+    await page.keyboard.press("Enter");
+    // someone else changes the same cell after it was loaded
+    await page.evaluate((tid) => fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure: "raw", sql: `UPDATE tag SET label = 'e2e theirs' WHERE id = ${Number(tid)}` }) }), tagId);
+    const asked = [];
+    const listen = (d) => asked.push(d.message());
+    page.on("dialog", listen);
+    await page.click("#save-btn");
+    await settle(700);
+    page.off("dialog", listen);
+    assert(asked.length === 1 && /changed since you loaded it: id \d+ \(label\)/.test(asked[0]), asked.join(" | "));
+    assert((await cell(0, label).textContent()).trim() === "e2e mine", "overwritten once confirmed");
+    await go("#table=post&view=table&sort=views:desc"); // where the next steps start
+  });
+
   await step("Esc cancels an edit; Discard edits drops staged changes", async () => {
     const t = await colIndex("title");
     await cell(4, t).dblclick();

@@ -1,11 +1,14 @@
 import type { DataSource, EntityMetadata, ObjectLiteral } from "typeorm";
 import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
 import {
+  describeKey,
+  EditConflict,
   FILTER_OPERATORS,
   MAX_PAGE_SIZE,
   parseBoolean,
   SEARCH_TIMEOUT_MESSAGE,
   SEARCH_TIMEOUT_MS,
+  sameSentValue,
   StudioError,
   stringifyDefault,
   typeGroup,
@@ -535,11 +538,26 @@ export class MongoStudioAdapter {
     return { rows: out };
   }
 
-  async update(table: string, updates: { row: Record<string, unknown>; changes: Record<string, unknown> }[]) {
+  async update(table: string, updates: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[]) {
     const m = this.meta(table);
     this.assertWritable(m);
     const repo = this.dataSource.getMongoRepository(m.target);
     const pk = m.primaryColumns[0];
+    // every document is checked before any is changed: MongoDB has no transaction around them here
+    const conflicts: string[] = [];
+    for (const u of updates) {
+      if (!u.original || typeof u.original !== "object" || !Object.keys(u.changes).length) continue;
+      const id = this.pkValue(m, u.row);
+      const now = await this.reload(m, id);
+      if (!now) throw new StudioError(`Row no longer exists in ${m.name}`);
+      const changed = Object.keys(u.changes).filter((k) => k in u.original! && !sameSentValue((now as Record<string, unknown>)[k], u.original![k]));
+      if (changed.length) conflicts.push(`${describeKey({ [pk.databasePath]: u.row[pk.databasePath] })} (${changed.join(", ")})`);
+    }
+    if (conflicts.length) {
+      throw new EditConflict(
+        `Not saved: ${conflicts.length === 1 ? "a document" : `${conflicts.length} documents`} of ${m.name} changed since you loaded ${conflicts.length === 1 ? "it" : "them"}: ${conflicts.join("; ")}.`,
+      );
+    }
     const ids: unknown[] = [];
     for (const u of updates) {
       const id = this.pkValue(m, u.row);
