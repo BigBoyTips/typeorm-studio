@@ -573,6 +573,14 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 .sql-result { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .sql-status { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
 .sql-grid-wrap { flex: 1; overflow: auto; margin: 0 12px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); box-shadow: var(--shadow-sm); }
+.sql-results { padding: 12px; display: flex; flex-direction: column; gap: 16px; }
+.sql-result-item { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sql-result-item .sql-plan-rows { max-height: 320px; }
+.sql-result-count { margin-left: auto; white-space: nowrap; }
+.sql-result-item .err-msg { margin: 0; padding: 10px 12px; background: var(--err-bg); color: var(--err-fg); border-radius: 8px; font: 13px/1.5 var(--sans); white-space: pre-wrap; word-break: break-word; }
+.sql-plan-head { display: flex; gap: 8px; align-items: baseline; font-size: 13px; min-width: 0; }
+.sql-plan-head code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sql-plan-rows { overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
 .plain-grid { border-collapse: separate; border-spacing: 0; min-width: 100%; background: var(--bg); }
 .plain-grid th { position: sticky; top: 0; z-index: 1; background: var(--bg-3); text-align: left; font: 600 13px var(--sans); color: var(--fg-2); border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 10px 8px; white-space: nowrap; }
 .plain-grid td { border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 9px 8px; font-size: 13px; white-space: nowrap; max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
