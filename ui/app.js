@@ -683,7 +683,42 @@
     $("#grid-wrap").scrollTo(0, 0);
     load();
   }
+  /* ---------- undo / redo of unsaved changes ---------- */
+  // Snapshots of the staged state (edited cells and draft rows), one per user action: a paste
+  // that sets 50 cells is one step. Saving, discarding or loading other rows clears them.
+  const undoStack = [];
+  const redoStack = [];
+  let checkpointTaken = false;
+  const snapshot = () => ({ edits: new Map([...S.edits].map(([k, v]) => [k, { ...v }])), newRows: S.newRows.map((r) => ({ ...r })) });
+  /** Call before changing staged state; later calls in the same task are part of the same step. */
+  function checkpoint() {
+    if (checkpointTaken) return;
+    checkpointTaken = true;
+    queueMicrotask(() => (checkpointTaken = false));
+    undoStack.push(snapshot());
+    if (undoStack.length > 100) undoStack.shift();
+    redoStack.length = 0;
+  }
+  function restoreStaged(to, from) {
+    // skip steps that changed nothing (an editor closed with its value unchanged)
+    const key = (x) => JSON.stringify([[...x.edits], x.newRows], (_, v) => (typeof v === "bigint" ? String(v) : v));
+    const now = snapshot();
+    while (from.length && key(from[from.length - 1]) === key(now)) from.pop();
+    if (!from.length) return false;
+    to.push(now);
+    const s = from.pop();
+    S.edits = s.edits;
+    S.newRows = s.newRows;
+    if (S.focus && S.focus.r >= rowCount()) S.focus = null;
+    S.anchor = null;
+    render();
+    return true;
+  }
+  const undoStaged = () => restoreStaged(redoStack, undoStack) && toast(undoStack.length ? `Undid the last change (${plural(undoStack.length, "more step")} to undo)` : "Undid the last change");
+  const redoStaged = () => restoreStaged(undoStack, redoStack) && toast("Redid the change");
   function resetPending() {
+    undoStack.length = 0;
+    redoStack.length = 0;
     S.edits.clear();
     S.newRows = [];
     S.selected.clear();
@@ -1808,6 +1843,7 @@
   }
 
   function setCell(dr, key, value) {
+    checkpoint();
     if (dr.kind === "new") { dr.data[key] = value; return; }
     const orig = S.rows[dr.ri][key];
     const e = S.edits.get(dr.ri) || {};
@@ -2086,6 +2122,9 @@
     if (mod && !e.shiftKey && e.key.toLowerCase() === "z" && document.activeElement === $("#grid-wrap") && lastSave?.table === S.table && !hasPending()) { e.preventDefault(); undoLastSave(); return; }
     if (document.activeElement !== $("#grid-wrap")) return;
     const k = e.key;
+    // undo / redo staged changes; with nothing to undo, Ctrl/Cmd+Z is left to other handlers
+    if (mod && !e.altKey && k.toLowerCase() === "z" && !e.shiftKey && undoStack.length) { e.preventDefault(); undoStaged(); return; }
+    if (mod && !e.altKey && ((k.toLowerCase() === "z" && e.shiftKey) || k.toLowerCase() === "y") && redoStack.length) { e.preventDefault(); redoStaged(); return; }
     if (k === " " && e.shiftKey && !mod) { e.preventDefault(); togglePanelMode("row"); return; }
     const nav = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
     if (nav[k]) { e.preventDefault(); moveFocus(mod ? nav[k][0] * 99999 : nav[k][0], mod ? nav[k][1] * 99999 : nav[k][1], e.shiftKey); return; }
@@ -2310,6 +2349,7 @@
       }
       return out;
     });
+    checkpoint();
     S.newRows.unshift(...drafts);
     S.selected.clear();
     S.focus = { r: 0, c: 0 };
@@ -2953,6 +2993,7 @@
       }
       closeFloating();
       if (!drafts.length) { toast("Every row in the file was empty", true); return; }
+      checkpoint();
       S.newRows = [...drafts, ...S.newRows];
       S.focus = { r: 0, c: 0 };
       S.anchor = null;
@@ -2983,6 +3024,7 @@
   /* ---------- save / insert / delete ---------- */
   function insertRow() {
     if (isReadOnly()) return;
+    checkpoint();
     S.newRows.unshift({});
     S.focus = { r: 0, c: 0 };
     S.anchor = null;
@@ -3109,6 +3151,7 @@
     });
   }
   function removeDraft(ni) {
+    checkpoint();
     S.newRows.splice(ni, 1);
     S.focus = null;
     render();

@@ -339,6 +339,34 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/^post( · | — )/.test(await page.title()), await page.title());
   });
 
+  await step("Ctrl/Cmd+Z undoes staged changes one step at a time; Ctrl/Cmd+Shift+Z redoes", async () => {
+    const t = await colIndex("title");
+    const before4 = (await cell(4, t).textContent()).trim();
+    const before5 = (await cell(5, t).textContent()).trim();
+    await cell(4, t).click();
+    await page.keyboard.type("u1");
+    await page.keyboard.press("Enter");
+    await cell(5, t).click();
+    await page.keyboard.press("Shift+ArrowDown");
+    await page.keyboard.press("Delete");
+    assert(/Save 3 rows/.test(await page.textContent("#save-btn")), await page.textContent("#save-btn"));
+    await page.keyboard.press("ControlOrMeta+z");
+    assert(/Save 1 row\b/.test(await page.textContent("#save-btn")), "one Delete over two cells is one step: " + (await page.textContent("#save-btn")));
+    assert((await cell(5, t).textContent()).trim() === before5, "cell 5 restored");
+    await page.keyboard.press("ControlOrMeta+z");
+    assert(await page.locator("#save-btn").isHidden(), "nothing staged");
+    assert((await cell(4, t).textContent()).trim() === before4, "cell 4 restored");
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    assert((await cell(4, t).textContent()).trim() === "u1", "redo");
+    await page.click("#insert-btn");
+    assert((await page.locator("#grid tbody tr.new").count()) === 1, "draft row");
+    await page.locator("#grid-wrap").focus();
+    await page.keyboard.press("ControlOrMeta+z");
+    assert((await page.locator("#grid tbody tr.new").count()) === 0, "draft undone");
+    await page.click("#discard-btn");
+    assert(await page.locator("#discard-btn").isHidden(), "discarded");
+  });
+
   await step("keyboard navigation, range copy and paste", async () => {
     const t = await colIndex("title");
     await cell(5, t).click();
