@@ -51,6 +51,8 @@ All notable changes to this project are listed here. The format follows
   - PostgreSQL: `UPDATE t SET doc = (doc #>> '{}')::jsonb WHERE jsonb_typeof(doc) = 'string' AND doc #>> '{}' ~ '^\s*[\[{]'`
     (for `json`, use `json_typeof` and `::json`)
   - MySQL, MariaDB: `UPDATE t SET doc = JSON_UNQUOTE(doc) WHERE JSON_TYPE(doc) = 'STRING' AND LEFT(TRIM(JSON_UNQUOTE(doc)), 1) IN ('{', '[')`
+- **`simple-array` columns can be edited.** A list was shown as `["a","b"]` but saved by
+  splitting that text at the commas, which stored brackets and quotes in its items.
 
 ## [2.2.2] - 2026-12-20
 
