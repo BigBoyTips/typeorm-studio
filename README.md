@@ -248,6 +248,10 @@ Read-only mode shows objects but can't change them.
 ![Console](docs/screenshot-console.png)
 A log of every operation Studio performs: query, insert, update, delete, raw
 SQL. Each entry shows the exact SQL, its parameters and how long it took.
+Search finds operations by procedure, SQL, parameters or error text, **Errors
+only** keeps the ones that failed or ran a failing statement, and **Download**
+saves the operations shown as JSON. A statement without parameters opens in the
+SQL (or Query) view with one click.
 
 ### SQL
 ![SQL](docs/screenshot-sql.png)

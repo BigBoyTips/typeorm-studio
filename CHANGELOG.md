@@ -26,6 +26,8 @@ All notable changes to this project are listed here. The format follows
   Enter.
 - **Export the Visualizer diagram** as SVG or PNG, as laid out on screen and in
   the current theme.
+- **Console search**: find operations by SQL, parameters or error text, show
+  errors only, download the log as JSON, and open a statement in the SQL view.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.

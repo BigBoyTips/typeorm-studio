@@ -140,7 +140,11 @@
         <section id="view-console" class="view hidden">
           <header class="toolbar">
             <button class="icon-btn sidebar-toggle" aria-label="Toggle navigation" title="Toggle navigation"><span class="ico ico-sidebar"></span></button>
+            <label class="tb-find"><span class="ico ico-search"></span><input id="console-search" type="search" placeholder="Search operations and SQL" aria-label="Search operations and SQL" autocomplete="off" spellcheck="false" /></label>
+            <button class="btn" id="console-errors" aria-pressed="false" title="Show only operations that failed or ran a failing query">Errors only</button>
+            <span id="console-count" class="muted small" aria-live="polite"></span>
             <span class="spacer"></span>
+            <button class="btn" id="console-download" title="Download the operations shown as JSON">Download</button>
             <button class="btn" id="console-clear">Clear</button>
           </header>
           <div class="console-body" id="console"></div>
