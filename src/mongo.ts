@@ -1,5 +1,5 @@
 import type { DataSource, EntityMetadata, ObjectLiteral } from "typeorm";
-import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
+import type { ColumnMetadata } from "./adapter";
 import {
   describeKey,
   EditConflict,

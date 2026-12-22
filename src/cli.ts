@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import "reflect-metadata";
 import * as fs from "fs";
+import { register } from "module";
 import * as path from "path";
 import { spawn } from "child_process";
 import { pathToFileURL } from "url";
+import { inspect } from "util";
 import { DataSource } from "typeorm";
 import { createStudioToken, startStudio } from "./server";
 import { projectRequire } from "./project-require";
@@ -91,7 +93,8 @@ function parseArgs(argv: string[]) {
  * starts with "file:line" and the code frame; a missing package names the package and the file that wanted it.
  */
 function describeLoadError(e: unknown): string {
-  if (!(e instanceof Error)) return String(e);
+  // what ts-node throws for an ES module has no prototype and shows its message only when inspected
+  if (!(e instanceof Error)) return typeof e === "object" ? inspect(e).trim() : String(e);
   const err = e as Error & { code?: string; requireStack?: string[] };
   if (err.code === "MODULE_NOT_FOUND" || err.code === "ERR_MODULE_NOT_FOUND") {
     const name = /Cannot find (?:module|package) '([^']+)'/.exec(err.message)?.[1];
@@ -131,10 +134,46 @@ function openBrowser(url: string) {
   }
 }
 
+/** Whether Node takes a .ts file for an ES module: by its name, else by the `type` of the package it is in. */
+function isEsModule(file: string): boolean {
+  if (!/\.ts$/.test(file)) return file.endsWith(".mts");
+  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+    const pkg = path.join(dir, "package.json");
+    if (fs.existsSync(pkg)) {
+      try {
+        return (JSON.parse(fs.readFileSync(pkg, "utf8")) as { type?: string }).type === "module";
+      } catch {
+        return false;
+      }
+    }
+    if (dir === path.dirname(dir)) return false;
+  }
+}
+
+/**
+ * Lets Node load the TypeScript of an ES module project ("type": "module"), as `typeorm-ts-node-esm` and
+ * `tsx` do: the loaders for `require` refuse it, and TypeORM reads such a project's entity globs with `import`.
+ */
+function registerEsModules(): boolean {
+  try {
+    register(pathToFileURL(projectRequire.resolve("ts-node/esm")), pathToFileURL(process.cwd() + path.sep));
+    return true;
+  } catch {
+    try {
+      (projectRequire("tsx/esm/api") as { register(): unknown }).register();
+      projectRequire("tsx/cjs");
+      return true;
+    } catch {
+      return false; // neither is there, or in a version without it
+    }
+  }
+}
+
 /** Same lookup rule as the TypeORM CLI: any exported DataSource instance, or the module itself. */
 async function loadDataSource(file: string): Promise<DataSource> {
   const full = path.resolve(process.cwd(), file);
-  if (/\.(c|m)?ts$/.test(full)) {
+  const esm = isEsModule(full) && registerEsModules();
+  if (!esm && /\.(c|m)?ts$/.test(full)) {
     // Prefer ts-node: it honours emitDecoratorMetadata, which TypeORM relies on to infer column types.
     try {
       projectRequire("ts-node/register");
@@ -152,7 +191,7 @@ async function loadDataSource(file: string): Promise<DataSource> {
   let mod: Record<string, unknown>;
   try {
     try {
-      mod = require(full);
+      mod = esm ? await import(pathToFileURL(full).href) : require(full);
     } catch (e) {
       if ((e as { code?: string }).code !== "ERR_REQUIRE_ESM") throw e;
       mod = await import(pathToFileURL(full).href);

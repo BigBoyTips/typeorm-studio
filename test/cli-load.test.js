@@ -43,3 +43,25 @@ test("data-source files that can't be loaded get a one-line reason", { skip }, (
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a TypeScript data source of an ES module project loads, with its entity globs", { skip }, () => {
+  // inside this package, so that its tsx and typeorm are found
+  const dir = fs.mkdtempSync(path.join(__dirname, "esm-"));
+  try {
+    const put = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+    put("package.json", '{ "type": "module" }');
+    put("tsconfig.json", '{ "compilerOptions": { "module": "es2022", "target": "es2022", "moduleResolution": "node", "allowSyntheticDefaultImports": true, "skipLibCheck": true, "experimentalDecorators": true } }');
+    put("user.entity.ts", 'import { Column, Entity, PrimaryColumn } from "typeorm";\n@Entity()\nexport class User {\n  @PrimaryColumn("int") id!: number;\n  @Column("varchar") name!: string;\n}\n');
+    put("data-source.ts", 'import path from "path";\nimport { fileURLToPath } from "url";\nimport { DataSource } from "typeorm";\nimport { User } from "./user.entity.js";\nconst here = path.dirname(fileURLToPath(import.meta.url));\nconst database: string = await Promise.resolve(":memory:");\nexport const AppDataSource = new DataSource({ type: "better-sqlite3", database, entities: [here + "/*.entity.ts"] });\nif (User.name !== "User") throw new Error("not loaded");\n');
+    put("wrong.ts", 'throw new Error("no luck");\n');
+    const file = path.join(dir, "data-source.ts");
+    // stops once Studio says that it is up
+    const script = `process.argv.splice(1, 1, ${JSON.stringify(CLI)}); const log = console.log; console.log = (...a) => { log(...a); process.exit(); }; require(${JSON.stringify(CLI)});`;
+    const load = (f) => spawnSync(process.execPath, ["-e", script, "-", "-d", f, "--no-token", "-p", "0"], { cwd: dir, encoding: "utf8", timeout: 30000 }); // tsx reads the tsconfig.json there
+    const r = load(file);
+    assert.match(r.stdout, /is up on http.*\(1 entities, better-sqlite3\)/, r.stderr);
+    assert.match(load(path.join(dir, "wrong.ts")).stderr, /Could not load .*wrong\.ts: no luck/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

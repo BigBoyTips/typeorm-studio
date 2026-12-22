@@ -471,6 +471,10 @@ All notable changes to this project are listed here. The format follows
 - **Very long text doesn't keep Studio busy.** Some patterns took minutes on a pasted number of a few thousand digits or
   a very long statement, and Studio answered nobody meanwhile. On SQL Server, opening a procedure that starts with 28
   comments and `CREATE/**/PROCEDURE` took seconds, and twice as long for each further comment.
+- **The CLI opens TypeScript data sources of ES module projects** (`"type": "module"`, as `typeorm init --module esm`
+  sets up), with ts-node or tsx, including entity globs, `import.meta` and top-level `await`. It stopped with "Invalid or
+  unexpected token" or "Cannot find module" before.
+- The package's types resolve with `moduleResolution: "bundler"` too, and the README's programmatic example compiles.
 
 ## [2.2.2] - 2026-12-20
 

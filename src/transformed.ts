@@ -1,5 +1,4 @@
-import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
-import { StudioError } from "./adapter";
+import { StudioError, type ColumnMetadata } from "./adapter";
 import { readMoment } from "./zone";
 
 /*

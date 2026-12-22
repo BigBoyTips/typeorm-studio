@@ -471,7 +471,7 @@ every start and keeps other programs and users on your machine out of Studio.
 `.ts` data sources load with `ts-node` when it is installed (it emits the
 decorator metadata TypeORM uses to infer column types), otherwise with `tsx`.
 With tsx, give columns explicit types and use `Relation<T>` for circular
-relations.
+relations. ES module projects (`"type": "module"`) work with both.
 
 ### Embedded in your own server (also shows your app's queries)
 
@@ -528,8 +528,11 @@ already checks the `Host` header.
 import { createStudioDispatcher } from "typeorm-studio";
 import { AppDataSource } from "./data-source";
 
+await AppDataSource.initialize();
 const studio = createStudioDispatcher(AppDataSource);
-const { result, queries } = await studio({ procedure: "query", table: "Post", pageIndex: 0, pageSize: 20 });
+const answer = await studio({ procedure: "query", table: "Post", pageIndex: 0, pageSize: 20 });
+if (answer.ok) console.log(answer.result, answer.queries);
+else console.error(answer.error.message);
 ```
 
 ## Security

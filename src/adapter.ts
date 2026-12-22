@@ -1,9 +1,7 @@
 import { ExactJson, readJson, sentJson, trimEndOf } from "./exact-json";
 import { isExactMoment, jsonArrayText, parsePgArray, pgMoment, quoteNumbers } from "./pg-array";
 import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTableForeignKey, DataSource, EntityManager, EntityMetadata, ObjectLiteral, QueryRunner, SelectQueryBuilder, WhereExpressionBuilder } from "typeorm";
-import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
 import { inShare } from "./share";
-import type { RelationMetadata } from "typeorm/metadata/RelationMetadata";
 import type {
   TableStructure,
   RowEstimates,
@@ -33,6 +31,10 @@ import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
 import { readTransformed } from "./transformed";
 import { dayStart, readMoment } from "./zone";
+
+// TypeORM's index doesn't name these two, and their own files aren't found with `moduleResolution: "bundler"`
+export type ColumnMetadata = EntityMetadata["columns"][number];
+type RelationMetadata = EntityMetadata["relations"][number];
 
 export class StudioError extends Error {
   constructor(message: string, public query?: string) {
