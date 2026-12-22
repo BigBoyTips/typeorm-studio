@@ -20,6 +20,7 @@ export class User {
   @PrimaryGeneratedColumn() id!: number;
   @Column({ type: "varchar", unique: true }) email!: string;
   @Column({ type: "varchar" }) name!: string;
+  @Column({ type: "varchar", nullable: true, select: false }) passwordHash!: string | null;
   @Column({ type: "simple-enum", enum: Role, default: Role.Reader }) role!: Role;
   @Column({ type: "boolean", default: true }) active!: boolean;
   @OneToOne(() => Profile, (p) => p.user, { nullable: true }) @JoinColumn() profile!: Relation<Profile> | null;

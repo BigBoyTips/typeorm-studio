@@ -134,6 +134,12 @@ edits and filters them as ObjectIds.
 - **Typed values**: booleans, JSON and column transformers appear as your
   entities see them. Timestamps are shown in your local time
   (`2026-12-10 09:38:05`), with the UTC value in the cell's tooltip.
+- **Masked columns**: values of columns the entity marks `select: false`, such
+  as password hashes, show as `••••••` in the grid, the row preview and tooltips,
+  so they aren't on screen by accident. The eye in the column header shows them
+  until you reload the page. This only covers the display: the values still reach
+  the browser, opening a cell's editor shows its value, and copies, exports and
+  the SQL view contain them.
 - **Errors stay visible**: a query that fails (for example a SQL filter naming
   a column that doesn't exist) shows its message in place of the rows, with
   buttons to remove the SQL filters, clear all filters, or retry, and the

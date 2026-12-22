@@ -354,6 +354,29 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.locator("#view-sql").isVisible(), "sql view restored");
   });
 
+  await step("select: false columns are masked until shown", async () => {
+    const cell = (r) => page.locator(`#grid td[data-r="${r}"][data-c="${ci}"]`);
+    await go("#table=user&view=table");
+    const ci = await page.evaluate(() => [...document.querySelectorAll("#grid thead th:not(.rowsel)")].findIndex((th) => th.querySelector(".name").textContent === "passwordHash"));
+    assert(ci >= 0, "column is there");
+    const leaks = () => page.evaluate(() => document.body.innerHTML.includes("example-hash"));
+    await cell(0).hover();
+    assert((await cell(0).innerText()).trim() === "••••••", await cell(0).innerText());
+    assert((await cell(1).innerText()).trim() === "NULL", "NULL is not a secret");
+    assert(!(await leaks()), "no value in the page, tooltip included");
+    await cell(0).click();
+    await page.waitForSelector('#rp-body .rp-field[data-col="passwordHash"]'); // opens once a double-click is ruled out
+    assert(!(await leaks()), "nor in the row preview");
+    await page.click('#row-panel [aria-label^="Close"]');
+    await page.click('#grid thead [data-act="reveal"]');
+    assert(/example-hash/.test(await cell(0).innerText()), "shown after the eye");
+    await page.click('#grid thead [data-act="reveal"]');
+    assert(!(await leaks()), "hidden again");
+    await go("#table=post&view=table&join=author.passwordHash");
+    assert(!(await leaks()) && (await page.locator('#grid thead th.joined [data-act="reveal"]').count()) === 1, "masked as a joined column too");
+    await go("#table=post&view=table&join=");
+  });
+
   await step("export downloads every matching row as CSV and JSON", async () => {
     await go("#table=post&view=table&search=hamilton&size=10");
     // earlier steps delete rows, so read the count rather than assuming the seed's
