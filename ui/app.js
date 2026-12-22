@@ -2000,6 +2000,15 @@
     S.focus = { r: Math.min(rows - 1, Math.max(0, S.focus.r + dr)), c: Math.min(cols - 1, Math.max(0, S.focus.c + dc)) };
     paintFocus();
   }
+  /** Ctrl/⌘+A: every loaded cell. The focus goes to the first cell, so the view goes back to the top-left. */
+  function selectAllCells() {
+    const rows = rowCount();
+    const cols = gridColumns().length;
+    if (!rows || !cols) return;
+    S.anchor = { r: rows - 1, c: cols - 1 };
+    S.focus = { r: 0, c: 0 };
+    paintFocus();
+  }
   function onGridKey(e) {
     if (S.view !== "table" || !T()) return;
     const mod = e.ctrlKey || e.metaKey;
@@ -2012,8 +2021,9 @@
     if (nav[k]) { e.preventDefault(); moveFocus(mod ? nav[k][0] * 99999 : nav[k][0], mod ? nav[k][1] * 99999 : nav[k][1], e.shiftKey); return; }
     if (k === "Home") { e.preventDefault(); moveFocus(mod ? -99999 : 0, -99999, e.shiftKey); return; }
     if (k === "End") { e.preventDefault(); moveFocus(mod ? 99999 : 0, 99999, e.shiftKey); return; }
-    if (k === "PageDown") { e.preventDefault(); moveFocus(15, 0); return; }
-    if (k === "PageUp") { e.preventDefault(); moveFocus(-15, 0); return; }
+    if (k === "PageDown") { e.preventDefault(); moveFocus(15, 0, e.shiftKey); return; }
+    if (k === "PageUp") { e.preventDefault(); moveFocus(-15, 0, e.shiftKey); return; }
+    if (mod && !e.shiftKey && !e.altKey && k.toLowerCase() === "a") { e.preventDefault(); selectAllCells(); return; }
     if (k === "Escape") { S.focus = null; S.anchor = null; paintFocus(); return; }
     if (!S.focus) return;
     const dr = rowAt(S.focus.r);
