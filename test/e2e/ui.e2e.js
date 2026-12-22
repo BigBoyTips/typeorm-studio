@@ -978,6 +978,31 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(n(await counter()) === n(before) + 1, `${before} → ${await counter()}`);
   });
 
+  await step("pasting copied rows (with a header) into a draft adds draft rows, not overwrites", async () => {
+    await go("#table=tag&view=table");
+    const n = (s) => Number(/of (\d+) rows/.exec(s)[1]);
+    const before = n(await counter());
+    const secondLabel = (await cell(1, await colIndex("label")).textContent()).trim();
+    await page.locator("#grid tbody td.rowsel").nth(0).click();
+    await page.locator("#grid tbody td.rowsel").nth(1).click();
+    await page.click("#copy-btn");
+    await page.locator("#menu .m-item", { hasText: "TSV" }).click();
+    await settle(200);
+    const tsv = await page.evaluate(() => navigator.clipboard.readText());
+    assert(tsv.split("\n").length === 3, JSON.stringify(tsv));
+    await page.locator("#grid tbody td.rowsel").nth(0).click();
+    await page.locator("#grid tbody td.rowsel").nth(1).click();
+    await page.click("#insert-btn");
+    await page.keyboard.press("ControlOrMeta+v");
+    assert(await page.locator("#grid tbody tr.new").count() === 2, "two drafts");
+    assert((await cell(0, await colIndex("id")).textContent()).trim() === "(default value)", "generated key skipped");
+    assert((await cell(1, await colIndex("label")).textContent()).trim() === secondLabel, "values by column name");
+    assert((await cell(2, await colIndex("label")).textContent()).trim() !== "label", "saved rows untouched");
+    await page.click("#save-btn");
+    await settle(700);
+    assert(n(await counter()) === before + 2, `${before} → ${await counter()}`);
+  });
+
   await step("import CSV and JSON files as draft rows", async () => {
     await go("#table=tag&view=table");
     const before = Number(/of (\d+) rows/.exec(await counter())[1]);

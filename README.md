@@ -121,7 +121,7 @@ edits and filters them as ObjectIds.
   between cells. Tab moves out of the grid (inside an open editor it saves and
   moves to the next cell). Typing or Enter starts an edit, Space flips true/false,
   Delete sets NULL, and Shift+arrows select a range. **Ctrl/⌘+C** and
-  **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets.
+  **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets. Paste
 - **Cell menu**: right-click a cell (or press Shift+F10 or the menu key) to
   keep only the rows with that value, or leave them out; for an empty cell, to
   keep only the rows where it is null or not null. The menu also copies the
@@ -129,6 +129,8 @@ edits and filters them as ObjectIds.
   NULL and opens the row a foreign key points to. Dates, JSON and binary values
   aren't offered for = filters, because an exact match on them is unreliable.
   Shift+right-click still opens the browser's own menu.
+  several lines into an inserted row to add one new row per line; a header line
+  maps values to columns by name.
 - **Rows**: click the left gutter (a checkbox appears on hover) to select a
   row; Shift+click selects a range.
 - **Fit columns**: the **Fit** button sizes every column to its header and the
