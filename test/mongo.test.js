@@ -198,7 +198,10 @@ test("in / is null / ObjectId equality", { skip }, async () => {
 test("full-table search covers text, enum, array and (for numeric needles) number fields", { skip }, async () => {
   assert.equal((await q({ search: "book 2" })).filteredRowCount, 11);
   assert.equal((await q({ search: "MANUAL" })).filteredRowCount, 10);
-  assert.equal((await q({ search: "290" })).filteredRowCount, 1);
+  // an _id is found too, and ids made one after the other share most of their digits: "290" can be among them
+  const has290 = (await q()).rows.filter((r) => r.pages === 290 || String(r._id).includes("290"));
+  assert.ok(has290.some((r) => r.pages === 290));
+  assert.equal((await q({ search: "290" })).filteredRowCount, has290.length);
 });
 
 test("raw filter clause takes a Mongo query document; server-side JS is refused", { skip }, async () => {
