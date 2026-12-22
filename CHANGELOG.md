@@ -394,6 +394,10 @@ All notable changes to this project are listed here. The format follows
   one query, which is also much faster: 0.4 s instead of 10 s for 100,000 rows on PostgreSQL. The API's `query` takes an `offset`.
 - **Infinite scroll keeps your place** after a save, an undo or a delete; it went back to the first page.
   Rows are counted again when there are more than were counted before ("25 of 4 rows").
+- **Deleting rows threw away unsaved edits in other rows**, without a word. Only what was staged for
+  the deleted rows goes now. Clearing the search (Escape or its button) did the same and now asks
+  first, and Cancel at "Discard them?" leaves the filter bar as it was.
+- An export that finished after you had opened another table held only the columns both tables have.
 
 ## [2.2.2] - 2026-12-20
 

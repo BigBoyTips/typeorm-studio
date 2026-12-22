@@ -1535,7 +1535,7 @@
     // when the note is actually shown (then the grid is empty and the layout is cheap).
     if (hidden) return;
     const showDeletedBtn = () => (canHideDeleted() && !showsDeleted() ? el("button", { class: "btn", onclick: () => setShowDeleted(true) }, "Show soft-deleted rows") : "");
-    const clearAll = () => { S.pills = []; S.search = ""; syncSearchUi(); applyPills(); };
+    const clearAll = () => { if (!confirmDiscard()) return; resetPending(); S.pills = []; S.search = ""; syncSearchUi(); applyPills(); };
     note.style.setProperty("--wrap-w", $("#grid-wrap").clientWidth + "px");
     if (S.loadError) {
       note.replaceChildren(el("div", { class: "err-card", role: "alert" },
@@ -3545,18 +3545,21 @@
     const t = T();
     const btn = $("#export-btn");
     btn.disabled = true;
+    // now: another table may be open by the time the rows are here
+    const names = visibleOnly ? visibleDataColumns() : dataColumns().map((c) => c.name);
+    const unsaved = hasPending();
     try {
       const joins = joinKeys();
       const r = await call("export", { table: t.id, withDeleted: showsDeleted() || undefined, sortOrder: S.sort, filter: S.filter, search: S.search || undefined, joins: joins.length ? joins : undefined });
       if (format !== "json") jsonAsText(t, r.rows);
-      const cols = (visibleOnly ? visibleDataColumns() : dataColumns().map((c) => c.name)).filter((c) => r.columns.includes(c));
+      const cols = names.filter((c) => r.columns.includes(c));
       const objs = r.rows.map((row) => Object.fromEntries(cols.map((c) => [c, row[c] ?? null])));
       if (format === "json") download(`${t.tableName}.json`, stringifyExact(objs.map((o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, isSentJson(v) ? exactValue(v) : v]))), 2), "application/json");
       // Excel reads a CSV without a byte-order mark in the system's legacy code page, which garbles é, ß, 日本…
       else if (format === "excel") download(`${t.tableName}.csv`, "\uFEFF" + toCsv(cols, objs, true), "text/csv;charset=utf-8");
       else download(`${t.tableName}.csv`, toCsv(cols, objs, true), "text/csv");
       if (r.truncated) toast(`Exported the first ${r.rows.length.toLocaleString()} of ${r.total.toLocaleString()} rows, the export limit. Add filters to export the rest.`, true);
-      else toast(`Exported ${plural(r.rows.length, "row")}${visibleOnly ? ` × ${plural(cols.length, "column")}` : ""} as ${format === "excel" ? "CSV for Excel" : format.toUpperCase()}${hasPending() ? " (unsaved edits not included)" : ""}`);
+      else toast(`Exported ${plural(r.rows.length, "row")}${visibleOnly ? ` × ${plural(cols.length, "column")}` : ""} as ${format === "excel" ? "CSV for Excel" : format.toUpperCase()}${unsaved ? " (unsaved edits not included)" : ""}`);
     } catch (e) {
       toast(e.message, true);
     } finally {
@@ -3713,7 +3716,9 @@
       go.disabled = true;
       try {
         const rows = await sampleRows(t, n, nullable.checked);
+        if (T() !== t) return; // another table was opened meanwhile
         closeFloating();
+        checkpoint();
         S.newRows.unshift(...rows);
         S.focus = { r: 0, c: 0 };
         render();
@@ -3982,14 +3987,25 @@
     if (isReadOnly() || waitForSave()) return;
     const n = S.selected.size;
     if (!n || !confirm(`Delete ${plural(n, "row")} from ${T().tableName}? This cannot be undone.`)) return;
+    const table = S.table;
+    const rows = [...S.selected].map((ri) => S.rows[ri]);
+    saving = true;
     try {
-      const r = await call("delete", { table: S.table, rows: [...S.selected].map((ri) => pkOf(S.rows[ri])) });
+      const r = await call("delete", { table, rows: rows.map(pkOf) });
       toast(`Deleted ${plural(r.affected, "row")}`);
       refreshRowSizes();
-      resetPending();
+      if (S.table !== table) return;
+      // only what was staged for these rows goes with them
+      const gone = new Set(rows.map(placeKey));
+      for (const ri of [...S.edits.keys()]) if (gone.has(placeKey(S.rows[ri]))) S.edits.delete(ri);
+      for (const ri of [...S.selected]) if (gone.has(placeKey(S.rows[ri]))) S.selected.delete(ri);
+      undoStack.length = redoStack.length = 0;
+      S.focus = S.anchor = null;
       await load({ keep: true });
     } catch (e) {
       toast(e.message, true);
+    } finally {
+      saving = false;
     }
   }
 
@@ -4285,7 +4301,14 @@
     $("#filter-btn").setAttribute("aria-label", n ? `Add filter, ${plural(n, "filter")} applied` : "Add filter");
   }
   function applyPills() {
-    if (!confirmDiscard()) return;
+    if (!confirmDiscard()) {
+      // the rows stay as they are, and so do the filters on them; what is still being typed stays too
+      const now = S.pills;
+      pillsFromFilter();
+      const on = S.pills;
+      S.pills = [...on.map((f) => now.find((p) => p.id === f.id && p.dirty) || f), ...now.filter((p) => !on.some((f) => f.id === p.id))];
+      return renderFilterBar();
+    }
     // a pill is applied once it is complete; an empty value only makes sense for text columns
     const complete = (p) => {
       if (p.kind === "SqlFilter") return !!p.sql.trim();
@@ -6539,9 +6562,14 @@
       $("#search-btn").onclick();
       $("#search").select();
     });
-    const runSearch = debounce(() => { if (!T() || !confirmDiscard()) return; S.search = $("#search").value; S.page = 0; resetPending(); writeHash(); load(); }, 300);
+    const runSearch = debounce(() => {
+      if (!T()) return;
+      if (saving) return runSearch(); // in a moment
+      if (!confirmDiscard()) return syncSearchUi(); // the rows shown are those of the search before
+      S.search = $("#search").value; S.page = 0; resetPending(); writeHash(); load();
+    }, 300);
     $("#search").addEventListener("input", runSearch);
-    const clearSearch = () => { $("#search").value = ""; if (S.search) { S.search = ""; S.page = 0; resetPending(); writeHash(); load(); } syncSearchUi(); };
+    const clearSearch = () => { if (S.search && !confirmDiscard()) return syncSearchUi(); $("#search").value = ""; if (S.search) { S.search = ""; S.page = 0; resetPending(); writeHash(); load(); } syncSearchUi(); };
     $("#search-clear").onclick = clearSearch;
     $("#search").addEventListener("keydown", (e) => { if (e.key === "Escape") clearSearch(); });
     $("#filter-btn").onclick = openFilterMenu;
