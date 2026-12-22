@@ -90,6 +90,9 @@ All notable changes to this project are listed here. The format follows
 - API replies of 16 KiB or more (pages of rows, exports, large SQL results) are
   gzipped when the browser accepts it, often 5–10× smaller on the wire. That makes
   a difference when the studio is reached over a network or an SSH tunnel.
+- **Auto-refresh** for tables: the clock button in the toolbar reloads the rows
+  every 5 s to 1 min and shows the interval while it runs. It waits while you
+  edit, have rows selected or the tab is hidden, and it always starts off.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
