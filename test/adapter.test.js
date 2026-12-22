@@ -3,7 +3,7 @@ require("reflect-metadata");
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { DataSource, EntitySchema } = require("typeorm");
-const { createStudioDispatcher } = require("../dist");
+const { createStudioDispatcher, RUN_MAX_ROWS } = require("../dist");
 const { splitStatements } = require("../dist/adapter");
 
 // TEST_DB=postgres|mysql|mariadb|mssql runs the same suite against a live server (see CONTRIBUTING.md, "Tests").
@@ -13,7 +13,7 @@ const CONNECTIONS = {
   sqlite: { type: "better-sqlite3", database: ":memory:" },
   postgres: { type: "postgres", url: process.env.PG_URL || "postgres://postgres@127.0.0.1:5433/studio" },
   mysql: { type: "mysql", url: process.env.MYSQL_URL || "mysql://studio:studio@127.0.0.1:3307/studio" },
-  mariadb: { type: "mariadb", url: process.env.MARIADB_URL || process.env.MYSQL_URL || "mysql://studio:studio@127.0.0.1:3307/studio" },
+  mariadb: { type: "mariadb", url: process.env.MARIADB_URL || "mysql://studio:studio@127.0.0.1:3308/studio" },
   mssql: (() => {
     // TypeORM's mssql driver takes no `url`, so split it here.
     const u = new URL(process.env.MSSQL_URL || "mssql://sa:Studio_Pass1@127.0.0.1:14330/studio");
@@ -833,6 +833,187 @@ test("database objects", async (t) => {
     // what TypeORM made for the entities, and extensions
     const ours = (o) => o.type !== "extension" && !/_(seq|enum)$/.test(o.name);
 
+    await t.test("run: arguments, defaults, output parameters and result sets", { skip: DB === "sqlite" }, async () => {
+      const run = async (type, name, args, signature) => call({ procedure: "db-object-run", type, id: find(type, name, signature).id, args });
+      const v = (value) => ({ value });
+      const def = { useDefault: true };
+      const one = (r) => Number(Object.values(r.sets[0][0])[0]);
+      const addPages = DB === "postgres" ? "(a integer, b integer)" : undefined;
+      assert.equal(one(await run("function", "add_pages", [v("3"), v("4")], addPages)), 7);
+      assert.equal(Object.values((await run("function", "add_pages", [v("3"), v(null)], addPages)).sets[0][0])[0], null);
+      // values are bound, so SQL in them is only text
+      await assert.rejects(run("function", "add_pages", [v("1); DROP TABLE book; --"), v("1")], addPages).then((r) => { if (one(r) === 2) throw new Error("read as 1"); }));
+      assert.ok((await call({ procedure: "count", tables: ["Book"] })).Book > 0);
+
+      const closed = await run("procedure", "close_book", [v("1"), v(null)]);
+      if (DB === "postgres") assert.deepEqual([closed.sets, closed.out], [[], [{ name: "done", value: true }]], "OUT values are output parameters");
+      else {
+        const [done, ...others] = closed.out;
+        assert.deepEqual([done.name, String(done.value), others.length], DB === "mssql" ? ["@done", "yes", 0] : ["done", "1", 0]);
+      }
+
+      await assert.rejects(run("function", "add_pages", [v("3")], addPages), /Expected 2 arguments/);
+      for (const bad of [v(3), {}, null, { useDefault: "yes" }]) await assert.rejects(run("function", "add_pages", [bad, v("1")], addPages), /needs a text value/);
+      await assert.rejects(call({ procedure: "db-object-run", type: "view", id: find("view", spec.view).id, args: [] }), /can't run/);
+      const ro = createStudioDispatcher(ds, { readOnly: true });
+      assert.match((await ro({ procedure: "db-object-run", type: "procedure", id: find("procedure", "close_book").id, args: [v("1"), v(null)] })).error.message, /read-only/);
+
+      if (DB === "postgres") {
+        assert.equal(one(await run("function", "add_pages", [v("3"), def], addPages)), 5, "default");
+        await assert.rejects(run("function", "add_pages", [def, v("1")], addPages), /has no default/);
+        await assert.rejects(run("function", "touch", []), /can't run/);
+      } else if (DB !== "mssql") await assert.rejects(run("function", "add_pages", [v("3"), def]), /has no default/);
+
+      const create = {
+        postgres: ["CREATE FUNCTION many(a integer DEFAULT 1, \"B c\" text DEFAULT 'x', VARIADIC rest integer[] DEFAULT '{}') RETURNS TABLE(x integer, y text, z integer) LANGUAGE sql AS $$ SELECT a, \"B c\", cardinality(rest) $$"],
+        mssql: ["CREATE PROCEDURE many @a int = 5, @b nvarchar(10) = N'x', @c int OUTPUT AS BEGIN SELECT @a AS a, @b AS b; SELECT 1 AS n UNION ALL SELECT 2; SET @c = @c + 1; RETURN 7; END"],
+      }[DB] || ["CREATE PROCEDURE many(IN a INT, INOUT c INT) BEGIN SELECT a; SELECT 1 AS n UNION ALL SELECT 2; SET c = c + 1; END"];
+      const type = DB === "postgres" ? "function" : "procedure";
+      await ds.query(create[0]);
+      try {
+        const d = await fresh(type, "many");
+        const go = (args) => call({ procedure: "db-object-run", type, id: d.id, args });
+        if (DB === "postgres") {
+          assert.deepEqual((await go([def, v("né'e"), def, v(null), v(null), v(null)])).sets, [[{ x: 1, y: "né'e", z: 0 }]]);
+          assert.deepEqual((await go([v("2"), def, v("{1,2,3}"), v(null), v(null), v(null)])).sets, [[{ x: 2, y: "x", z: 3 }]]);
+        } else if (DB === "mssql") {
+          const r = await go([def, v("né'e"), v("41")]);
+          assert.deepEqual(r.sets, [[{ a: 5, b: "né'e" }], [{ n: 1 }, { n: 2 }]]);
+          assert.deepEqual(r.out, [{ name: "@c", value: 42 }, { name: "Return code", value: 7 }]);
+          await assert.rejects(go([def, def, def]), /@c/, "an argument without a default can't be left out");
+        } else {
+          const r = await go([v("3"), v("41")]);
+          assert.deepEqual(r.sets.map((s) => s.map((x) => Object.entries(x).map(([k, n]) => [k, Number(n)]))), [[[["a", 3]]], [[["n", 1]], [["n", 2]]]]);
+          assert.deepEqual(r.out.map((o) => [o.name, Number(o.value)]), [["c", 42]]); // a variable's integer comes back as text
+        }
+      } finally {
+        await ds.query(`DROP ${type.toUpperCase()} many`);
+      }
+    });
+
+    await t.test("run: row limit, rollback, cancel, timeout, messages and call statements", { skip: DB === "sqlite" }, async () => {
+      const v = (value) => ({ value });
+      const def = { useDefault: true };
+      const pages = async () => Number((await ds.query(`SELECT pages FROM book WHERE id = 1`))[0].pages);
+      const setup = {
+        postgres: [
+          "CREATE FUNCTION studio_rows(n integer) RETURNS SETOF integer LANGUAGE sql AS $$ SELECT generate_series(1, n) $$",
+          "CREATE FUNCTION studio_bump(n integer) RETURNS integer LANGUAGE sql AS $$ UPDATE book SET pages = pages + n WHERE id <= 2 RETURNING 1 $$",
+          "CREATE PROCEDURE studio_bump_p(n integer) LANGUAGE sql AS $$ UPDATE book SET pages = pages + n WHERE id = 1 $$",
+          "CREATE PROCEDURE studio_wait() LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(30); END $$",
+          "CREATE PROCEDURE studio_say() LANGUAGE plpgsql AS $$ BEGIN RAISE NOTICE 'hello %', 1; END $$",
+          "CREATE FUNCTION studio_echo(s text) RETURNS text IMMUTABLE LANGUAGE sql AS $$ SELECT s $$",
+        ],
+        mssql: [
+          "CREATE FUNCTION studio_rows(@n int) RETURNS TABLE AS RETURN SELECT TOP (@n) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS i FROM sys.all_objects a CROSS JOIN sys.all_objects b",
+          "CREATE PROCEDURE studio_bump_p @n int AS UPDATE book SET pages = pages + @n WHERE id = 1",
+          "CREATE PROCEDURE studio_commit AS BEGIN UPDATE book SET pages = pages WHERE id = 1; COMMIT; END",
+          "CREATE PROCEDURE studio_wait AS WAITFOR DELAY '00:00:30'",
+          "CREATE PROCEDURE studio_say AS BEGIN PRINT 'hello 1'; RAISERROR('careful', 10, 1); END",
+          "CREATE FUNCTION studio_echo(@s nvarchar(50)) RETURNS nvarchar(50) AS BEGIN RETURN @s END",
+        ],
+      }[DB] || [
+        "CREATE PROCEDURE studio_rows(IN n INT) BEGIN WITH d AS (SELECT 0 AS x UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) SELECT a.x + b.x * 10 + c.x * 100 + e.x * 1000 AS i FROM d a, d b, d c, d e WHERE a.x + b.x * 10 + c.x * 100 + e.x * 1000 < n; END",
+        "CREATE PROCEDURE studio_bump_p(IN n INT) UPDATE book SET pages = pages + n WHERE id = 1",
+        "CREATE PROCEDURE studio_wait() UPDATE book SET pages = pages WHERE id = 1",
+        "CREATE PROCEDURE studio_say() SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT = 'hello 1'",
+        "CREATE FUNCTION studio_echo(s VARCHAR(50)) RETURNS VARCHAR(50) DETERMINISTIC RETURN s",
+      ];
+      const routines = setup.map((sql) => [/CREATE (\w+) (\w+)/.exec(sql)[1].toLowerCase(), /CREATE \w+ (\w+)/.exec(sql)[1]]);
+      for (const sql of setup) await ds.query(sql);
+      try {
+        const id = async (type, name) => (await named(type, name)).id;
+        const run = async (type, name, args, extra = {}) => call({ procedure: "db-object-run", type, id: await id(type, name), args, ...extra });
+        const rowsType = DB === "mysql" || DB === "mariadb" ? "procedure" : "function";
+
+        // at most RUN_MAX_ROWS rows per set, and a flag where there were more
+        const many = await run(rowsType, "studio_rows", [v("1500")]);
+        assert.equal(many.sets[0].length, RUN_MAX_ROWS);
+        assert.deepEqual(many.truncated, [true]);
+        const few = await run(rowsType, "studio_rows", [v("5")]);
+        assert.deepEqual([few.sets[0].length, few.truncated], [5, [false]]);
+
+        // what may change data, and what can be rolled back
+        const bump = await fresh("procedure", "studio_bump_p");
+        assert.deepEqual([bump.changesData, bump.canRollback], [true, DB === "postgres" || DB === "mssql"]);
+        const echo = await fresh("function", "studio_echo");
+        assert.equal(echo.changesData, DB === "mysql" || DB === "mariadb", "MySQL doesn't enforce what a function declares");
+
+        const start = await pages();
+        if (bump.canRollback) {
+          const r = await run("procedure", "studio_bump_p", [v("5")], { rollback: true });
+          assert.equal(r.rolledBack, true);
+          if (DB === "postgres") assert.equal(r.affected, 1, "counted within the transaction");
+          assert.equal(await pages(), start, "rolled back");
+        } else {
+          await assert.rejects(run("procedure", "studio_bump_p", [v("5")], { rollback: true }), /can't roll back/);
+        }
+        const kept = await run("procedure", "studio_bump_p", [v("5")]);
+        assert.equal(kept.rolledBack, false);
+        assert.equal(await pages(), start + 5, "kept");
+        await run("procedure", "studio_bump_p", [v("-5")]);
+        if (DB === "postgres") {
+          const f = await run("function", "studio_bump", [v("1")]);
+          assert.equal(f.affected, 2, "a function's changes are counted");
+          await run("function", "studio_bump", [v("-1")]);
+        }
+        if (DB === "mssql") {
+          await assert.rejects(run("procedure", "studio_commit", [], { rollback: true }), /ended Studio's transaction/);
+        }
+
+        // cancel and time out: the database is asked to stop the statement
+        let holder = null;
+        if (DB === "mysql" || DB === "mariadb") {
+          // a row lock to wait on: KILL QUERY lets an interrupted SLEEP return without an error
+          holder = ds.createQueryRunner();
+          await holder.connect();
+          await holder.startTransaction();
+          await holder.query("SELECT id FROM book WHERE id = 1 FOR UPDATE");
+        }
+        try {
+          const started = Date.now();
+          const going = run("procedure", "studio_wait", [], { runId: "r1" });
+          await new Promise((r) => setTimeout(r, 500));
+          await assert.rejects(run("procedure", "studio_wait", [], { runId: "r1" }), /already going/);
+          assert.deepEqual(await call({ procedure: "db-object-run-cancel", runId: "r1" }), { cancelled: true });
+          await assert.rejects(going, (e) => e.message === "Cancelled. What it changed before it stopped may have been kept.");
+          assert.ok(Date.now() - started < 10_000, "stopped well before it would have ended");
+          assert.deepEqual(await call({ procedure: "db-object-run-cancel", runId: "r1" }), { cancelled: false }, "the run is gone");
+
+          const limited = createStudioDispatcher(ds, { runTimeoutMs: 400 });
+          const r = await limited({ procedure: "db-object-run", type: "procedure", id: await id("procedure", "studio_wait"), args: [] });
+          assert.match(r.error.message, /^Stopped after 0\.4 s\./);
+        } finally {
+          if (holder) {
+            await holder.rollbackTransaction();
+            await holder.release();
+          }
+        }
+
+        // what the routine reported
+        const said = await run("procedure", "studio_say", []);
+        assert.deepEqual(said.messages, { postgres: ["hello 1"], mssql: ["hello 1", "careful"] }[DB] || ["Warning: hello 1"]);
+
+        // a call statement with the values typed in, which runs as written
+        const echoed = async (text) => {
+          const { sql } = await call({ procedure: "db-object-call", type: "function", id: echo.id, args: [v(text)] });
+          assert.ok(sql.includes(DB === "mssql" ? "N'" : "'"), sql);
+          return Object.values((await call({ procedure: "raw", sql })).rows[0])[0];
+        };
+        for (const text of ["it's", "back\\slash \\' and \\n", "né"]) assert.equal(await echoed(text), text);
+        const add = find("function", "add_pages", DB === "postgres" ? "(a integer, b integer)" : undefined);
+        const sum = async (args) => Number(Object.values((await call({ procedure: "raw", sql: (await call({ procedure: "db-object-call", type: "function", id: add.id, args })).sql })).rows[0])[0]);
+        assert.equal(await sum([v("3"), v("4")]), 7);
+        if (DB === "postgres") assert.equal(await sum([v("3"), def]), 5, "the default is written out");
+        const closeBook = (await call({ procedure: "db-object-call", type: "procedure", id: find("procedure", "close_book").id, args: [v("1"), v(DB === "postgres" ? "false" : DB === "mssql" ? "no" : null)] })).sql;
+        assert.ok(!/NULL/.test(closeBook.split("\n").find((l) => /1/.test(l)) ?? ""), closeBook);
+        await call({ procedure: "raw", sql: closeBook });
+        await assert.rejects(call({ procedure: "db-object-call", type: "function", id: add.id, args: [v("1")] }), /Expected 2 arguments/);
+      } finally {
+        for (const [type, name] of routines.reverse()) await ds.query(`DROP ${type.toUpperCase()} ${name}`);
+      }
+    });
+
     await t.test("create, edit and drop a view", async () => {
       assert.ok(list.templates.view && list.templates.trigger);
       await save("view", "-- new\nCREATE VIEW short_books AS SELECT id FROM book WHERE pages < 50");
@@ -868,6 +1049,64 @@ test("database objects", async (t) => {
       }
       assert.ok(edited >= 2);
       assert.equal((await objects()).filter(ours).length, before.length, "nothing left behind");
+    });
+
+    await t.test("SQL Server: an edit keeps QUOTED_IDENTIFIER and ANSI_NULLS", { skip: DB !== "mssql" }, async () => {
+      const settings = async () => (await ds.query("SELECT uses_quoted_identifier AS q, uses_ansi_nulls AS n FROM sys.sql_modules WHERE object_id = OBJECT_ID('old_style')"))[0];
+      // "text" is a string and NULL = NULL is true only with both settings off
+      const body = `CREATE PROCEDURE old_style AS SELECT "it's old" AS word, CASE WHEN NULL = NULL THEN 1 ELSE 0 END AS same`;
+      for (const [flag, on] of [["OFF", false], ["ON", true]]) {
+        const sql = on ? "CREATE PROCEDURE old_style AS SELECT 1 AS word" : body;
+        await ds.query(`SET QUOTED_IDENTIFIER ${flag}; SET ANSI_NULLS ${flag}; DECLARE @s nvarchar(max) = @0; EXEC sys.sp_executesql @s`, [sql]);
+        try {
+          assert.deepEqual(await settings(), { q: on, n: on });
+          const d = await fresh("procedure", "old_style");
+          assert.equal(prop(d, "QUOTED_IDENTIFIER"), on ? undefined : "off");
+          await save("procedure", `${d.edit.sql} -- ${"long ".repeat(2000)}`, { id: d.id });
+          assert.deepEqual(await settings(), { q: on, n: on });
+          if (!on) assert.deepEqual(await ds.query("EXEC old_style"), [{ word: "it's old", same: 1 }]);
+        } finally {
+          await ds.query("DROP PROCEDURE old_style");
+        }
+      }
+      const [{ q, n }] = await ds.query("SELECT SESSIONPROPERTY('QUOTED_IDENTIFIER') AS q, SESSIONPROPERTY('ANSI_NULLS') AS n");
+      assert.deepEqual([q, n], [1, 1], "the app's connections keep their settings");
+    });
+
+    await t.test("MySQL and MariaDB: an edit keeps sql_mode and an event's time zone", { skip: DB !== "mysql" && DB !== "mariadb" }, async () => {
+      const mode = "ANSI_QUOTES,PIPES_AS_CONCAT";
+      const runner = ds.createQueryRunner();
+      await runner.connect();
+      const [old] = await runner.query("SELECT @@SESSION.sql_mode AS m, @@SESSION.time_zone AS z");
+      const names = [["function", "old_style"], ["trigger", "old_trigger"], ["event", "old_event"]];
+      try {
+        await runner.query("SET SESSION sql_mode = ?, SESSION time_zone = '+07:00'", [mode]);
+        await runner.query(`CREATE FUNCTION old_style(a VARCHAR(9), b VARCHAR(9)) RETURNS VARCHAR(20) DETERMINISTIC RETURN "a" || "b"`);
+        await runner.query(`CREATE TRIGGER old_trigger BEFORE INSERT ON book FOR EACH ROW SET NEW."title" = NEW.title || ''`);
+        await runner.query(`CREATE EVENT old_event ON SCHEDULE EVERY 1 DAY DISABLE DO DELETE FROM "book" WHERE id = 0`);
+      } finally {
+        await runner.query("SET SESSION sql_mode = ?, SESSION time_zone = ?", [old.m, old.z]);
+        await runner.release();
+      }
+      try {
+        for (const [type, name] of names) {
+          const before = await fresh(type, name);
+          assert.equal(prop(before, "SQL mode").replace(/\s/g, "").split(",").sort().join(), mode.split(",").sort().join(), type);
+          await save(type, before.edit.sql, { id: before.id, base: before.edit.sql });
+          const after = await fresh(type, name);
+          assert.equal(prop(after, "SQL mode"), prop(before, "SQL mode"), type);
+          assert.equal(after.definition, before.definition);
+          if (type === "event") assert.equal(prop(after, "Time zone"), "+07:00");
+          await assert.rejects(save(type, `${after.edit.sql} !! broken`, { id: after.id }), undefined, type);
+          assert.equal(prop(await fresh(type, name), "SQL mode"), prop(before, "SQL mode"), `${type} restored`);
+        }
+        assert.equal((await ds.query("SELECT old_style('x', 'y') AS v"))[0].v, "xy");
+        // every pooled connection, as edits may have used any of them
+        const sessions = await Promise.all(Array.from({ length: 10 }, () => ds.query("SELECT @@SESSION.sql_mode AS m, @@SESSION.time_zone AS z, SLEEP(0.05) AS s")));
+        for (const [s] of sessions) assert.deepEqual([s.m, s.z], [old.m, old.z], "the app's connections keep their settings");
+      } finally {
+        for (const [type, name] of names) await ds.query(`DROP ${type.toUpperCase()} IF EXISTS ${name}`);
+      }
     });
 
     await t.test("suggested ALTER statements work", { skip: DB === "sqlite" || DB === "mysql" }, async () => {

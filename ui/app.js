@@ -99,7 +99,7 @@
   /* API (every call is logged for the Console view)                  */
   /* ================================================================ */
   // Like Prisma Studio, the Console shows data operations; the background drift check is left out.
-  const LOGGED = new Set(["introspect", "query", "export", "insert", "update", "delete", "raw", "db-objects", "db-object", "db-object-save", "db-object-drop"]);
+  const LOGGED = new Set(["introspect", "query", "export", "insert", "update", "delete", "raw", "db-objects", "db-object", "db-object-save", "db-object-run", "db-object-drop"]);
   async function call(procedure, payload = {}) {
     let body;
     try {
@@ -3054,10 +3054,12 @@
         el("div", { class: "ob-actions" },
           source ? el("button", { class: "btn", type: "button", id: "ob-copy", onclick: copy }, ico("copy"), "Copy") : null,
           source && S.caps.sqlEditor ? el("button", { class: "btn", type: "button", id: "ob-sql", title: "Open the definition in the SQL view", onclick: () => openSqlWith(source) }, ico("code"), "Open in SQL") : null,
-          d.callSql && S.caps.sqlEditor ? el("button", { class: "btn", type: "button", id: "ob-call", title: "Write a statement that runs it in the SQL view. Nothing runs until you press Run SQL.", onclick: () => openSqlWith(d.callSql) }, ico("play"), "Insert call") : null,
+          canEdit && d.callSql ? el("button", { class: "btn primary", type: "button", id: "ob-run", "aria-expanded": "false", "aria-controls": "ob-run-box", onclick: toggleRunForm }, ico("play"), "Run…") : null,
+          d.callSql && S.caps.sqlEditor ? el("button", { class: "btn", type: "button", id: "ob-call", title: "Write a statement that runs it in the SQL view, with the values of the Run form. Nothing runs until you press Run SQL.", onclick: () => insertCall(d) }, ico("code"), "Insert call") : null,
           canEdit && d.edit ? el("button", { class: "btn", type: "button", id: "ob-edit", onclick: editObject }, ico("edit"), "Edit") : null,
           canEdit ? el("button", { class: "btn ob-drop", type: "button", id: "ob-drop", "aria-haspopup": "dialog", onclick: openDropObject }, "Drop…") : null)),
       el("div", { class: "ob-scroll" },
+        el("div", { id: "ob-run-box", class: "hidden" }),
         d.parameters.length || d.returns ? section("Parameters",
           el("ul", { class: "ep-cols" },
             d.parameters.map((p) => el("li", { class: "ob-param" },
@@ -3071,6 +3073,157 @@
         return [el("dt", { text: p.label }), el("dd", { text: date ? localStamp(date) : p.value, title: date ? `${p.value} (UTC)` : null })];
       }))) : null));
     if (source) objectEditor(host, source, { readOnly: true }).then((ed) => { if (ed && O.detail === d && !O.form) O.editor = ed; });
+  }
+
+  /* ---------- run a procedure or function ---------- */
+  function toggleRunForm() {
+    const box = $("#ob-run-box");
+    const open = box.classList.toggle("hidden") === false;
+    $("#ob-run").setAttribute("aria-expanded", String(open));
+    if (!open) return;
+    if (!box.firstChild) buildRunForm(box, O.detail);
+    box.parentElement.scrollTo(0, 0);
+    (box.querySelector("input") || box.querySelector(".btn")).focus();
+  }
+  /** A routine's last arguments are kept per browser, by name: an id can change when it is recreated. */
+  const runKey = (d) => `${d.type}:${d.schema || ""}.${d.name}${d.signature || ""}`;
+  /** What is wrong with a typed argument for its type ("" when it looks fine: the database has the last word). */
+  function argumentProblem(type, raw) {
+    const t = type.replace(/^VARIADIC /, "").trim().toLowerCase();
+    const v = raw.trim();
+    if (/\[\]$/.test(t)) return "";
+    if (/^(tinyint|smallint|mediumint|int|integer|bigint|int2|int4|int8)\b/.test(t)) return /^[-+]?\d+$/.test(v) ? "" : "Enter a whole number";
+    if (/^(numeric|decimal|dec|real|float|float4|float8|double|money|smallmoney)\b/.test(t)) return /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(v) ? "" : `“${raw}” is not a number`;
+    if (/^(boolean|bool)$/.test(t)) return /^(true|false|t|f|yes|no|y|n|on|off|1|0)$/i.test(v) ? "" : "Enter true or false";
+    if (t === "bit" || t === "bit(1)") return /^(true|false|1|0)$/i.test(v) ? "" : "Enter 1 or 0";
+    if (t === "date") return /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v)) ? "" : "Enter a date as YYYY-MM-DD";
+    if (/^(timestamp|datetime|datetime2|smalldatetime|datetimeoffset)\b/.test(t)) return /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?)?\s*(Z|[+-]\d{2}(:?\d{2})?)?$/i.test(v) ? "" : "Enter a date and time as YYYY-MM-DD HH:MM:SS";
+    if (/^(json|jsonb)$/.test(t)) { try { JSON.parse(v); return ""; } catch (e) { return "Invalid JSON: " + e.message; } }
+    if (/^(uuid|uniqueidentifier)$/.test(t)) return /^\{?[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}\}?$/i.test(v) ? "" : "Enter a UUID";
+    return "";
+  }
+  function buildRunForm(box, d) {
+    const saved = store.get("run-args", {})[runKey(d)];
+    const remembered = Array.isArray(saved) && saved.length === d.parameters.length ? saved : null;
+    const inputs = d.parameters.map((p, i) => {
+      if (p.mode === "out") return null; // nothing to fill in
+      const textual = /char|text|json|xml|^n?varchar|enum|set\(/i.test(p.type);
+      const initial = p.optional === true ? "default" : "null";
+      const name = p.name || "(unnamed)";
+      const how = el("select", { class: "field", "aria-label": `${name}: value, NULL or default` },
+        el("option", { value: "value", text: "Value" }), el("option", { value: "null", text: "NULL" }), p.optional ? el("option", { value: "default", text: "Default" }) : null);
+      const input = el("input", { class: "field", type: "text", autocomplete: "off", spellcheck: "false", "aria-label": name, "data-param": p.name });
+      const err = el("div", { class: "field-err ob-arg-err", "aria-live": "polite" });
+      const x = { p, name, how, input, err, problem: "" };
+      const sync = () => {
+        input.placeholder = how.value === "null" ? "NULL" : how.value === "default" ? (p.default === null ? "its default" : `default: ${p.default}`) : "empty text";
+        input.classList.toggle("unset", how.value !== "value");
+        x.problem = how.value === "value" ? argumentProblem(p.type, input.value) : "";
+        err.textContent = x.problem && input.value ? x.problem : "";
+        input.setAttribute("aria-invalid", x.problem ? "true" : "false");
+        updateRunButton();
+      };
+      how.value = initial;
+      const memo = remembered?.[i];
+      if (memo && ["value", "null", "default"].includes(memo.how) && (memo.how !== "default" || p.optional)) {
+        how.value = memo.how;
+        if (memo.how === "value") input.value = String(memo.value ?? "");
+      }
+      how.onchange = () => { if (how.value !== "value") input.value = ""; sync(); if (how.value === "value") input.focus(); };
+      // an empty number or date is no value, but an empty text is one
+      input.oninput = () => { how.value = input.value || textual ? "value" : initial; sync(); };
+      // Enter goes on to the next field: running is a button press, as it may change data
+      input.onkeydown = (e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        const next = fields[fields.indexOf(x) + 1];
+        (next ? next.input : btn).focus();
+      };
+      x.sync = sync;
+      return x;
+    });
+    const fields = inputs.filter(Boolean);
+    const result = el("div", { id: "ob-run-result", "aria-live": "polite" });
+    const btn = el("button", { class: "btn primary", type: "button", id: "ob-run-go", onclick: () => run() }, ico("play"), "Run");
+    const cancel = el("button", { class: "btn hidden", type: "button", id: "ob-run-cancel", onclick: () => stop() }, "Cancel");
+    const rollback = d.canRollback ? el("input", { type: "checkbox", id: "ob-run-rollback" }) : null;
+    const note = el("span", { class: "note", id: "ob-run-note" });
+    let running = null;
+    function updateRunButton() {
+      btn.disabled = !!running || fields.some((f) => f.problem);
+      const back = rollback?.checked;
+      note.textContent = back ? "Runs in a transaction that is rolled back at the end." : d.changesData ? "Runs on your database. What it changes is kept." : "Runs on your database. It can't change data.";
+    }
+    if (rollback) rollback.onchange = updateRunButton;
+    const args = () => inputs.map((x) => (!x || x.how.value === "null" ? { value: null } : x.how.value === "default" ? { useDefault: true } : { value: x.input.value }));
+    const stop = async () => {
+      if (!running) return;
+      cancel.disabled = true;
+      await call("db-object-run-cancel", { runId: running }).catch(() => undefined);
+    };
+    const run = async () => {
+      if (running || btn.disabled) return;
+      const back = !!rollback?.checked;
+      if (d.changesData && !back && !confirm(`Run ${objectTitle(d)}? It may change data, and what it changes is kept.${d.canRollback ? " Tick “Roll back when done” to try it without keeping anything." : ""}`)) return;
+      running = uid();
+      updateRunButton();
+      cancel.disabled = false;
+      cancel.classList.remove("hidden");
+      result.replaceChildren(el("p", { class: "note", text: "Running…" }));
+      const list = args();
+      const all = store.get("run-args", {});
+      delete all[runKey(d)];
+      store.set("run-args", Object.fromEntries([...Object.entries(all), [runKey(d), inputs.map((x) => (x ? { how: x.how.value, value: x.input.value } : null))]].slice(-100)));
+      try {
+        renderRunResult(result, await call("db-object-run", { type: d.type, id: d.id, args: list, rollback: back, runId: running }));
+      } catch (e) {
+        result.replaceChildren(el("div", { class: "ob-error", role: "alert" }, ico("err"), el("pre", { text: e.message })));
+      } finally {
+        running = null;
+        cancel.classList.add("hidden");
+        updateRunButton();
+      }
+    };
+    box.runArgs = args;
+    box.replaceChildren(el("section", { class: "ep-sec" },
+      el("h3", {}, "Run"),
+      fields.length ? el("div", { class: "ob-args" }, fields.flatMap((x) => [
+        el("div", { class: "ob-arg-name" }, el("span", { class: "ep-col-name", text: x.name }), el("span", { class: "ep-type", text: x.p.type })), x.input, x.how, x.err])) : el("p", { class: "note", text: "It takes no arguments." }),
+      el("div", { class: "ob-run-bar" }, btn, cancel,
+        rollback ? el("label", { class: "ob-run-rollback" }, rollback, "Roll back when done") : null,
+        note),
+      result));
+    fields.forEach((x) => x.sync());
+    updateRunButton();
+  }
+  /** Insert call: with the values typed into the run form, once it has been opened. */
+  async function insertCall(d) {
+    const box = $("#ob-run-box");
+    if (!box?.runArgs) return openSqlWith(d.callSql);
+    try {
+      const { sql } = await call("db-object-call", { type: d.type, id: d.id, args: box.runArgs() });
+      openSqlWith(sql);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+  function renderRunResult(box, r) {
+    const table = (rows) => {
+      const cols = [...new Set(rows.flatMap((x) => Object.keys(x)))];
+      return el("div", { class: "ob-result" }, el("table", { class: "plain-grid" },
+        el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c || "(no name)" })))),
+        el("tbody", {}, rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c]))))))));
+    };
+    const count = (set, i) => r.truncated?.[i] ? `first ${plural(set.length, "row")} (more not shown)` : plural(set.length, "row");
+    const summary = [r.rolledBack ? "Done, then rolled back" : "Done", r.sets.length === 1 ? count(r.sets[0], 0) : null, r.affected ? `${plural(r.affected, "row")} ${r.rolledBack ? "changed" : "affected"}` : null, `${r.durationMs} ms`];
+    box.replaceChildren(
+      el("p", { class: "note", id: "ob-run-status", text: summary.filter(Boolean).join(" · ") }),
+      ...(r.messages?.length ? [el("pre", { class: "ob-messages", id: "ob-run-messages", text: r.messages.join("\n") })] : []),
+      ...(r.out.length ? [el("dl", { class: "ob-props" }, r.out.flatMap((o) => [el("dt", { text: o.name }), el("dd", {}, format(null, o.value))]))] : []),
+      ...r.sets.flatMap((set, i) => [
+        r.sets.length > 1 ? el("p", { class: "note", text: `Result ${i + 1} · ${count(set, i)}` }) : null,
+        set.length ? table(set) : null,
+      ]).filter(Boolean));
   }
 
   /* ---------- create & edit ---------- */

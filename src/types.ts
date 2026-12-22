@@ -227,6 +227,33 @@ export interface DbObjectParameter {
   type: string;
   mode: "in" | "out" | "inout";
   default: string | null;
+  /**
+   * Whether a call may leave the argument out. "unknown" on SQL Server, whose catalog doesn't
+   * say which T-SQL parameters have a default.
+   */
+  optional: boolean | "unknown";
+}
+
+/** One argument of a call: a value as text, NULL, or the parameter's default. */
+export type DbObjectArgument = { value: string | null } | { useDefault: true };
+
+export interface DbObjectRunResult {
+  /** Every result set, in order, each with at most `RUN_MAX_ROWS` rows. */
+  sets: Record<string, unknown>[][];
+  /** Per result set: whether it had more rows than it holds. */
+  truncated: boolean[];
+  /** Output parameters, and a T-SQL procedure's return code. */
+  out: { name: string; value: unknown }[];
+  /**
+   * Rows changed, if the database says so: by the last statement on MySQL, MariaDB and SQL
+   * Server, by the whole call (triggers included) on PostgreSQL.
+   */
+  affected: number | null;
+  /** What the routine reported as it ran: PostgreSQL notices, T-SQL PRINT and RAISERROR messages. */
+  messages: string[];
+  /** Whether its changes were rolled back, as asked with `rollback`. */
+  rolledBack: boolean;
+  durationMs: number;
 }
 
 export interface DbObjectDetails extends DbObject {
@@ -242,6 +269,13 @@ export interface DbObjectDetails extends DbObject {
   edit: DbObjectEdit | null;
   /** A statement to fill in that runs a procedure or function. */
   callSql: string | null;
+  /**
+   * Whether running it may change data. False only where the database enforces it: PostgreSQL
+   * functions that are immutable or stable, and SQL Server functions.
+   */
+  changesData: boolean;
+  /** Whether it can run in a transaction that is rolled back afterwards (`rollback`). */
+  canRollback: boolean;
   /** The statement that drops it, to show before confirming. */
   dropSql: string;
   /** Whether `cascade` (also drop what depends on it) is available. */
@@ -276,6 +310,25 @@ export type StudioRequest =
       sql: string;
       /** The `edit.sql` the change started from: refused if the object changed since. */
       base?: string;
+    }
+  | {
+      /** Run a procedure or function, with one argument per entry of its `parameters`. */
+      procedure: "db-object-run";
+      type: DbObjectType;
+      id: string;
+      args: DbObjectArgument[];
+      /** Run it in a transaction and roll that back, where `canRollback` says it can. */
+      rollback?: boolean;
+      /** Any id the caller picks, to stop the run with `db-object-run-cancel`. */
+      runId?: string;
+    }
+  | { procedure: "db-object-run-cancel"; runId: string }
+  | {
+      /** The statement that runs a procedure or function with these arguments, for the SQL view. */
+      procedure: "db-object-call";
+      type: DbObjectType;
+      id: string;
+      args: DbObjectArgument[];
     }
   | { procedure: "db-object-drop"; type: DbObjectType; id: string; cascade?: boolean };
 

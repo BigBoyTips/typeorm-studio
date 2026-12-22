@@ -133,33 +133,35 @@ npx typeorm-studio -d src/data-source.ts
 
 Check that the UI loads, tables list, and rows can be filtered and edited. Delete the `.tgz` afterwards.
 
-### 5. Update the changelog and bump the version
+### 5. Update the changelog and bump the version, on a release branch
 
-In `CHANGELOG.md`, rename `## [Unreleased]` to the new version and add the date, for example `## [1.2.1] - 2026-12-01`. Then start a new empty `## [Unreleased]` section above it.
+Make a branch such as `release/1.2.1` from `main`.
 
-For the first release, `package.json` already says `1.2.0`, so skip `npm version`. Just add the date to the existing `## [1.2.0]` heading.
+In `CHANGELOG.md`, rename `## [Unreleased]` to the new version and add the date, for example `## [1.2.1] - 2026-12-01`. Then start a new empty `## [Unreleased]` section above it. The release notes on GitHub are taken from this section, so the release fails before publishing anything if it is missing.
 
-```sh
-npm version patch     # or minor / major
-```
-
-This updates `version` in `package.json`. In a git repository it also creates a commit and a tag such as `v1.2.1`. Push both:
+Bump the version without creating a tag, because the release workflow creates it:
 
 ```sh
-git push && git push --tags
+npm version patch --no-git-tag-version     # or minor / major
+git commit -am "Prepare 1.2.1"
+git push -u origin release/1.2.1
 ```
 
-### 6. Publish
+Don't push a `v1.2.1` tag yourself. The workflow skips a version that is already tagged, so the release wouldn't happen.
 
-Publish from GitHub, not from your machine, so the release carries **npm provenance**: a signed statement on npmjs.com that links the tarball to this repository, the tagged commit and the workflow run. Supply-chain scanners such as Socket flag packages without it, and a local `npm publish` cannot produce it.
+### 6. Merge: GitHub Actions publishes
 
-Create a GitHub release for the tag you pushed (for example `v1.2.1`):
+Open a pull request for the release branch and merge it into `main` once CI is green. The merge changes `version` in `package.json`, which runs `.github/workflows/publish.yml`:
 
-```sh
-gh release create v1.2.1 --generate-notes
-```
+1. It checks that the version changed in this merge, that `v1.2.1` isn't tagged yet and that `CHANGELOG.md` has a `## [1.2.1]` section.
+2. It runs `npm publish --provenance --access public`. `prepublishOnly` builds and tests first.
+3. Only after npm accepted the package, it creates the tag `v1.2.1` on the merged commit and a GitHub release titled `v1.2.1` whose notes are the changelog section. Edit the release on GitHub afterwards if you want a longer title or an introduction.
 
-That runs `.github/workflows/publish.yml`. It checks that the tag matches `package.json`, then runs `npm publish --provenance --access public`; `prepublishOnly` builds and tests first.
+A merge that doesn't change the version releases nothing, so feature pull requests never publish.
+
+Publishing from GitHub rather than from your machine gives the release **npm provenance**: a signed statement on npmjs.com that links the tarball to this repository, the commit and the workflow run. Supply-chain scanners such as Socket flag packages without it, and a local `npm publish` cannot produce it.
+
+If a release fails part-way, fix the cause and run it again from *Actions → Release → Run workflow* on `main`. It releases the version in `package.json` from the commit that last changed it, and skips what already happened: a version already on npm isn't published again, and an existing GitHub release isn't recreated.
 
 The workflow needs one of these, set up once:
 
@@ -170,12 +172,14 @@ After publishing, the npm page shows a *Provenance* badge under the version.
 
 Publishing by hand (`npm publish` with a one-time code) still works in an emergency, but that version has no provenance.
 
-To publish a pre-release without making it the default install, use a dist-tag:
+A pre-release goes through the same steps. A version with a suffix, such as `1.3.0-beta.0`, is published under the `next` dist-tag instead of `latest`, so `npm install typeorm-studio` doesn't pick it up, and its GitHub release is marked as a pre-release:
 
 ```sh
-npm version prerelease --preid beta   # 1.3.0-beta.0
-npm publish --tag beta                # installed with: npm install typeorm-studio@beta
+npm version prerelease --preid beta --no-git-tag-version   # 1.3.0-beta.0
+# installed with: npm install typeorm-studio@next
 ```
+
+The changelog needs a `## [1.3.0-beta.0]` section for it too.
 
 ---
 
@@ -254,15 +258,13 @@ npm dist-tag add typeorm-studio@1.2.0 latest
 
 ## Release checklist
 
-- [ ] `npm whoami` shows the right account
 - [ ] `ui/vendor/` rebuilt if `ui-src/` or CodeMirror packages changed
 - [ ] `npm run typecheck`, `npm run build` and `npm test` pass
 - [ ] Database-specific suites run, if the release touches that code
-- [ ] CI is green on GitHub
 - [ ] `npm pack` tarball installed and tried in a real project
 - [ ] `CHANGELOG.md` heading has the version and date
-- [ ] Version bumped with `npm version` (not for the first 1.2.0 release)
-- [ ] GitHub release created and the *Publish* workflow succeeded
+- [ ] Version bumped with `npm version --no-git-tag-version`, and no tag pushed
+- [ ] CI is green on the release pull request, and it is merged
+- [ ] The *Release* workflow succeeded: tag and GitHub release created
 - [ ] npm page shows the *Provenance* badge
 - [ ] `npm view typeorm-studio version` shows the new version
-- [ ] Git commit and tag pushed

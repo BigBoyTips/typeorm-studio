@@ -37,6 +37,36 @@ services:
       interval: 2s
       retries: 60
 
+  # Only for the test suite, so `npm run db:up` leaves these two out. Start one with
+  #   docker compose up -d --wait mariadb
+  mariadb:
+    image: mariadb:10.11
+    profiles: [tests]
+    environment:
+      MARIADB_ROOT_PASSWORD: studio
+      MARIADB_DATABASE: studio
+      MARIADB_USER: studio
+      MARIADB_PASSWORD: studio
+    ports: ["127.0.0.1:3308:3306"]
+    healthcheck:
+      test: ["CMD", "mariadb", "-h", "127.0.0.1", "-ustudio", "-pstudio", "-e", "SELECT 1", "studio"]
+      interval: 2s
+      retries: 60
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    profiles: [tests]
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: Studio_Pass1
+      MSSQL_MEMORY_LIMIT_MB: 2048
+    ports: ["127.0.0.1:14330:1433"]
+    healthcheck:
+      # the image has no setting for a first database, so the check creates it
+      test: ["CMD", "/opt/mssql-tools18/bin/sqlcmd", "-C", "-b", "-U", "sa", "-P", "Studio_Pass1", "-Q", "IF DB_ID('studio') IS NULL CREATE DATABASE studio"]
+      interval: 3s
+      retries: 60
+
 volumes:
   pg-data:
   mysql-data:
