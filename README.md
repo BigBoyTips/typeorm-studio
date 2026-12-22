@@ -92,6 +92,8 @@ edits and filters them as ObjectIds.
   at the end of the bar removes them all.
   - **Is between** takes `low..high`, both ends included, for numbers, dates
     and text. Leave one end out for an open range: `100..` or `..2026-01-31`.
+  - **Is empty** / **Is not empty** treat NULL and `''` alike for text (on
+    MongoDB also a missing field). For other types they mean Is null / Is not null.
   - **SQL WHERE clause** pills take a raw expression.
   - On a datetime column, a plain date such as `2026-01-31` means that whole
     local day, as the grid shows it: *=* matches the day, *>* starts after it,

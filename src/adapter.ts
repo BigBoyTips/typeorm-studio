@@ -59,7 +59,7 @@ export function describeKey(pk: Record<string, unknown>): string {
 }
 
 export const FILTER_OPERATORS: FilterOperator[] = [
-  "=", "!=", ">", ">=", "<", "<=", "is null", "is not null",
+  "=", "!=", ">", ">=", "<", "<=", "is null", "is not null", "is empty", "is not empty",
   "contains", "not contains", "starts with", "ends with", "like", "in", "not in", "between",
 ];
 
@@ -541,6 +541,13 @@ export class TypeormStudioAdapter {
         return [`${ref} IS NULL`, {}];
       case "is not null":
         return [`${ref} IS NOT NULL`, {}];
+      // text: NULL or ''. Other types have no empty value, so it's the same as IS NULL.
+      case "is empty":
+      case "is not empty": {
+        const empty = columnType(col).group === "string" ? this.emptyText(col, ref) : null;
+        if (f.operator === "is empty") return [empty ? `${ref} IS NULL OR ${empty}` : `${ref} IS NULL`, {}];
+        return [empty ? `${ref} IS NOT NULL AND NOT (${empty})` : `${ref} IS NOT NULL`, {}];
+      }
       case "contains":
         return ilike(`%${likeEsc(str)}%`);
       case "not contains": {
@@ -614,6 +621,16 @@ export class TypeormStudioAdapter {
   private escapeClause(): string {
     const t = this.dataSource.options.type;
     return t === "mysql" || t === "mariadb" || t === "aurora-mysql" ? "" : " ESCAPE '\\'";
+  }
+
+  /**
+   * `ref = ''`. Plain text types compare directly (so an index still helps); the other "string" types
+   * (uuid, xml, inet, …) are cast first, since Postgres rejects '' for them, and so are all types on
+   * SQL Server, whose legacy text/ntext can't be compared with =.
+   */
+  private emptyText(col: ColumnMetadata, ref: string): string {
+    const plain = this.dataSource.options.type !== "mssql" && /(char|text|string|clob|simple-array)/.test(columnType(col).name) && !/^(xml|uuid)$/.test(columnType(col).name);
+    return `${plain ? ref : this.textCast(ref)} = ''`;
   }
 
   /** Cast to text so LIKE works on non-text columns (numbers, uuids, dates). */

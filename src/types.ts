@@ -97,6 +97,8 @@ export type FilterOperator =
   | "<="
   | "is null"
   | "is not null"
+  | "is empty"
+  | "is not empty"
   | "contains"
   | "not contains"
   | "starts with"
