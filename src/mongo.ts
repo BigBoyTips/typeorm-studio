@@ -10,6 +10,7 @@ import {
   SEARCH_TIMEOUT_MS,
   sameSentValue,
   StudioError,
+  rangeBounds,
   stringifyDefault,
   typeGroup,
   typeName,
@@ -418,6 +419,12 @@ export class MongoStudioAdapter {
         const item = typeName(c) === "array" ? (v: unknown) => this.element(v) : (v: unknown) => this.persist(c, this.coerce(c, relative(v)));
         // $nin also matches documents where the field is null or missing, like the SQL adapter
         return { [path]: { [f.operator === "in" ? "$in" : "$nin"]: list.map(item) } };
+      }
+      case "between": {
+        const [lo, hi] = rangeBounds(value);
+        // the same as >= and <=, so whole days and relative dates work here too
+        const end = (operator: ">=" | "<=", v: ColumnFilter["value"]) => (v === null ? {} : (this.condition(m, { ...f, operator, value: v })[path] as Doc));
+        return { [path]: { ...end(">=", lo), ...end("<=", hi) } };
       }
       case "=":
         return { [path]: val() };

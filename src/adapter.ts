@@ -60,8 +60,21 @@ export function describeKey(pk: Record<string, unknown>): string {
 
 export const FILTER_OPERATORS: FilterOperator[] = [
   "=", "!=", ">", ">=", "<", "<=", "is null", "is not null",
-  "contains", "not contains", "starts with", "ends with", "like", "in", "not in",
+  "contains", "not contains", "starts with", "ends with", "like", "in", "not in", "between",
 ];
+
+/**
+ * The two ends of a `between` filter, both inclusive: `[low, high]`, or text like `10..20`
+ * (`10, 20` works too). Leave one end empty for an open range: `10..` or `..20`.
+ */
+export function rangeBounds(value: unknown): [unknown, unknown] {
+  const parts = Array.isArray(value)
+    ? value.map((v) => (v === "" || v === undefined ? null : v))
+    : String(value ?? "").split(/\.\.|,/).map((s) => (s.trim() === "" ? null : s.trim()));
+  if (parts.length !== 2) throw new StudioError(`"between" takes two values, like 10..20 (got ${JSON.stringify(value)})`);
+  if (parts[0] === null && parts[1] === null) throw new StudioError(`"between" needs at least one end, like 10.. or ..20`);
+  return [parts[0], parts[1]];
+}
 
 export const MAX_PAGE_SIZE = 1000;
 /** Joined (related-row) columns one query may show, and how many relations a path may cross. */
@@ -548,6 +561,14 @@ export class TypeormStudioAdapter {
         const params = { [p]: list.map((v) => this.persist(col, this.coerce(col, this.relative(col, v)))) };
         // like "not contains", NULLs count as "not one of these" (SQL's NOT IN alone would drop them)
         return [not ? `${ref} IS NULL OR ${this.comparable(cr)} NOT IN (:...${p})` : `${this.comparable(cr)} IN (:...${p})`, params];
+      }
+      case "between": {
+        const [lo, hi] = rangeBounds(value);
+        // the same as >= and <=, so whole days and relative dates work here too
+        const ends: [string, ObjectLiteral][] = [];
+        if (lo !== null) ends.push(this.condition(cr, { ...f, operator: ">=", value: lo }, counter));
+        if (hi !== null) ends.push(this.condition(cr, { ...f, operator: "<=", value: hi }, counter));
+        return [ends.map(([sql]) => sql).join(" AND "), Object.assign({}, ...ends.map(([, params]) => params))];
       }
       case "=":
       case "!=":

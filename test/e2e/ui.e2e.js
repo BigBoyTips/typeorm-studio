@@ -118,6 +118,29 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/of 56 rows/.test(await counter()), await counter());
   });
 
+  await step("filter: Is between takes low..high and matches >= and <=", async () => {
+    const expected = await page.evaluate(async () => {
+      const f = (operator, value) => ({ kind: "ColumnFilter", id: operator, column: "views", operator, value, after: "and" });
+      const res = await fetch("api", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ procedure: "query", table: "Post", pageIndex: 0, pageSize: 1, filter: { kind: "FilterGroup", id: "g", after: "and", filters: [f(">=", 100), f("<=", 400)] } }) });
+      return (await res.json()).result.filteredRowCount;
+    });
+    await page.click("#filter-btn");
+    await page.keyboard.type("views");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("between");
+    await page.keyboard.press("Enter");
+    assert(/10\.\.20/.test(await page.getAttribute(".pill .val", "placeholder")), "placeholder shows the format");
+    await page.keyboard.type("100..400");
+    await page.keyboard.press("Enter");
+    await settle(500);
+    assert(new RegExp(`of ${expected} rows`).test(await counter()), `${await counter()} (expected ${expected})`);
+    assert(/Is between/.test(await page.textContent(".pill .op")), "operator label");
+    await page.locator(".pill .remove").click();
+    await settle(400);
+    assert(/of 56 rows/.test(await counter()), await counter());
+  });
+
   await step("filter: SQL WHERE clause pill", async () => {
     await page.click("#filter-btn");
     await page.keyboard.type("sql where");
