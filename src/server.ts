@@ -12,7 +12,7 @@ import { CapturedQuery, INSIGHT_SORTS, QueryInsights, studioContext } from "./in
 import { MongoStudioAdapter } from "./mongo";
 import { callDbObject, describeDbObject, dropDbObject, listDbObjects, runDbObject, saveDbObject, supportsDbObjects } from "./objects";
 import { migrationStatus, schemaDiff } from "./schema";
-import type { ColumnFilter, ExportResult, FilterGroup, QueryDetails, SortOrderItem, StudioRequest, StudioResponse } from "./types";
+import type { ColumnFilter, ExportResult, FilterGroup, QueryDetails, SentRow, SortOrderItem, StudioRequest, StudioResponse } from "./types";
 
 const UI_DIR = path.resolve(__dirname, "..", "ui");
 const MAX_BODY = 10 * 1024 * 1024;
@@ -332,8 +332,8 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       const result = await studioContext.run(ctx, () => handle(req));
       return { ok: true, result, queries: ctx.log };
     } catch (e) {
-      const err = e as Error & { query?: string };
-      return { ok: false, error: { name: err.name || "Error", message: err.message, query: err.query }, queries: ctx.log };
+      const err = e as Error & { query?: string; at?: SentRow };
+      return { ok: false, error: { name: err.name || "Error", message: err.message, query: err.query, at: err.at }, queries: ctx.log };
     }
   };
 }

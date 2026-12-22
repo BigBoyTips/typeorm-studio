@@ -15,6 +15,7 @@ import {
   typeName,
   wholeDay,
   assertSaved,
+  namingRow,
   RowExists,
   inTurns,
   pageOf,
@@ -27,7 +28,7 @@ import { relativeDate, relativeDay } from "./relative-date";
 import { readMoment } from "./zone";
 import { EjsonLib, fromExtendedJson, toExtendedJson } from "./extended-json";
 import { BsonFactory, parseShell, parseShellValue, ShellCommand, ShellParseError, shellCollection, shellStringify } from "./mongo-shell";
-import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable, TableStructure, RowEstimates, ColumnStats, SaveDetails } from "./types";
+import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable, TableStructure, RowEstimates, ColumnStats, SaveDetails, SentRow } from "./types";
 
 /* Minimal structural types for the parts of the `mongodb` driver Studio uses. */
 type Doc = Record<string, unknown>;
@@ -759,13 +760,15 @@ export class MongoStudioAdapter {
     this.assertWritable(m);
     assertSaved(m.columns, rows, "insert", (c) => c.databasePath);
     assertSaved(m.columns, updates.map((u) => u.changes), "update", (c) => c.databasePath);
-    const insert = await this.insertDocs(m, rows, existing);
-    const update = await this.updateDocs(m, updates);
-    const remove = await this.deleteDocs(m, deletes, asLoaded === true);
-    return this.allOrNone(m, async (write) => ({ inserted: await insert(write), updated: await update(write), affected: await remove() }));
+    return namingRow(async (busy) => {
+      const insert = await this.insertDocs(m, rows, busy, existing);
+      const update = await this.updateDocs(m, updates, busy);
+      const remove = await this.deleteDocs(m, deletes, asLoaded === true);
+      return this.allOrNone(m, async (write) => ({ inserted: await insert(write), updated: await update(write), affected: await remove() }));
+    });
   }
 
-  private async insertDocs(m: EntityMetadata, rows: Record<string, unknown>[], existing?: "update") {
+  private async insertDocs(m: EntityMetadata, rows: Record<string, unknown>[], busy: { at?: SentRow }, existing?: "update") {
     const repo = this.dataSource.getMongoRepository(m.target);
     const pk = m.primaryColumns[0];
     const out: Record<string, unknown>[] = [];
@@ -784,7 +787,8 @@ export class MongoStudioAdapter {
       if (taken.length) throw new RowExists(m.name, taken.map((r) => ({ [pk.databasePath]: r[pk.databasePath] })));
     }
     return async (write: Write) => {
-      for (const clean of given) {
+      for (const [index, clean] of given.entries()) {
+        busy.at = { in: "rows", index };
         const entity = this.apply(m, repo.create(), clean);
         const saved = await write(
           pk.getEntityValue(entity),
@@ -793,11 +797,12 @@ export class MongoStudioAdapter {
         );
         out.push(await this.reload(m, pk.getEntityValue(saved)));
       }
+      busy.at = undefined;
       return out;
     };
   }
 
-  private async updateDocs(m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>) {
+  private async updateDocs(m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>, busy: { at?: SentRow }) {
     const repo = this.dataSource.getMongoRepository(m.target);
     const pk = m.primaryColumns[0];
     if (updates.some((u) => pk.databasePath in u.changes)) throw new StudioError(`${pk.databasePath} can't be changed on MongoDB documents`);
@@ -818,7 +823,8 @@ export class MongoStudioAdapter {
     }
     const ids: unknown[] = [];
     return async (write: Write) => {
-      for (const u of updates) {
+      for (const [index, u] of updates.entries()) {
+        busy.at = { in: "updates", index };
         const id = this.pkValue(m, u.row);
         ids.push(id);
         if (!Object.keys(u.changes).length) continue;
@@ -831,6 +837,7 @@ export class MongoStudioAdapter {
           await repo.save(this.apply(m, entity, u.changes));
         }));
       }
+      busy.at = undefined;
       return this.readBack(m, ids);
     };
   }

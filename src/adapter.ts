@@ -21,6 +21,7 @@ import type {
   StudioRelation,
   StudioTable,
   SaveDetails,
+  SentRow,
 } from "./types";
 import { logStudioOperation } from "./insights";
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
@@ -48,6 +49,17 @@ export class EditConflict extends StudioError {
   constructor(message: string) {
     super(message);
     this.name = "EditConflict";
+  }
+}
+
+/** Runs `work` and says in its error which of the rows sent it was busy with. */
+export async function namingRow<T>(work: (busy: { at?: SentRow }) => Promise<T>): Promise<T> {
+  const busy: { at?: SentRow } = {};
+  try {
+    return await work(busy);
+  } catch (e) {
+    if (busy.at && e instanceof Error) Object.assign(e, { at: busy.at });
+    throw e;
   }
 }
 
@@ -2094,43 +2106,44 @@ export class TypeormStudioAdapter {
     this.assertWritable(m);
     assertSaved(m.columns, rows, "insert");
     assertSaved(m.columns, updates.map((u) => u.changes), "update");
-    this.assertWhole(m, [...rows, ...updates.map((u) => u.changes)]);
-    this.assertLength(m, [...rows, ...updates.map((u) => u.changes)]);
-    return this.transaction(async (em) => ({
-      inserted: rows.length ? this.assertKept(m, rows, await this.insertRows(em, m, rows, existing)) : [],
-      updated: updates.length ? this.assertKept(m, updates.map((u) => u.changes), await this.updateRows(em, m, updates)) : [],
-      affected: deletes.length ? await this.deleteRows(em, m, deletes, asLoaded === true) : 0,
+    const changes = updates.map((u) => u.changes);
+    return namingRow(async (busy) => {
+      this.assertFits(m, rows, "rows", busy);
+      this.assertFits(m, changes, "updates", busy);
+      return this.transaction(async (em) => ({
+        inserted: rows.length ? this.assertKept(m, rows, await this.insertRows(em, m, rows, busy, existing), "rows", busy) : [],
+        updated: updates.length ? this.assertKept(m, changes, await this.updateRows(em, m, updates, busy), "updates", busy) : [],
+        affected: deletes.length ? await this.deleteRows(em, m, deletes, asLoaded === true) : 0,
+      }));
+    });
+  }
+
+  /**
+   * MySQL, MariaDB and SQL Server store 1.5 in a column for whole numbers as 2 or 1 without a word. For text that is
+   * too long, SQL Server's driver sends what the server answers with "The incoming tabular data stream (TDS) … is incorrect".
+   */
+  private assertFits(m: EntityMetadata, rows: Record<string, unknown>[], sent: SentRow["in"], busy: { at?: SentRow }) {
+    const { type } = this.dataSource.options;
+    if (!rows.length || !/mysql|mariadb|mssql/.test(type)) return;
+    const columns = m.columns.filter((c) => !c.transformer).map((c) => ({
+      name: c.databaseName,
+      whole: /^((tiny|small|medium|big)?int|integer)$/.test(this.dataSource.driver.normalizeType(c)),
+      most: type === "mssql" && /^n?(var)?char$/.test(columnType(c).name) ? Number(c.length || NaN) : NaN, // NaN for MAX too
     }));
-  }
-
-  /** MySQL, MariaDB and SQL Server store 1.5 in a column for whole numbers as 2 or 1 without a word. */
-  private assertWhole(m: EntityMetadata, rows: Record<string, unknown>[]) {
-    if (!/mysql|mariadb|mssql/.test(this.dataSource.options.type)) return;
-    for (const c of m.columns) {
-      if (c.transformer || !/^((tiny|small|medium|big)?int|integer)$/.test(this.dataSource.driver.normalizeType(c))) continue;
-      for (const row of rows) {
-        const v = row[c.databaseName];
-        if ((typeof v !== "number" && typeof v !== "string") || Number.isInteger(Number(v)) || !Number.isFinite(Number(v))) continue;
-        throw new StudioError(`"${v}" is not a whole number (${c.databaseName})`);
+    rows.forEach((row, index) => {
+      busy.at = { in: sent, index };
+      for (const { name, whole, most } of columns) {
+        const v = row[name];
+        if (typeof v !== "number" && typeof v !== "string") continue;
+        if (whole && !Number.isInteger(Number(v)) && Number.isFinite(Number(v))) throw new StudioError(`"${v}" is not a whole number (${name})`);
+        if (most > 0 && typeof v === "string" && v.length > most) throw new StudioError(`${v.length} characters are too many for ${name}, which takes ${most}`);
       }
-    }
-  }
-
-  /** For text that is too long, SQL Server's driver sends what the server answers with "The incoming tabular data stream (TDS) … is incorrect". */
-  private assertLength(m: EntityMetadata, rows: Record<string, unknown>[]) {
-    if (this.dataSource.options.type !== "mssql") return;
-    for (const c of m.columns) {
-      const most = Number(c.length || NaN); // NaN for MAX too
-      if (c.transformer || !/^n?(var)?char$/.test(columnType(c).name) || !(most > 0)) continue;
-      for (const row of rows) {
-        const v = row[c.databaseName];
-        if (typeof v === "string" && v.length > most) throw new StudioError(`${v.length} characters are too many for ${c.databaseName}, which takes ${most}`);
-      }
-    }
+    });
+    busy.at = undefined;
   }
 
   /** Refuse what SQL Server stores as "?" without a word: characters that aren't in the code page of a varchar column. */
-  private assertKept(m: EntityMetadata, sent: Record<string, unknown>[], stored: Record<string, unknown>[]) {
+  private assertKept(m: EntityMetadata, sent: Record<string, unknown>[], stored: Record<string, unknown>[], from: SentRow["in"], busy: { at?: SentRow }) {
     if (this.dataSource.options.type !== "mssql") return stored;
     for (const c of m.columns) {
       if (c.transformer || !/^((var)?char|text)$/.test(columnType(c).name)) continue;
@@ -2140,7 +2153,9 @@ export class TypeormStudioAdapter {
         const now = stored[i]?.[c.databaseName];
         // a row that isn't found again has such a character in its key
         const lost = typeof now !== "string" ? (c.isPrimary && !stored[i] ? v.search(/[^\x00-\x7f]/) : -1) : Array.from({ length: v.length }, (_, k) => k).find((k) => v.charCodeAt(k) > 127 && now[k] === "?") ?? -1;
-        if (lost >= 0) throw new StudioError(`"${String.fromCodePoint(v.codePointAt(lost)!)}" can't be stored in ${c.databaseName}: its type, ${columnType(c).name}, has only the characters of one code page. An n${columnType(c).name} column has all.`);
+        if (lost < 0) return;
+        busy.at = { in: from, index: i };
+        throw new StudioError(`"${String.fromCodePoint(v.codePointAt(lost)!)}" can't be stored in ${c.databaseName}: its type, ${columnType(c).name}, has only the characters of one code page. An n${columnType(c).name} column has all.`);
       });
     }
     return stored;
@@ -2166,12 +2181,13 @@ export class TypeormStudioAdapter {
     });
   }
 
-  private async insertRows(em: EntityManager, m: EntityMetadata, rows: Record<string, unknown>[], existing?: "update") {
+  private async insertRows(em: EntityManager, m: EntityMetadata, rows: Record<string, unknown>[], busy: { at?: SentRow }, existing?: "update") {
     const out: Record<string, unknown>[] = [];
     const taken: Record<string, unknown>[] = [];
     await this.assertGeometry(em, m, rows);
     const check = existing !== "update" && !(await this.keysFree(em, m, rows));
-    for (const given of rows) {
+    for (const [index, given] of rows.entries()) {
+      busy.at = { in: "rows", index };
       const as = this.insertedAs(m, given);
       const repo = em.getRepository(as.target);
       // the other types' columns are empty for this one
@@ -2197,7 +2213,7 @@ export class TypeormStudioAdapter {
       if (existing === "update" && (rounded || misread) && (await this.keyTaken(em, m, clean))) {
         // save() would look for the rounded key, or compare with another day than the row has, or leave out a time's fraction
         const key = this.pkOnly(m, clean);
-        await this.updateRows(em, m, [{ row: key, changes: Object.fromEntries(Object.entries(clean).filter(([k]) => !(k in key))) }]);
+        await this.updateRows(em, m, [{ row: key, changes: Object.fromEntries(Object.entries(clean).filter(([k]) => !(k in key))) }], {});
         out.push(key);
         continue;
       }
@@ -2216,6 +2232,7 @@ export class TypeormStudioAdapter {
       for (const { column: c } of exact) if (c.isPrimary) pkRow[c.databaseName] = clean[c.databaseName];
       out.push(pkRow);
     }
+    busy.at = undefined;
     if (taken.length) throw new RowExists(m.name, taken);
     return this.readBack(em, m, out);
   }
@@ -2229,7 +2246,7 @@ export class TypeormStudioAdapter {
     return { rows: (await this.save(table, { updates })).updated };
   }
 
-  private async updateRows(em: EntityManager, m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>) {
+  private async updateRows(em: EntityManager, m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>, busy: { at?: SentRow }) {
     const repo = em.getRepository(m.target);
     const conflicts: string[] = [];
     await this.assertGeometry(em, m, updates.map((u) => u.changes));
@@ -2245,7 +2262,8 @@ export class TypeormStudioAdapter {
         `Not saved: ${conflicts.length === 1 ? "a row" : `${conflicts.length} rows`} of ${m.name} changed since you loaded ${conflicts.length === 1 ? "it" : "them"}: ${conflicts.join("; ")}.`,
       );
     }
-    for (const u of updates) {
+    for (const [index, u] of updates.entries()) {
+      busy.at = { in: "updates", index };
       if (!Object.keys(u.changes).length) continue;
       this.pkWhere(m, u.row); // says which key is missing
       await this.assertOneRow(em, m, u.row);
@@ -2279,6 +2297,7 @@ export class TypeormStudioAdapter {
       }
       await place?.();
     }
+    busy.at = undefined;
     const keys = updates.map((u) => {
       // primary key may itself have been edited
       const pk: Record<string, unknown> = {};

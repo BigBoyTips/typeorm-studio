@@ -3839,3 +3839,24 @@ test("text that its column would store as something else is refused", async () =
     await own.destroy();
   }
 });
+
+test("an error in a save says which of the rows it is about", async () => {
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioWhich", tableName: "studio_which", columns: { id: { type: Number, primary: true }, n: { type: Number, nullable: true }, name: { type: String, length: 50, nullable: false, unique: true } } })], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const save = async (request) => { const r = await run({ procedure: "save", table: "StudioWhich", ...request }); return r.ok ? r.result : r.error.at; };
+    const row = (id, more) => ({ id, name: `row ${id}`, ...more });
+    await save({ rows: [row(1), row(2), row(3)] });
+    const edit = (id, changes) => ({ row: { id }, changes });
+    assert.deepEqual(await save({ rows: [row(4), row(5, { n: "x" }), row(6)] }), { in: "rows", index: 1 }, "found by Studio");
+    assert.deepEqual(await save({ rows: [row(4), row(5), row(6, { name: "row 4" })] }), { in: "rows", index: 2 }, "found by the database");
+    assert.deepEqual(await save({ rows: [row(4)], updates: [edit(1, { n: 1 }), edit(2, { name: "row 3" })] }), { in: "updates", index: 1 });
+    assert.deepEqual(await save({ updates: [edit(1, { n: 1 }), edit(2, { n: "1,5" })] }), { in: "updates", index: 1 });
+    if (DB !== "sqlite" && DB !== "postgres") assert.deepEqual(await save({ rows: [row(4), row(5, { n: 1.5 })] }), { in: "rows", index: 1 });
+    assert.equal(await save({ rows: [row(1), row(4)] }), undefined, "rows that exist are named by their keys");
+    assert.equal(await own.getRepository("StudioWhich").count(), 3);
+  } finally {
+    await own.query("DROP TABLE studio_which");
+    await own.destroy();
+  }
+});

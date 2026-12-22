@@ -137,6 +137,7 @@
       const err = new Error(body.error.message);
       err.name = body.error.name || "Error";
       err.query = body.error.query;
+      err.at = body.error.at;
       throw err;
     }
     return body.result;
@@ -4222,7 +4223,16 @@
       refreshRowSizes();
       return t.id;
     } catch (e) {
-      toast(e.message, true);
+      const isNew = e.at?.in === "rows", at = e.at?.index;
+      const draft = isNew ? S.newRows.indexOf(drafts[at]) : -1, edited = isNew ? -1 : [...sent.edits.keys()][at] ?? -1;
+      // of one row there is nothing to say; it may also have gone while the server worked
+      if (sent.newRows.length + sent.edits.size < 2 || !here() || (draft < 0 && edited < 0)) { toast(e.message, true); return; }
+      toast(`${isNew ? `New row ${(draft + 1).toLocaleString()} of ${S.newRows.length.toLocaleString()}` : t.primaryKeys.map((k) => `${k} ${asText(before.get(edited)[k])}`).join(", ") || `Row ${edited + 1}`}: ${e.message}\nNothing was saved.`, true);
+      if (S.view !== "table") return;
+      const c = gridColumns().findIndex(({ key }) => ["()", "''", '""', "``", "[]"].some(([a, b]) => e.message.includes(a + key + b)));
+      S.focus = { r: isNew ? draft : S.newRows.length + edited, c: Math.max(0, c) };
+      S.anchor = null;
+      paintFocus();
     } finally {
       btn.disabled = false;
     }

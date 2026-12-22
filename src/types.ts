@@ -462,9 +462,12 @@ export interface StudioQueryLogEntry {
   error: string | null;
 }
 
+/** Which of the rows that were sent to be saved an error is about. */
+export type SentRow = { in: "rows" | "updates"; index: number };
+
 export type StudioResponse<T = unknown> =
   | { ok: true; result: T; queries?: StudioQueryLogEntry[] }
-  | { ok: false; error: { name: string; message: string; query?: string }; queries?: StudioQueryLogEntry[] };
+  | { ok: false; error: { name: string; message: string; query?: string; at?: SentRow }; queries?: StudioQueryLogEntry[] };
 
 /** One statement's outcome in a `raw` script. SQL Server gives result sets, not statements: no text or offsets. */
 export interface RawStatementResult {

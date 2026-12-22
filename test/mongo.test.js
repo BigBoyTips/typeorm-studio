@@ -396,6 +396,7 @@ test("a save of several documents is stored as a whole or not at all", { skip },
     const before = await exact();
     const insert = (codes) => run({ procedure: "insert", table: "Part", rows: codes.map((code) => ({ code, n: 5 })) });
     const failed = await insert(["x", "y", "taken", "z"]);
+    assert.deepEqual(failed.error.at, { in: "rows", index: 2 }, "which row it is about");
     assert.match(failed.error.message, /duplicate key/);
     assert.doesNotMatch(failed.error.message, /could not be put back/);
     assert.equal(await exact(), before, "nothing of the insert is left");

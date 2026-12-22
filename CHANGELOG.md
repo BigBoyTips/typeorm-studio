@@ -543,6 +543,8 @@ All notable changes to this project are listed here. The format follows
   characters outside their code page as "?". MySQL and MariaDB took "1" for an enum column as its first value. A list
   element with a comma in a `simple-array` became two, which sample rows had as well. Text that is too long for a column of SQL Server is now said to
   be that; the message was about a "tabular data stream".
+- **A save that fails says which row is wrong and goes to its cell**: "New row 45 of 60: "1,234" is not a number (views).
+  Nothing was saved." In the API's reply, `error.at` has the row's place in what was sent.
 
 ## [2.2.2] - 2026-12-20
 

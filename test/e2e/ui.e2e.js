@@ -2662,6 +2662,25 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.evaluate(() => document.querySelectorAll("#toast .toast").forEach((t) => t.remove()));
   });
 
+  await step("a save that fails names the row and goes to the cell", async () => {
+    await go("#table=post&view=table");
+    const views = await colIndex("views");
+    const rows = Array.from({ length: 60 }, (_, i) => `t${i},${i === 44 ? '"1,234"' : i}`);
+    await page.setInputFiles("#import-file", { name: "p.csv", mimeType: "text/csv", buffer: Buffer.from(`title,views\n${rows.join("\n")}\n`) });
+    await page.waitForSelector("#popover.import:not(.hidden)");
+    await page.click("#import-confirm");
+    await page.click("#save-btn");
+    await page.waitForSelector(".toast.error");
+    const said = await page.textContent(".toast.error span");
+    assert(said === 'New row 45 of 60: "1,234" is not a number (views)\nNothing was saved.', said);
+    await page.waitForSelector("#grid td.focus");
+    const at = await page.$eval("#grid td.focus", (td) => [td.dataset.r, td.dataset.c, td.textContent.trim()].join("|"));
+    assert(at === `44|${views}|1,234`, `${at} (views is ${views})`);
+    assert(/Save 60 rows/.test(await page.textContent("#save-btn")), "all stay staged");
+    await page.click(".toast.error .toast-x");
+    await page.click("#discard-btn");
+  });
+
   await step("a new row whose key is in the table asks before changing the row there", async () => {
     await go("#table=tag&view=table&sort=id:asc");
     const label = await colIndex("label"), id = await colIndex("id");
