@@ -308,6 +308,15 @@ All notable changes to this project are listed here. The format follows
   them. It could also move a time by an hour in the night the clocks go back, and turned
   years before 1000 into NULL. A half-cleared date is now an error instead of NULL.
 - New rows: opening a cell and leaving it untouched keeps its default value.
+- **`simple-array` columns can be edited.** A list was shown as `["a","b"]` but saved by
+  splitting that text at the commas, which stored brackets and quotes in its items. Lists
+  damaged this way start with `["`; `[` in the first item and `]` in the last one can be
+  removed in the cell editor.
+- **Exported CSV files and copied cells come back as they were.** Empty text and the text
+  `NULL` are written in quotes, so they are no longer mixed up with NULL, and the `'` that
+  protects spreadsheets from formulas is taken off again by an import. Pasting a copied NULL
+  into a date or number no longer fails the save. An empty cell pasted from elsewhere is
+  NULL in a column that allows it.
 
 ## [2.2.2] - 2026-12-20
 

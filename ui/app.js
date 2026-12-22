@@ -511,23 +511,32 @@
   }
   /** The value some JSON text stands for; other values, and text that isn't JSON, unchanged. */
   const jsonValue = (v) => { if (typeof v !== "string") return v; try { return JSON.parse(v); } catch { return v; } };
-  function tsvEscape(s) { return /[\t\n"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
+  /*
+   * In CSV and TSV text a bare empty cell is NULL. Empty text, and text that reads NULL, are quoted, so
+   * that they come back as what they are. Spreadsheets show them the same either way.
+   */
+  const quoteCell = (s) => `"${s.replace(/"/g, '""')}"`;
+  const needsQuotes = (v) => v === "" || v === "NULL";
+  const tsvEscape = (s) => (/[\t\r\n"]/.test(s) ? quoteCell(s) : s);
+  const tsvCell = (v, text = cellText(v)) => (needsQuotes(v) ? quoteCell(v) : tsvEscape(text));
   /** One value as spreadsheet text: NULL is empty, objects are JSON. */
   const cellText = (v) => (v === null || v === undefined ? "" : isBinary(v) ? binaryText(v) : typeof v === "object" ? JSON.stringify(v) : String(v));
-  const csvEscape = (s) => (/[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+  const csvEscape = (s) => (/[",\r\n]/.test(s) ? quoteCell(s) : s);
   /**
    * Spreadsheets run a cell that starts with = + - @ (or a tab / carriage return) as a formula,
    * which can leak data (CSV injection). In downloaded files such text gets a leading '
-   * (shown as-is by Excel and Sheets). Numbers, including negative ones, are left alone.
+   * (shown as-is by Excel and Sheets), which an import takes off again: so text that has one already
+   * gets another. Numbers, including negative ones, are left alone.
    */
   const NUMBER_TEXT = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
   const formulaSafe = (v) => {
     const s = cellText(v);
-    return typeof v === "string" && /^[=+\-@\t\r]/.test(s) && !NUMBER_TEXT.test(s) ? "'" + s : s;
+    return typeof v === "string" && /^'*[=+\-@\t\r]/.test(s) && !NUMBER_TEXT.test(s) ? "'" + s : s;
   };
+  const withoutFormulaMark = (s) => (/^'+[=+\-@\t\r]/.test(s) ? s.slice(1) : s);
   /** CSV text. `forFile` neutralises formulas; clipboard copies keep values exact so they paste back unchanged. */
   const toCsv = (cols, objs, forFile = false) =>
-    [cols.map(csvEscape).join(","), ...objs.map((o) => cols.map((c) => csvEscape(forFile ? formulaSafe(o[c]) : cellText(o[c]))).join(","))].join("\n");
+    [cols.map(csvEscape).join(","), ...objs.map((o) => cols.map((c) => (needsQuotes(o[c]) ? quoteCell(o[c]) : csvEscape(forFile ? formulaSafe(o[c]) : cellText(o[c])))).join(","))].join("\n");
   function download(name, text, type) {
     const url = URL.createObjectURL(new Blob([text], { type }));
     const a = el("a", { href: url, download: name });
@@ -537,22 +546,26 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   const parseTsv = (text) => parseDelimited(text, "\t");
+  /** The columns of a parsed row that were in quotes (see quoteCell). */
+  const quotedCells = new WeakMap();
+  const wasQuoted = (row, i) => !!quotedCells.get(row)?.has(i);
   /** RFC 4180-style parser: quoted cells may hold the separator, newlines and doubled quotes. */
   function parseDelimited(text, sep) {
     const rows = [];
     let row = [], cell = "", q = false;
+    const quoted = () => { if (!quotedCells.has(row)) quotedCells.set(row, new Set()); quotedCells.get(row).add(row.length); };
     for (let i = 0; i < text.length; i++) {
       const ch = text[i];
       if (q) {
         if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; }
         else if (ch === '"') q = false;
         else cell += ch;
-      } else if (ch === '"' && cell === "") q = true;
+      } else if (ch === '"' && cell === "" && !wasQuoted(row, row.length)) { q = true; quoted(); }
       else if (ch === sep) { row.push(cell); cell = ""; }
       else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
       else cell += ch;
     }
-    if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+    if (cell !== "" || row.length || wasQuoted(row, 0)) { row.push(cell); rows.push(row); }
     return rows;
   }
 
@@ -2601,8 +2614,10 @@
     const lines = [];
     for (let r = range.r1; r <= range.r2; r++) {
       const vals = [];
-      for (let c = range.c1; c <= range.c2; c++) vals.push(cols[c].col ? tsvEscape(asText(cellValue(rows[r], cols[c].col.name))) : "");
-      lines.push(vals.join("\t"));
+      for (let c = range.c1; c <= range.c2; c++) vals.push(cols[c].col ? cellValue(rows[r], cols[c].col.name) : null);
+      // one cell alone is copied as it is, to paste anywhere
+      if (range.r1 === range.r2 && vals.length === 1) return tsvEscape(asText(vals[0]));
+      lines.push(vals.map((v) => tsvCell(v, asText(v))).join("\t"));
     }
     return lines.join("\n");
   }
@@ -2665,10 +2680,11 @@
     const rows = displayRows();
     let n = 0;
     let skipped = 0;
-    const apply = (dr, gc, raw) => {
+    const apply = (dr, gc, raw, quoted = false) => {
       if (!dr || !gc || !gc.col || !cellEditable(dr, gc)) return;
-      if (dr.kind === "new" && (raw === "" || (header && gc.col.isManaged))) { if (raw !== "") skipped++; return; }
-      setCell(dr, gc.col.name, raw === "NULL" && gc.col.nullable ? null : raw);
+      if (dr.kind === "new" && ((raw === "" && !(quoted && gc.col.group === "string")) || (header && gc.col.isManaged))) { if (raw !== "") skipped++; return; }
+      // a bare empty cell is a copied NULL; "" is empty text
+      setCell(dr, gc.col.name, gc.col.nullable && (quoted ? raw === "" && gc.col.group !== "string" : raw === "NULL" || raw === "") ? null : raw);
       n++;
     };
     let dropped = 0;
@@ -2676,7 +2692,7 @@
     else grid.forEach((line, dy) => {
       const dr = rows[S.focus.r + dy];
       if (!dr || (intoDrafts && dr.kind !== "new")) { dropped++; return; }
-      line.forEach((raw, dx) => apply(dr, colAt(dx), raw));
+      line.forEach((raw, dx) => apply(dr, colAt(dx), raw, wasQuoted(line, dx)));
     });
     render();
     const parts = [];
@@ -2715,7 +2731,7 @@
       text = JSON.stringify(objs.map((o) => ({ ...o, ...Object.fromEntries(json.filter((k) => k in o).map((k) => [k, jsonValue(o[k])])) })), null, 2);
     }
     else if (format === "csv") text = toCsv(cols, objs);
-    else if (format === "tsv") text = [cols.join("\t"), ...objs.map((o) => cols.map((c) => tsvEscape(cellText(o[c]))).join("\t"))].join("\n");
+    else if (format === "tsv") text = [cols.join("\t"), ...objs.map((o) => cols.map((c) => tsvCell(o[c])).join("\t"))].join("\n");
     else text = [`| ${cols.join(" | ")} |`, `| ${cols.map(() => "---").join(" | ")} |`, ...objs.map((o) => `| ${cols.map((c) => cellText(o[c]).replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`)].join("\n");
     closeFloating();
     navigator.clipboard.writeText(text).then(() => toast(`Copied ${plural(objs.length, "row")} as ${format.toUpperCase()}`), () => toast("Clipboard is not available here", true));
@@ -3460,10 +3476,17 @@
     }
     const firstLine = text.slice(0, text.search(/\r?\n|$/));
     const sep = /\.tsv$/i.test(name) || (!/\.csv$/i.test(name) && firstLine.includes("\t") && !firstLine.includes(",")) ? "\t" : ",";
-    const grid = parseDelimited(text, sep).filter((r) => r.some((cell) => cell !== ""));
+    const grid = parseDelimited(text, sep).filter((r) => r.some((cell, i) => cell !== "" || wasQuoted(r, i)));
     if (!grid.length) throw new Error("the file is empty");
     const headers = grid[0].map((h) => h.trim());
-    return { headers, records: grid.slice(1).map((r) => Object.fromEntries(headers.map((h, i) => [h, r[i] ?? ""]))), json: false };
+    // some programs quote every cell: then the quotes say nothing about the empty ones
+    const telling = grid.slice(1).some((r) => r.some((cell, i) => cell !== "" && !wasQuoted(r, i)));
+    const records = grid.slice(1).map((r) => {
+      const rec = Object.fromEntries(headers.map((h, i) => [h, r[i] ?? ""]));
+      if (telling) quotedCells.set(rec, new Set(headers.filter((h, i) => wasQuoted(r, i))));
+      return rec;
+    });
+    return { headers, records, json: false };
   }
   /** A header matches a column by database name, then by entity property path (case-insensitive). */
   function importColumn(t, header) {
@@ -3471,14 +3494,14 @@
     return t.columns.find((c) => c.name.toLowerCase() === h) || t.columns.find((c) => c.propertyPath.toLowerCase() === h) || null;
   }
   /** A file value as a draft cell value; undefined leaves the column to its default. */
-  function importValue(c, v, json) {
+  function importValue(c, v, json, quoted = false) {
     if (v === undefined) return undefined;
     // in a JSON file a string is the value itself, unless it holds an object or a list written out as text
     if (json && holdsJson(c) && typeof v === "string") return typeof jsonValue(v) === "object" ? v : JSON.stringify(v);
     if (json) return v !== null && typeof v === "object" && c.group !== "json" && !c.isArray ? JSON.stringify(v) : v;
-    if (v === "") return undefined;
-    if (v === "NULL" && c.nullable) return null;
-    return v;
+    if (v === "") return quoted && c.group === "string" && !c.isArray ? "" : undefined;
+    if (v === "NULL" && c.nullable && !quoted) return null;
+    return withoutFormulaMark(v);
   }
   async function onImportFile(e) {
     const file = e.target.files && e.target.files[0];
@@ -3516,7 +3539,7 @@
         const out = {};
         for (const { h, c } of matched) {
           if (!keepAuto && (c.isGenerated || c.isManaged)) continue;
-          const v = importValue(c, rec[h], json);
+          const v = importValue(c, rec[h], json, wasQuoted(rec, h));
           if (v !== undefined) out[c.name] = v;
         }
         if (Object.keys(out).length) drafts.push(out);
@@ -5493,7 +5516,7 @@
     if (format === "csv") return download("query-result.csv", toCsv(cols, rows, true), "text/csv");
     if (format === "json") return download("query-result.json", JSON.stringify(rows, null, 2), "application/json");
     const text = format === "tsv"
-      ? [cols.join("\t"), ...rows.map((o) => cols.map((c) => tsvEscape(cellText(o[c]))).join("\t"))].join("\n")
+      ? [cols.join("\t"), ...rows.map((o) => cols.map((c) => tsvCell(o[c])).join("\t"))].join("\n")
       : [`| ${cols.join(" | ")} |`, `| ${cols.map(() => "---").join(" | ")} |`, ...rows.map((o) => `| ${cols.map((c) => cellText(o[c]).replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`)].join("\n");
     navigator.clipboard.writeText(text).then(() => toast(`Copied ${plural(rows.length, "row")} as ${format === "tsv" ? "TSV" : "Markdown"}`), () => toast("Clipboard is not available here", true));
   }

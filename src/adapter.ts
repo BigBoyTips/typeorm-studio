@@ -71,6 +71,14 @@ export function sentBinary(v: unknown): { data: Buffer; subType: number } | unde
   return { data: Buffer.from($binary, "base64"), subType: Number.isInteger(subType) ? (subType as number) & 255 : 0 };
 }
 
+function tryJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Whether a value read now is the one a client was sent earlier (compared as the JSON it was sent as). */
 export function sameSentValue(now: unknown, sent: unknown): boolean {
   return JSON.stringify(now ?? null, jsonReplacer) === JSON.stringify(sent ?? null);
@@ -1117,7 +1125,11 @@ export class TypeormStudioAdapter {
           throw new StudioError(`"${v}" is not a ${t} (${c.databaseName})`);
         }
       }
-      if (t === "simple-array") return v.split(",");
+      if (t === "simple-array") {
+        // shown and exported as ["a","b"]; typed as a,b too
+        const list = /^\s*\[/.test(v) ? tryJson(v) : undefined;
+        return Array.isArray(list) ? list.map(String) : v.split(",");
+      }
     }
     // written out here, because TypeORM 0.3 doesn't
     if (/^(point|circle)$/.test(t) && typeof v === "object") return shapeText(v);
