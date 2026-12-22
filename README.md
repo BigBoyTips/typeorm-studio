@@ -303,9 +303,11 @@ SQL (or Query) view with one click.
 ### Queries
 ![Queries](docs/screenshot-insights.png)
 Every statement that goes through the DataSource, grouped by shape. You see
-calls, total, average and maximum time, rows returned and errors. Your app's
-own traffic appears when Studio is embedded in your app (see below). Click a
-statement to open it in the SQL view.
+calls, total, average, median (p50), 95th percentile (p95, of the last 256
+calls) and maximum time, rows returned and errors. Click a column to sort by
+it, tick **Errors only** to see failing statements, and **Export CSV** to
+download what is shown. Your app's own traffic appears when Studio is embedded
+in your app (see below). Click a statement to open it in the SQL view.
 
 ### Keyboard shortcuts
 
@@ -491,7 +493,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `sql-schema` | none | `{ dialect, namespace }` |
 | `sql-lint` | `sql` | `{ diagnostics[] }` |
 | `sql-explain` | `sql, analyze?` | `{ plans[{ statement, from, to, text, rows, note, error }] }` (at most 20 statements) |
-| `insights` | `since?, limit?, includeStudio?, reset?` | `{ totalQueries, studioQueries, queries[] }` |
+| `insights` | `since?, limit?, includeStudio?, reset?, sort?` (`total`, `avg`, `p95`, `max`, `count`, `rows`, `errors`, `lastSeen`) | `{ totalQueries, studioQueries, queries[] }` |
 | `schema-diff` | none | `{ inSync, up[], down[] }` |
 | `migrations` | none | `{ configured, migrations[] }` |
 | `db-objects` | none | `{ types[], objects[], errors[], truncated, templates }` |
