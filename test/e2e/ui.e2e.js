@@ -103,6 +103,29 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/of 56 rows/.test(await counter()), await counter());
   });
 
+  await step("Ctrl/Cmd+F and / open the table search; Ctrl/Cmd+F in it is the browser's find", async () => {
+    await cell(1, 1).click();
+    await page.keyboard.press("ControlOrMeta+f");
+    assert(await page.evaluate(() => document.activeElement.id === "search"), "Ctrl/Cmd+F from the grid focuses the search");
+    await page.keyboard.type("hamilton");
+    await settle(700);
+    assert(/of 13 rows/.test(await counter()), await counter());
+    const prevented = await page.evaluate(() => {
+      const ev = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true });
+      document.getElementById("search").dispatchEvent(ev);
+      return ev.defaultPrevented;
+    });
+    assert(!prevented, "a second Ctrl+F is left to the browser");
+    await page.keyboard.press("Escape");
+    await settle(500);
+    assert(/of 56 rows/.test(await counter()), "Escape clears: " + (await counter()));
+    await page.evaluate(() => document.activeElement.blur());
+    await page.keyboard.press("/");
+    assert(await page.evaluate(() => document.activeElement.id === "search"), "/ focuses the search");
+    assert((await page.inputValue("#search")) === "", "the slash is not typed");
+    await page.keyboard.press("Escape");
+  });
+
   await step("filter: column menu → operator menu → value → pill; AND/OR; Clear all", async () => {
     await page.click("#filter-btn");
     await page.keyboard.type("views");
