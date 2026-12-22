@@ -64,7 +64,8 @@ edits and filters them as ObjectIds.
   - **copy as** (CSV, JSON, Markdown, TSV, or SQL `INSERT` statements written
     in your database's dialect, ready for a seed or migration script),
     **Edit N rows**, **Duplicate N
-    rows** and **Delete N rows** while rows are selected. **Edit N rows** picks
+    rows** and **Delete N rows** while rows are selected, and **Compare** with exactly two:
+    the rows side by side, column by column, with the differences marked. **Edit N rows** picks
     a column and opens its usual editor; the value is staged in every selected
     row, to save or discard with the other edits.
   - On the right: **Views** (saved views), **Columns**, **Export** and

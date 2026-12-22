@@ -461,6 +461,26 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click("#discard-btn");
   });
 
+  await step("compare two selected rows, differences marked", async () => {
+    await go("#table=user");
+    await page.locator("#grid tbody td.rowsel").nth(0).click();
+    assert(!(await page.isVisible("#compare-btn")), "needs two rows");
+    await page.locator("#grid tbody td.rowsel").nth(1).click();
+    await page.click("#compare-btn");
+    await page.waitForSelector("#compare-table");
+    const heads = await page.locator("#compare-table thead th").allTextContents();
+    assert(heads.join("|") === "column|id = 1|id = 2", heads.join("|"));
+    const diff = await page.locator("#compare-table tr.diff th").allTextContents();
+    assert(diff.includes("email") && diff.includes("name") && !diff.includes("createdAt"), diff.join());
+    assert((await page.textContent("#compare-summary")) === `${diff.length} columns differ`, await page.textContent("#compare-summary"));
+    await page.check("#compare-only");
+    assert((await page.locator("#compare-table tbody tr").count()) === diff.length, "only differences");
+    await page.uncheck("#compare-only");
+    await page.keyboard.press("Escape");
+    for (const i of [0, 1]) await page.locator("#grid tbody td.rowsel").nth(i).click();
+    await go("#table=post"); // where the next step expects to be
+  });
+
   await step("row selection: copy as JSON, Delete N rows", async () => {
     await page.locator("#grid tbody td.rowsel").nth(0).click();
     await page.locator("#grid tbody td.rowsel").nth(2).click({ modifiers: ["Shift"] });

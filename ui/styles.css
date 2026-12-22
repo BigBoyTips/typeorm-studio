@@ -889,3 +889,15 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 .split > .split-more { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; padding: 0 6px; min-width: 0; }
 .sample .sample-line { display: flex; align-items: center; gap: 10px; margin: 10px 0 8px; }
 .sample .sample-line .field { width: 90px; }
+
+/* compare two rows */
+.compare .cmp-wrap { max-height: min(60vh, 520px); overflow: auto; margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; }
+.cmp { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+.cmp th, .cmp td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
+.cmp thead th { position: sticky; top: 0; background: var(--bg-3); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmp thead th:first-child, .cmp tbody th { width: 28%; }
+.cmp tbody th { font-weight: 500; color: var(--muted); }
+.cmp tr.diff td { background: var(--edited-bg); }
+.cmp .cmp-null { color: var(--faint); font-style: italic; }
+.cmp tr.diff th { color: var(--fg); font-weight: 600; }
+.cmp tbody tr:last-child > * { border-bottom: 0; }
