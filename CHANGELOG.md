@@ -527,6 +527,10 @@ All notable changes to this project are listed here. The format follows
 - **Dates could be shown and saved a day off** when the driver reads them in another time zone than the server's: with
   `timezone` on MySQL and MariaDB (`"Z"` on a server west of UTC was enough), `useUTC: true` on SQL Server, and for columns
   with `utc: true`. A row saved without touching its date moved it by a day.
+- **"March 5, 2026" in a date column was stored as 2002-03-05** on PostgreSQL and SQL Server, and as "March 5, 2" on
+  SQLite: only the first ten characters were kept. The day is now taken as it is written, in any spelling. 05.03.2026
+  is March 5, not May 3, and what has no year ("March 5", "1.5", 45000) is refused; it was stored as a day in 2001 or
+  in the year 45000.
 
 ## [2.2.2] - 2026-12-20
 

@@ -3721,3 +3721,32 @@ test("a day is the same day whatever zone the driver reads dates in", { skip: DB
     await own.destroy();
   }
 });
+
+test("a date column takes the day as it is written, and nothing that isn't a whole date", async () => {
+  const zone = process.env.TZ;
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioSpelled", tableName: "studio_spelled", columns: { id: { type: Number, primary: true }, day: { type: "date" }, at: { type: Date, nullable: true } } })], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    for (const tz of ["America/St_Johns", "Asia/Phnom_Penh"]) {
+      process.env.TZ = tz;
+      for (const timeZone of [undefined, "Europe/Paris"]) {
+        const save = async (row) => run({ procedure: "insert", table: "StudioSpelled", timeZone, rows: [{ id: 1, ...row }], existing: "update" });
+        for (const text of ["2026-03-05", "2026-3-5", "2026/03/05", "3/5/2026", "March 5, 2026", "5 Mar 2026", "Thu, 05 Mar 2026 10:00:00 GMT", "Thu Mar 05 2026 23:30:00 GMT-0500 (Eastern Standard Time)", "2026-03-05T23:30:00Z", "2026-03-05T01:00:00+14:00", "05.03.2026", "5.3.2026 14:30"]) {
+          const r = await save({ day: text });
+          assert.equal(r.ok ? r.result.rows[0].day : r.error.message, "2026-03-05", `${tz} ${timeZone}: ${text}`);
+        }
+        assert.equal((await save({ day: "2026" })).result.rows[0].day, "2026-01-01");
+        for (const text of ["March 5", "1.5", "12/25", "45000", "2026-02-30", "31.02.2026", "13.13.2026"]) assert.match((await save({ day: text })).error?.message ?? text, /is not a valid date \(day\)/);
+        const { rows } = (await save({ day: "2026-03-05", at: "05.03.2026 9:05" })).result;
+        const at = new Date(rows[0].at);
+        assert.equal(timeZone ? at.toISOString() : at.toString().slice(0, 24), timeZone ? "2026-03-05T08:05:00.000Z" : "Thu Mar 05 2026 09:05:00");
+        assert.match((await save({ day: "2026-03-05", at: "45000" })).error?.message ?? "", /is not a valid date \(at\)/);
+      }
+    }
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+    await own.query("DROP TABLE studio_spelled");
+    await own.destroy();
+  }
+});

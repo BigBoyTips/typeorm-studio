@@ -30,7 +30,7 @@ import { dateOnly, intervalText, mssqlTable, mysqlOffset, runReadingColumns, typ
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
 import { readTransformed } from "./transformed";
-import { dayStart, readMoment } from "./zone";
+import { dayStart, readDay, readMoment } from "./zone";
 
 // TypeORM's index doesn't name these two, and their own files aren't found with `moduleResolution: "bundler"`
 export type ColumnMetadata = EntityMetadata["columns"][number];
@@ -1658,9 +1658,9 @@ export class TypeormStudioAdapter {
       }
       if (g === "boolean") return parseBoolean(v, c.databaseName);
       if (g === "datetime") {
-        const d = readMoment(v);
-        if (Number.isNaN(d.getTime())) throw new StudioError(`"${v}" is not a valid date (${c.databaseName})`);
-        return t === "date" ? v.slice(0, 10) : d;
+        const d = t === "date" ? readDay(v) : readMoment(v);
+        if (d === undefined || (d instanceof Date && Number.isNaN(d.getTime()))) throw new StudioError(`"${v}" is not a valid date (${c.databaseName})`);
+        return d;
       }
       // A string for a JSON column is JSON text. TypeORM encodes the value it is given, so it gets the
       // value the text stands for: given the text, it would store one long quoted string.
