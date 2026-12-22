@@ -1743,6 +1743,8 @@ export class TypeormStudioAdapter {
     const out = this.coerceValue(c, v);
     // TypeORM sets the milliseconds of what it stores in a `datetime` of SQL Server to 0, in the Date itself
     if (out instanceof Date && this.dataSource.options.type === "mssql" && columnType(c).name === "datetime") Object.defineProperty(out, "setUTCMilliseconds", { value: () => out.getTime(), configurable: true });
+    // and it makes 0001-01-01 for a `date` there a day in 1901
+    if (typeof out === "string" && /^00\d\d-/.test(out) && this.dataSource.options.type === "mssql" && columnType(c).name === "date") return new Date(`${out.slice(0, 10)}T00:00:00`);
     return out;
   }
 
@@ -1895,7 +1897,8 @@ export class TypeormStudioAdapter {
       // becomes the next day, and which can't be compared with a `time` at all. The precision is left
       // out, so nothing is rounded to the column's.
       const driver = this.dataSource.driver as unknown as { parametrizeValue(c: { type: unknown }, v: unknown): unknown };
-      if (/^(datetime2|datetimeoffset|time)$/.test(columnType(c).name)) return driver.parametrizeValue({ type: c.type }, out);
+      // `datetime` begins in 1753
+      if (/^(datetime2|datetimeoffset|time)$/.test(columnType(c).name) || (columnType(c).name === "date" && out.getFullYear() < 1753)) return driver.parametrizeValue({ type: c.type }, out);
     }
     return out;
   }

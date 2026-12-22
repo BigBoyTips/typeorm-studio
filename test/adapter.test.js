@@ -4008,3 +4008,28 @@ test("a datetimeoffset keeps the offset that was typed, and the one it had when 
     await own.destroy();
   }
 });
+
+test("a date in the first century, such as .NET's 0001-01-01, stays in it", async () => {
+  const type = { sqlite: "datetime", postgres: "timestamptz", mysql: null, mariadb: null, mssql: "datetime2" }[DB];
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioEarly", tableName: "studio_early", columns: { id: { type: Number, primary: true }, day: { type: "date", nullable: true }, ...(type ? { at: { type, nullable: true } } : {}) } })], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    for (const timeZone of [undefined, "UTC"]) {
+      const go = async (request) => { const r = await run({ table: "StudioEarly", timeZone, ...request }); assert.equal(r.ok, true, r.error?.message); return r.result; };
+      const text = (column) => (DB === "mssql" ? `CONVERT(varchar(10), ${column}, 23)` : `CAST(${column} AS ${/mysql|mariadb/.test(DB) ? "CHAR" : "TEXT"})`);
+      for (const day of ["0001-01-01", "0099-12-31", "1700-02-28", "1899-12-31"]) {
+        await go({ procedure: "insert", rows: [{ id: 1, day, ...(type ? { at: `${day} 12:00:00` } : {}) }] });
+        const [row] = await own.query(`SELECT ${text("day")} AS day${type ? `, ${text("at")} AS at` : ""} FROM studio_early`);
+        assert.equal(row.day, day);
+        if (type) assert.equal(String(row.at).slice(0, 10), day);
+        const find = async (column, operator, value) => (await go({ procedure: "query", pageIndex: 0, pageSize: 9, sortOrder: [], filter: g([f(column, operator, value)]) })).rows.length;
+        assert.deepEqual([await find("day", "=", day), await find("day", "<=", day), await find("day", "<", day), await find("day", "in", [day])], [1, 1, 0, 1], day);
+        if (type) assert.deepEqual([await find("at", "=", `${day} 12:00:00`), await find("at", ">", `${day} 12:00:00`)], [1, 0], day);
+        await go({ procedure: "delete", rows: [{ id: 1 }] });
+      }
+    }
+  } finally {
+    await own.query("DROP TABLE studio_early");
+    await own.destroy();
+  }
+});

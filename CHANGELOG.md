@@ -558,6 +558,8 @@ All notable changes to this project are listed here. The format follows
   and undoing an edit of a `now()` default put it back with milliseconds only. They are still shown with milliseconds.
 - SQL Server: a `datetimeoffset` keeps the offset that is typed or imported (`+07:00`), and undoing an edit puts back the
   one it had. Both became `+00:00`, the same moment.
+- **0001-01-01, which .NET stores for no date, stays 0001-01-01.** Typed or imported with a time it was stored in 2001,
+  and in a `date` column of SQL Server in 1901, also when an edit of it was undone. Filters by dates before 1753 work there.
 
 ## [2.2.2] - 2026-12-20
 
