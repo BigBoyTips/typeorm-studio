@@ -861,6 +861,28 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.isHidden("#sql-plan") && n === "1", `the DELETE didn't run, and results replace the plan: ${n} · ${await page.textContent("#sql-status")}`);
   });
 
+  await step("SQL view: Format lays the query out, undo puts it back, bad SQL is left alone", async () => {
+    const text = () => page.evaluate(() => [...document.querySelectorAll("#sql-editor .cm-line")].map((l) => l.textContent).join("\n"));
+    await page.locator("#sql-editor .cm-content").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText("select id, title from post where views > 500 order by views desc");
+    await page.click("#sql-format");
+    const formatted = await text();
+    assert(/^select\n  id,\n  title\nfrom\n  post\nwhere\n  views > 500\norder by\n  views desc$/.test(formatted), formatted);
+    await page.keyboard.press("ControlOrMeta+z");
+    assert((await text()) === "select id, title from post where views > 500 order by views desc", "undo: " + (await text()));
+    await page.keyboard.press("Shift+Alt+F");
+    assert((await text()) === formatted, "shortcut formats too");
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText("select (( from");
+    const bad = await text();
+    await page.click("#sql-format");
+    await page.waitForSelector(".toast.error", { timeout: 3000 });
+    assert(/Can't format this SQL/.test(await page.locator(".toast.error").last().textContent()), "error toast");
+    assert((await text()) === bad && bad.startsWith("select (( from"), "unchanged: " + JSON.stringify(await text()));
+    await page.locator(".toast.error .toast-x").last().click().catch(() => undefined);
+  });
+
   await step("Queries view shows grouped statements", async () => {
     await openView("queries");
     await settle(800);
