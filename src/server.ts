@@ -206,6 +206,9 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         return (adapter as TypeormStudioAdapter).rowsSql(req.table, req.rows);
       case "query":
         return adapter.query(req);
+      case "view-sql":
+        if (mongo) throw new StudioError("The table view has no SQL for MongoDB");
+        return (adapter as TypeormStudioAdapter).viewSql(req);
       case "export":
         return exportRows(req);
       case "insert":

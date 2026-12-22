@@ -1281,6 +1281,28 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.waitForSelector("#grid td[data-r]");
   });
 
+  await step("Export menu: open this page's query in SQL; running it gives the same rows", async () => {
+    await go("#table=post&view=table&search=hamilton&size=10&page=2");
+    const idc = await colIndex("id");
+    const ids = [];
+    const n = await rowCount();
+    assert(n > 0, "rows on page 2: " + (await counter()));
+    for (let r = 0; r < n; r++) ids.push((await cell(r, idc).textContent()).trim());
+    await page.click("#export-btn");
+    await page.click("#open-view-sql");
+    await page.waitForFunction(() => /LIMIT/i.test(document.querySelector("#sql-editor .cm-content")?.innerText || ""));
+    const sql = await page.locator("#sql-editor .cm-content").innerText();
+    assert(/hamilton/i.test(sql) && !/\?/.test(sql.replace(/'(?:[^']|'')*'/g, "")), sql);
+    await page.locator("#sql-editor .cm-content").click();
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await page.waitForFunction(() => /rows? ·/.test(document.querySelector("#sql-status").textContent));
+    assert(new RegExp(`^${n} rows?`).test(await page.textContent("#sql-status")), await page.textContent("#sql-status"));
+    const heads = await page.$$eval("#sql-grid thead th", (t) => t.map((x) => x.textContent.trim()));
+    const at = heads.indexOf("id");
+    const got = await page.$$eval("#sql-grid tbody tr", (trs, at) => trs.map((tr) => tr.children[at]?.textContent.trim()), at);
+    assert(JSON.stringify(got) === JSON.stringify(ids), `${heads} | ${got} vs ${ids}`);
+  });
+
   await step("exported CSV files neutralise spreadsheet formulas; JSON keeps values exact", async () => {
     await go("#table=tag&view=table");
     const lc = await colIndex("label");

@@ -2913,7 +2913,8 @@
         el("input", { type: "checkbox", id: "export-visible", checked: visibleOnly, onchange: (e) => { store.set("export-visible", e.target.checked); openExportMenu(); } }),
         el("span", { text: `Only the ${plural(shown, "visible column")}` })) : null,
       isMongo() ? null : el("div", { class: "m-sep" }),
-      isMongo() ? null : el("button", { class: "m-item", id: "find-code-item", onclick: showFindCode }, ico("code"), el("span", { text: "TypeORM find() code" }), el("span", { class: "hint", text: "this view" }))));
+      isMongo() ? null : el("button", { class: "m-item", id: "find-code-item", onclick: showFindCode }, ico("code"), el("span", { text: "TypeORM find() code" }), el("span", { class: "hint", text: "this view" })),
+      S.caps.sqlEditor && !isMongo() ? el("button", { class: "m-item", id: "open-view-sql", title: "The SELECT this page runs, with its values written in", onclick: () => { closeFloating(); openViewSql(); } }, ico("code"), el("span", { text: "Open this page's query in SQL" })) : null));
     floatingOnClose = null;
     place(m, $("#export-btn"), { width: 300 });
   }
@@ -3061,6 +3062,16 @@
     floatingOnClose = null;
     place(pop, $("#export-btn"), { width: Math.min(560, window.innerWidth - 16) });
     copy.focus();
+  }
+  /** The table view's query (this page) in the SQL view, to change and run by hand. */
+  async function openViewSql() {
+    try {
+      const joins = joinKeys();
+      const r = await call("view-sql", { table: S.table, pageIndex: S.infinite ? 0 : S.page, pageSize: S.infinite ? Math.max(S.size, S.rows.length) : S.size, sortOrder: S.sort, filter: S.filter, search: S.search || undefined, joins: joins.length ? joins : undefined });
+      await openSqlWith(r.sql + ";");
+    } catch (e) {
+      toast(e.message, true);
+    }
   }
   function pickImportFile() {
     if (isReadOnly()) return;

@@ -674,7 +674,53 @@ export class TypeormStudioAdapter {
    * One page of rows plus the number of rows matching the filter. `count: false` skips the
    * count (filteredRowCount is then -1), for callers that page through a result they already counted.
    */
-  async query(d: QueryDetails, { count = d.count !== false }: { count?: boolean } = {}): Promise<QueryResult> {
+  /**
+   * The SELECT behind a table view (filters, search, sort, joins and the page), with its parameters
+   * written in as literals so it runs as it stands in the SQL view. Nothing is executed.
+   */
+  async viewSql(d: QueryDetails): Promise<{ sql: string }> {
+    let sql = "";
+    await this.query(d, { count: false, plan: (qb) => (sql = this.inlineParameters(...qb.getQueryAndParameters())) });
+    return { sql };
+  }
+
+  /** One value as a SQL literal in this database's dialect. */
+  private literal(v: unknown): string {
+    const t = this.dataSource.options.type;
+    const mysql = t === "mysql" || t === "mariadb" || t === "aurora-mysql";
+    const quote = (s: string) => `${t === "mssql" ? "N" : ""}'${(mysql ? s.replace(/\\/g, "\\\\") : s).replace(/'/g, "''")}'`;
+    if (v === null || v === undefined) return "NULL";
+    // Postgres gets parameters as untyped text, so `published = 1` works as a parameter but not as a
+    // bare number: write numbers as quoted literals there, which Postgres types from the column the same way
+    if (typeof v === "number" || typeof v === "bigint") return t === "postgres" || t === "cockroachdb" || t === "aurora-postgres" ? `'${v}'` : String(v);
+    if (typeof v === "boolean") return t === "postgres" || t === "cockroachdb" || t === "aurora-postgres" ? String(v).toUpperCase() : v ? "1" : "0";
+    if (v instanceof Date) return quote(t === "postgres" || t === "cockroachdb" ? v.toISOString() : v.toISOString().replace("T", " ").replace("Z", ""));
+    if (Buffer.isBuffer(v)) return t === "postgres" || t === "cockroachdb" ? `'\\x${v.toString("hex")}'` : `X'${v.toString("hex")}'`;
+    if (typeof v === "object") return quote(JSON.stringify(v));
+    return quote(String(v));
+  }
+
+  /** Puts parameters into a query built by TypeORM: $1 (Postgres), @0 (SQL Server), :1 (Oracle), else ?. */
+  private inlineParameters(sql: string, params: unknown[]): string {
+    const t = this.dataSource.options.type;
+    // skip quoted names and string literals: a placeholder character inside them is text
+    const re =
+      t === "postgres" || t === "cockroachdb" || t === "aurora-postgres"
+        ? /("(?:[^"]|"")*"|'(?:[^']|'')*')|\$(\d+)/g
+        : t === "mssql"
+          ? /(\[[^\]]*\]|'(?:[^']|'')*')|@(\d+)/g
+          : t === "oracle"
+            ? /("(?:[^"]|"")*"|'(?:[^']|'')*')|:(\d+)/g
+            : /(`(?:[^`]|``)*`|"(?:[^"]|"")*"|'(?:[^']|'')*')|(\?)/g;
+    let next = 0;
+    return sql.replace(re, (all, quoted: string | undefined, n: string | undefined) => {
+      if (quoted) return all;
+      const i = n === "?" ? next++ : t === "postgres" || t === "cockroachdb" || t === "aurora-postgres" || t === "oracle" ? Number(n) - 1 : Number(n);
+      return i < params.length ? this.literal(params[i]) : all;
+    });
+  }
+
+  async query(d: QueryDetails, { count = d.count !== false, plan: onPlan }: { count?: boolean; plan?: (qb: SelectQueryBuilder<ObjectLiteral>) => void } = {}): Promise<QueryResult> {
     const m = this.meta(d.table);
     const pageSize = Math.min(Math.max(1, Math.floor(d.pageSize) || 50), MAX_PAGE_SIZE);
     const pageIndex = Math.max(0, Math.floor(d.pageIndex) || 0);
@@ -735,6 +781,11 @@ export class TypeormStudioAdapter {
       qb = outerPlan.apply(qb);
     }
     const shown = joined;
+    if (onPlan) {
+      // only the statement is wanted (viewSql): nothing runs
+      onPlan(qb);
+      return { rows: [], filteredRowCount: -1, sql: qb.getQuery(), durationMs: 0 };
+    }
 
     // The count joins only what its WHERE needs: a LEFT JOIN on a to-one relation never changes
     // the count, and SQLite or MySQL would otherwise join every row just to count them.
