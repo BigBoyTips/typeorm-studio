@@ -54,6 +54,13 @@ All notable changes to this project are listed here. The format follows
   a transaction.
 - Run SQL reports the rows an `INSERT` changed on PostgreSQL and SQLite.
 
+### Fixed
+
+- Inserting into the junction table of a many-to-many relation (Insert row,
+  Import, Duplicate) wrote NULLs and failed on NOT NULL: `repository.create()`
+  drops a junction's virtual relation columns. Junction rows are now inserted
+  with their values as given.
+
 ## [2.2.2] - 2026-12-20
 
 ### Fixed
