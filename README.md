@@ -607,6 +607,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `row-estimates` | none | `{ rows: { [entity]: number }, exact }`: from the catalog without scanning (PostgreSQL `reltuples`, InnoDB `TABLE_ROWS`, SQL Server partition rows, MongoDB `estimatedDocumentCount`); exact `COUNT(*)` on SQLite |
 | `column-stats` | `table, column, filter?, search?` | `{ rows, nulls, distinct, min?, max?, top[] }` |
 | `sql-schema` | none | `{ dialect, namespace }` |
+| `table-ddl` | `table` | `{ statements[], note }`: the CREATE TABLE (with indexes and foreign keys) or CREATE VIEW that TypeORM would run for the entity. Nothing is executed. SQL databases only. |
 | `sql-lint` | `sql` | `{ diagnostics[] }` |
 | `sql-explain` | `sql, analyze?` | `{ plans[{ statement, from, to, text, rows, note, error }] }` (at most 20 statements) |
 | `insights` | `since?, limit?, includeStudio?, reset?, sort?` (`total`, `avg`, `p95`, `max`, `count`, `rows`, `errors`, `lastSeen`) | `{ totalQueries, studioQueries, queries[] }` |

@@ -345,6 +345,7 @@ export type StudioRequest =
   | { procedure: "delete"; table: string; rows: Record<string, unknown>[] }
   | { procedure: "raw"; sql: string; params?: Record<string, unknown> }
   | { procedure: "sql-schema" }
+  | { procedure: "table-ddl"; table: string }
   | { procedure: "sql-lint"; sql: string }
   | {
       /** The plan of each statement, never running it, unless `analyze` runs it in a rolled-back transaction. */

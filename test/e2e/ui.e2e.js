@@ -2163,6 +2163,23 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await settle(200);
   });
 
+  await step("table info: CREATE TABLE from the entity, then Open in SQL", async () => {
+    await go("#table=post&view=table");
+    await page.click("#info-btn");
+    await page.waitForSelector("#rp-body .ep-ddl-sec");
+    await page.click("#rp-body .ep-ddl-sec summary");
+    await page.waitForSelector("#rp-body .ep-ddl pre");
+    const sql = await page.textContent("#rp-body .ep-ddl pre");
+    assert(/^CREATE TABLE "post" \(\n  "id" /.test(sql), sql.slice(0, 60));
+    assert(/FOREIGN KEY \("authorId"\) REFERENCES "user"/.test(sql), "the foreign key is part of it");
+    await page.click('#rp-body .ep-ddl-actions button:has-text("Open in SQL")');
+    await page.waitForFunction(() => /CREATE TABLE "post"/.test(document.querySelector("#sql-editor .cm-content")?.innerText || ""));
+    await go("#table=post&view=table&sort=views:desc");
+    // the panel stays open across views: close it for the steps after this one
+    if (await page.isVisible("#row-panel .ep-ddl-sec")) await page.click("#info-btn");
+    await page.waitForSelector("#row-panel .ep-ddl-sec", { state: "hidden" });
+  });
+
   await step("theme button: switches, survives a reload, then follows the system again", async () => {
     await page.emulateMedia({ colorScheme: "light" });
     await go("#table=post&view=table");
