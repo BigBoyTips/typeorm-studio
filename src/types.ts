@@ -87,6 +87,8 @@ export interface StudioTable {
   id: string;
   tableName: string;
   schema: string | null;
+  /** Only for a table of another database than the connection's (`@Entity({ database })`). */
+  database?: string;
   kind: "entity" | "view" | "junction" | "closure";
   readOnly: boolean;
   primaryKeys: string[];

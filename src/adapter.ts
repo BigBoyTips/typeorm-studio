@@ -505,6 +505,7 @@ export class TypeormStudioAdapter {
       id: this.ids.of(m),
       tableName: m.tableName,
       schema: m.schema ?? null,
+      ...(m.database ? { database: m.database } : {}),
       kind,
       readOnly: kind === "view" || m.primaryColumns.length === 0,
       comment: m.comment || null,
@@ -1497,6 +1498,7 @@ export class TypeormStudioAdapter {
     const current = found[0]?.current ?? "";
     const rows: Record<string, number> = {};
     for (const m of whole) {
+      if (t === "mssql" && m.database && m.database !== this.dataSource.driver.database) continue; // not in this catalog
       // MySQL's "schema" is the database
       const schema = (t === "mysql" || t === "mariadb" || t === "aurora-mysql" ? m.database : m.schema) || current;
       const n = byKey.get(key(schema, m.tableName));

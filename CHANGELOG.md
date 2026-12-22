@@ -492,6 +492,8 @@ All notable changes to this project are listed here. The format follows
   `content (Photo)`, and reloading, going back or opening a link no longer switches to another of them.
 - With table inheritance, the column that says which entity a row is offers those entities to choose from, and sample
   rows use them. A name that no entity has is refused; it was replaced by the parent's without a word.
+- "Query in SQL" works for tables called `user`, `order`, `group` and the like: names are always quoted. On PostgreSQL
+  the statement for `user` ran, but gave the name of the login. It also finds tables of another database.
 
 ## [2.2.2] - 2026-12-20
 

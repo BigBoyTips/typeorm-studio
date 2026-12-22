@@ -792,7 +792,10 @@
   function selectStatement(t) {
     if (isMongo()) return `db.getCollection(${JSON.stringify(t.tableName)}).find({}).limit(100)`;
     const d = S.meta.driver;
-    const name = (/postgres|mssql/.test(d) && t.schema ? quoteIdent(t.schema) + "." : "") + quoteIdent(t.tableName);
+    // quoted always: "user" and "order" are words of SQL, and on PostgreSQL `FROM user` even runs and gives the login's name
+    const other = t.database && /mysql|mariadb|mssql/.test(d) ? quoteIdent(t.database, true) + "." : "";
+    const schema = /postgres|cockroach|mssql|oracle/.test(d) && t.schema ? quoteIdent(t.schema, true) + "." : other && d === "mssql" ? "." : "";
+    const name = other + schema + quoteIdent(t.tableName, true);
     if (d === "mssql") return `SELECT TOP 100 *\nFROM ${name};`;
     if (d === "oracle") return `SELECT *\nFROM ${name}\nFETCH FIRST 100 ROWS ONLY;`;
     return `SELECT *\nFROM ${name}\nLIMIT 100;`;
@@ -6448,7 +6451,7 @@
   const unquote = (s) => (/^"/.test(s) ? s.slice(1, -1).replace(/""/g, '"') : /^`/.test(s) ? s.slice(1, -1).replace(/``/g, "`") : /^\[/.test(s) ? s.slice(1, -1).replace(/\]\]/g, "]") : s);
   function quoteIdent(s, always = false) {
     const driver = S.meta.driver;
-    if (!always && (/postgres/.test(driver) ? /^[a-z_][a-z0-9_]*$/ : /^[A-Za-z_]\w*$/).test(s)) return s;
+    if (!always && (/postgres|cockroach/.test(driver) ? /^[a-z_][a-z0-9_]*$/ : /^[A-Za-z_]\w*$/).test(s)) return s;
     if (/mysql|mariadb/.test(driver)) return "`" + s.replace(/`/g, "``") + "`";
     if (driver === "mssql") return `[${s.replace(/\]/g, "]]")}]`;
     return `"${s.replace(/"/g, '""')}"`;

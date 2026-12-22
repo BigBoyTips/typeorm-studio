@@ -1370,7 +1370,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
       await settle(500);
     };
     await pick("profile", "sql");
-    await page.waitForFunction(() => /FROM profile\s+LIMIT 100;/.test(document.querySelector("#sql-editor .cm-content")?.innerText || ""));
+    await page.waitForFunction(() => /FROM "profile"\s+LIMIT 100;/.test(document.querySelector("#sql-editor .cm-content")?.innerText || ""));
     await page.locator("#sql-editor .cm-content").click();
     await page.keyboard.press("ControlOrMeta+Enter");
     await page.waitForFunction(() => /rows? ·/.test(document.querySelector("#sql-status").textContent));

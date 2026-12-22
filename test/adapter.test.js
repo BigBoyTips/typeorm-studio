@@ -3298,3 +3298,32 @@ test("the UI tells entities that are kept in one table apart, also in its links"
   assert.equal(findTable("content", "public", undefined), tables[0], "an older link");
   assert.equal(findTable("content", "public", "Gone"), tables[0]);
 });
+
+test("\"Query in SQL\" lists the table it was asked for, whatever its name is", async () => {
+  const app = require("node:fs").readFileSync(require("node:path").join(__dirname, "../ui/app.js"), "utf8");
+  const code = ["quoteIdent", "selectStatement"].map((name) => {
+    const start = app.indexOf(`  function ${name}(`);
+    return app.slice(start, app.indexOf("\n  }\n", start) + 5);
+  }).join("\n");
+  const names = ["user", "order", "group", "CamelCase", "with space", "1st"];
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: names.map((tableName, i) => new EntitySchema({ name: `StudioName${i}`, tableName, columns: { id: { type: Number, primary: true }, mark: { type: String } } })), synchronize: true });
+  await own.initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const { result: meta } = await run({ procedure: "introspect" });
+    const statement = new Function("S", "isMongo", `${code}; return selectStatement;`)({ meta }, () => false);
+    for (const [i, mark] of names.entries()) await own.getRepository(`StudioName${i}`).insert({ id: 1, mark });
+    for (const t of meta.tables) {
+      const r = await run({ procedure: "raw", sql: statement(t) });
+      assert.deepEqual(r.ok ? r.result.rows.map((x) => x.mark) : r.error.message, [t.tableName]);
+    }
+    const [t] = meta.tables;
+    const there = statement({ ...t, tableName: "t", database: "other" });
+    if (DB === "mssql") assert.match(there, /FROM \[other\]\.\.\[t\];/);
+    if (DB === "mysql" || DB === "mariadb") assert.match(there, /FROM `other`\.`t`\s/);
+  } finally {
+    const q = (name) => (DB === "mysql" || DB === "mariadb" ? `\`${name}\`` : `"${name}"`);
+    for (const name of names) await own.query(`DROP TABLE ${q(name)}`);
+    await own.destroy();
+  }
+});
