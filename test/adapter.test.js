@@ -157,6 +157,31 @@ test("insert through FK column, update, set relation null, delete", async () => 
   await assert.rejects(call({ procedure: "update", table: "Book", updates: [{ row: { id: row.id }, changes: { pages: 1 } }] }), /no longer exists/);
 });
 
+test("json columns store the value, not its text as a string", async () => {
+  const type = { sqlite: "json", postgres: "jsonb", mysql: "json", mariadb: "json", mssql: "simple-json" }[DB];
+  const Doc = new EntitySchema({ name: "StudioDoc", tableName: "studio_doc", columns: { id: { type: Number, primary: true }, doc: { type, nullable: true } } });
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [Doc], synchronize: true });
+  await own.initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    // a string is JSON text, as the editor and CSV files send it; anything else is the value
+    const docs = [['{"a": "it\'s \\\\ \\"q\\""}', { a: 'it\'s \\ "q"' }], [{ a: 1, b: [null, { c: 2 }] }, { a: 1, b: [null, { c: 2 }] }], ["[1, 2]", [1, 2]], ['"text"', "text"], ["12.5", 12.5]];
+    const text = { postgres: "doc::text", mysql: "CAST(doc AS CHAR)", mariadb: "CAST(doc AS CHAR)" }[DB] ?? "doc";
+    const stored = async () => (await own.query(`SELECT ${text} AS t FROM studio_doc ORDER BY id`)).map((r) => JSON.parse(r.t));
+    const inserted = await run({ procedure: "insert", table: "StudioDoc", rows: docs.map(([doc], i) => ({ id: i + 1, doc })) });
+    assert.ok(inserted.ok, inserted.error?.message);
+    assert.deepEqual(await stored(), docs.map(([, want]) => want));
+    const updated = await run({ procedure: "update", table: "StudioDoc", updates: docs.map(([doc], i) => ({ row: { id: i + 1 }, changes: { doc } })) });
+    assert.ok(updated.ok, updated.error?.message);
+    assert.deepEqual(await stored(), docs.map(([, want]) => want));
+    const bad = await run({ procedure: "update", table: "StudioDoc", updates: [{ row: { id: 1 }, changes: { doc: "{oops" } }] });
+    assert.match(bad.error.message, /Invalid JSON for doc/);
+  } finally {
+    await own.query("DROP TABLE studio_doc");
+    await own.destroy();
+  }
+});
+
 test("read-only mode blocks writes and raw SQL", async () => {
   const ro = createStudioDispatcher(ds, { readOnly: true });
   assert.equal((await ro({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 1 })).ok, true);

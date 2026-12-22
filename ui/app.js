@@ -615,6 +615,7 @@
       });
       if (id !== S.reqId) return;
       if (append) appendFrom = rowCount();
+      jsonAsText(T(), r.rows);
       S.rows = append ? S.rows.concat(r.rows) : r.rows;
       if (r.filteredRowCount >= 0) { S.total = r.filteredRowCount; S.countKey = countKey; }
       if (S.loadError) { S.loadError = null; renderFilterBar(); }
@@ -1424,6 +1425,15 @@
     } else position(node, anchor);
   }
 
+  /*
+   * In a JSON column, a string is JSON text everywhere in this file, as typed in the editor or found in a
+   * CSV file. A stored JSON string ("abc") arrives as its content (abc), so it is written out again here:
+   * otherwise it couldn't be told from the text of a number or an object, and couldn't be saved back.
+   */
+  function jsonAsText(t, rows) {
+    const cols = t ? t.columns.filter((c) => c.group === "json" && c.type !== "hstore").map((c) => c.name) : [];
+    for (const row of rows) for (const k of cols) if (typeof row[k] === "string") row[k] = JSON.stringify(row[k]);
+  }
   function setCell(dr, key, value) {
     if (dr.kind === "new") { dr.data[key] = value; return; }
     const orig = S.rows[dr.ri][key];
@@ -1516,7 +1526,7 @@
         : el("textarea", { rows: c.group === "json" ? 8 : 1, spellcheck: "false", "aria-label": c.name, "aria-describedby": "field-err" });
       input.value = initialText ?? (c.group === "json" && typeof current === "string" ? prettyJson(current) : asText(current, c));
       // an emptied number means NULL when the column allows it
-      read = () => (numeric ? (input.value.trim() === "" && c.nullable ? null : input.value.trim()) : input.value);
+      read = () => (numeric || c.group === "json" ? (input.value.trim() === "" && c.nullable ? null : input.value.trim()) : input.value);
       const auto = () => { if (!numeric && c.group !== "json") { input.style.height = "auto"; input.style.height = Math.min(300, input.scrollHeight + 2) + "px"; } };
       input.addEventListener("input", () => { auto(); if (errLine.textContent || c.group === "json" || numeric) validate(); });
       saveBtn = el("button", { type: "button", onclick: () => trySave() }, el("kbd", {}, c.group === "json" ? "Ctrl/Cmd+Enter" : "Enter"), "Save");

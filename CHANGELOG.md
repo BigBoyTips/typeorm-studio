@@ -41,6 +41,17 @@ All notable changes to this project are listed here. The format follows
 - On PostgreSQL, a procedure's OUT and INOUT values are output parameters instead
   of a result row, and a function run reports the rows it changed.
 
+### Fixed
+
+- **JSON columns (`json`, `jsonb`): a value edited, pasted or imported is stored as
+  that value.** Before, its text was stored as one JSON string: `{"a":1}` became
+  `"{\"a\":1}"`, on MySQL and MariaDB also for values sent as objects.
+  `simple-json` columns were not affected. To repair a column, check the rows
+  first, then:
+  - PostgreSQL: `UPDATE t SET doc = (doc #>> '{}')::jsonb WHERE jsonb_typeof(doc) = 'string' AND doc #>> '{}' ~ '^\s*[\[{]'`
+    (for `json`, use `json_typeof` and `::json`)
+  - MySQL, MariaDB: `UPDATE t SET doc = JSON_UNQUOTE(doc) WHERE JSON_TYPE(doc) = 'STRING' AND LEFT(TRIM(JSON_UNQUOTE(doc)), 1) IN ('{', '[')`
+
 ## [2.2.2] - 2026-12-20
 
 ### Fixed
