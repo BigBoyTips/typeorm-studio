@@ -8,7 +8,7 @@ import {
   parseBoolean,
   SEARCH_TIMEOUT_MESSAGE,
   SEARCH_TIMEOUT_MS,
-  sameSentValue,
+  sameSentValue, sentBinary,
   StudioError,
   rangeBounds,
   stringifyDefault,
@@ -18,6 +18,7 @@ import {
 } from "./adapter";
 import { logStudioOperation } from "./insights";
 import { relativeDate, relativeDay } from "./relative-date";
+import { EjsonLib, fromExtendedJson, toExtendedJson } from "./extended-json";
 import { BsonFactory, parseShell, parseShellValue, ShellCommand, ShellParseError, shellCollection, shellStringify } from "./mongo-shell";
 import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable, TableStructure, RowEstimates, ColumnStats } from "./types";
 
@@ -52,6 +53,8 @@ interface MongoLib {
   ObjectId: (new (hex?: string) => unknown) & { isValid(v: unknown): boolean };
   Decimal128: { fromString(s: string): unknown };
   Long: { fromString(s: string): unknown };
+  Binary: new (data: Uint8Array, subType?: number) => unknown;
+  BSON: { EJSON: EjsonLib };
 }
 
 /** Cursor-returning reads, write methods and scalar reads the console understands. */
@@ -69,6 +72,12 @@ const COLLECTION_ALIASES: Record<string, string> = { count: "countDocuments", ge
 const MAX_RAW_ROWS = 1000;
 /** Server-side JavaScript is never accepted in filter-bar queries. */
 const FORBIDDEN_OPERATORS = new Set(["$where", "$function", "$accumulator"]);
+
+/** An integer in digits that fits MongoDB's 64-bit integer. */
+function isLongText(s: string) {
+  if (!/^\s*[+-]?\d+\s*$/.test(s)) return false;
+  return BigInt.asIntN(64, BigInt(s.trim().replace(/^\+/, ""))) === BigInt(s.trim().replace(/^\+/, ""));
+}
 
 function escapeRegex(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -123,6 +132,7 @@ export class MongoStudioAdapter {
       objectId: (hex) => (hex ? new lib.ObjectId(hex) : new lib.ObjectId()),
       decimal: (s) => lib.Decimal128.fromString(s),
       long: (s) => lib.Long.fromString(s),
+      binary: (base64, subType) => new lib.Binary(Buffer.from(base64, "base64"), subType),
     };
   }
 
@@ -263,11 +273,16 @@ export class MongoStudioAdapter {
     }
     const g = this.group(c);
     const t = typeName(c);
+    if (g === "binary") {
+      const bytes = sentBinary(v);
+      return bytes ? new this.lib.Binary(bytes.data, bytes.subType) : v;
+    }
     if (typeof v === "string") {
       if (g === "numeric") {
         const n = Number(v);
         if (v.trim() === "" || Number.isNaN(n)) throw new StudioError(`"${v}" is not a number (${c.databasePath})`);
-        return n;
+        if (/decimal|numeric/.test(t)) return this.lib.Decimal128.fromString(v.trim());
+        return isLongText(v) && !Number.isSafeInteger(n) ? this.lib.Long.fromString(v.trim()) : n;
       }
       if (g === "boolean") return parseBoolean(v, c.databasePath);
       if (g === "datetime") {
@@ -276,14 +291,47 @@ export class MongoStudioAdapter {
         return d;
       }
       if (g === "json") {
+        let x: unknown;
         try {
-          return parseShellValue(v, this.bson);
+          x = parseShellValue(v, this.bson);
         } catch {
           if (t === "array") return v.split(",").map((s) => s.trim());
           throw new StudioError(`Invalid JSON for ${c.databasePath}`);
         }
+        return this.typedJson(c, x);
       }
-      if (t === "simple-array") return v.split(",");
+      if (t === "simple-array") {
+        try {
+          const x = JSON.parse(v);
+          if (Array.isArray(x)) return x;
+        } catch {
+          // a,b
+        }
+        return v.split(",");
+      }
+    } else if (g === "json") return this.typedJson(c, v);
+    return v;
+  }
+
+  /** A JSON field's value with its ObjectIds, dates and other typed values, which JSON can only describe. */
+  private typedJson(c: ColumnMetadata, v: unknown): unknown {
+    try {
+      return fromExtendedJson(v, this.lib.BSON.EJSON);
+    } catch (e) {
+      throw new StudioError(`${(e as Error).message} (${c.databasePath})`);
+    }
+  }
+
+  /** A field's value as replies send it: see {@link toExtendedJson} for what is inside JSON fields. */
+  private sent(c: ColumnMetadata, v: unknown): unknown {
+    if (v === null || typeof v !== "object") return v;
+    if (this.group(c) === "json") return toExtendedJson(v, this.lib.BSON.EJSON);
+    const type = (v as { _bsontype?: string })._bsontype;
+    // as text, like bigint and decimal columns on the SQL databases
+    if (type === "Long" || type === "Decimal128") return String(v);
+    if (type === "Binary" && this.group(c) === "binary") {
+      const { sub_type: subType, buffer } = v as { sub_type: number; buffer: Uint8Array };
+      return { $binary: Buffer.from(buffer).toString("base64"), ...(subType ? { subType } : {}) };
     }
     return v;
   }
@@ -304,12 +352,17 @@ export class MongoStudioAdapter {
     for (const c of m.columns) {
       const v = getPath(doc, c.databasePath);
       try {
-        out[c.databasePath] = v === undefined ? null : this.dataSource.driver.prepareHydratedValue(v, c);
+        out[c.databasePath] = v === undefined ? null : this.sent(c, this.dataSource.driver.prepareHydratedValue(v, c));
       } catch {
         out[c.databasePath] = v ?? null;
       }
     }
     return out;
+  }
+
+  /** `=` and `!=` on a fraction: 12.3 as MongoDB's usual number isn't equal to the Decimal128 12.3, so both are looked for. */
+  private alike(c: ColumnMetadata, v: unknown, text: string): unknown[] {
+    return typeof v === "number" && !Number.isInteger(v) && Number.isFinite(v) ? [v, this.lib.Decimal128.fromString(text.trim() || String(v))] : [v];
   }
 
   /* ---------- filtering (FilterGroup tree → Mongo query document) ---------- */
@@ -435,11 +488,13 @@ export class MongoStudioAdapter {
         const end = (operator: ">=" | "<=", v: ColumnFilter["value"]) => (v === null ? {} : (this.condition(m, { ...f, operator, value: v })[path] as Doc));
         return { [path]: { ...end(">=", lo), ...end("<=", hi) } };
       }
-      case "=":
-        return { [path]: val() };
+      case "=": {
+        const same = this.alike(c, val(), str);
+        return { [path]: same.length > 1 ? { $in: same } : same[0] };
+      }
       case "!=":
         // $ne alone also matches a missing or null field: leave those out, as the SQL databases do
-        return { [path]: { $nin: [val(), null] } };
+        return { [path]: { $nin: [...this.alike(c, val(), str), null] } };
       case ">":
         return { [path]: { $gt: val() } };
       case ">=":
@@ -619,7 +674,12 @@ export class MongoStudioAdapter {
   private apply(m: EntityMetadata, entity: ObjectLiteral, values: Record<string, unknown>) {
     for (const [name, raw] of Object.entries(values)) {
       const c = this.column(m, name);
-      c.setEntityValue(entity, this.coerce(c, raw));
+      let v = this.coerce(c, raw);
+      // a field that holds a Decimal128 keeps doing so, with the digits as typed
+      if (typeof v === "number" && Number.isFinite(v) && (c.getEntityValue(entity) as { _bsontype?: string } | null)?._bsontype === "Decimal128") {
+        v = this.lib.Decimal128.fromString(String(raw).trim());
+      }
+      c.setEntityValue(entity, v);
     }
     return entity;
   }

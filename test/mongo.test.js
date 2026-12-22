@@ -22,6 +22,7 @@ const Book = new EntitySchema({
     kind: { type: "enum", enum: ["novel", "manual"], nullable: true },
     tags: { type: "array", nullable: true },
     meta: { type: "json", nullable: true },
+    cover: { type: "binary", nullable: true },
     created: { type: Date, createDate: true },
     due: { type: "date", nullable: true },
     updated: { type: Date, updateDate: true },
@@ -361,6 +362,65 @@ test("!= leaves out documents without a value, as on the SQL databases", { skip 
     assert.ok(!(await titles("created", "2000-01-01")).includes("no pages"));
   } finally {
     await call({ procedure: "delete", table: "Book", rows: made.map((r) => ({ _id: r._id })) });
+  }
+});
+
+test("typed values inside JSON fields keep their types: edited, copied and typed in", { skip }, async () => {
+  const { ObjectId, Long, Decimal128, Binary, BSON: { UUID } } = require("mongodb");
+  const books = ds.mongoManager.getMongoRepository(Book);
+  const id = new ObjectId();
+  const author = new ObjectId();
+  const uuid = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+  const meta = { author, at: new Date("2024-05-06T07:08:09.123Z"), big: Long.fromString("9007199254740993"), price: Decimal128.fromString("1.10"), uuid: new UUID(uuid), bytes: new Binary(Buffer.from([1, 2])), re: /^a/i, n: 1, list: [{ x: author }] };
+  await books.insertOne({ _id: id, title: "typed", pages: Decimal128.fromString("12.30"), meta, tags: [author, "text"], created: new Date(), updated: new Date() });
+  // as stored, read without this test's own entity in between
+  const stored = async (_id) => {
+    const [d] = await ds.mongoManager.aggregate(Book, [{ $match: { _id } }, { $project: { meta: { $map: { input: { $objectToArray: "$meta" }, in: ["$$this.k", { $type: "$$this.v" }] } }, tag: { $type: { $arrayElemAt: ["$tags", 0] } }, inner: { $type: { $arrayElemAt: ["$meta.list.x", 0] } }, pages: { $type: "$pages" } } }]).toArray();
+    return { ...Object.fromEntries(d.meta), tag: d.tag, inner: d.inner, pages: d.pages };
+  };
+  const types = { author: "objectId", at: "date", big: "long", price: "decimal", uuid: "binData", bytes: "binData", re: "regex", n: "int", list: "array", tag: "objectId", inner: "objectId", pages: "decimal" };
+  assert.deepEqual(await stored(id), types);
+  const wire = async (_id) => JSON.parse(JSON.stringify((await q({ filter: g([f("_id", "=", String(_id))]) })).rows[0]));
+  const added = [];
+  try {
+    const row = await wire(id);
+    assert.deepEqual(row.meta.author, { $oid: String(author) });
+    assert.deepEqual(row.meta.at, { $date: "2024-05-06T07:08:09.123Z" });
+    assert.deepEqual([row.meta.big, row.meta.price, row.meta.uuid, row.meta.n], [{ $numberLong: "9007199254740993" }, { $numberDecimal: "1.10" }, { $uuid: uuid }, 1]);
+    assert.equal(row.pages, "12.30");
+
+    // one value in the document edited, as text from the editor and as an object
+    for (const meta2 of [JSON.stringify({ ...row.meta, n: 2 }), { ...row.meta, n: 3 }]) {
+      await call({ procedure: "update", table: "Book", updates: [{ row, changes: { meta: meta2, tags: JSON.stringify(row.tags) } }] });
+      assert.deepEqual(await stored(id), types);
+    }
+    assert.deepEqual((await wire(id)).meta, { ...row.meta, n: 3 }, "and their values");
+
+    // a number field keeps its Decimal128, and is found by it
+    await call({ procedure: "update", table: "Book", updates: [{ row, changes: { pages: "45.60" } }] });
+    assert.equal((await stored(id)).pages, "decimal");
+    assert.equal((await wire(id)).pages, "45.60");
+    assert.equal((await q({ filter: g([f("title", "=", "typed"), f("pages", "=", "45.6")]) })).filteredRowCount, 1);
+    assert.equal((await q({ filter: g([f("title", "=", "typed"), f("pages", "!=", "45.6")]) })).filteredRowCount, 0);
+
+    // binary fields: as sent, and as the text an exported file holds
+    const doc = { $binary: "AQI=", subType: 5 };
+    for (const cover of [doc, JSON.stringify(doc)]) {
+      await call({ procedure: "update", table: "Book", updates: [{ row, changes: { cover } }] });
+      assert.deepEqual((await wire(id)).cover, doc);
+    }
+
+    // the copy too; a whole number past 2^53 is exact
+    const copy = await call({ procedure: "insert", table: "Book", rows: [{ title: "copy", pages: "9007199254740993", meta: row.meta, tags: row.tags }] });
+    added.push(copy.rows[0]._id);
+    assert.deepEqual(await stored(copy.rows[0]._id), { ...types, pages: "long" });
+    assert.equal((await wire(copy.rows[0]._id)).pages, "9007199254740993");
+
+    for (const [bad, message] of [['{"a":{"$oid":"nope"}}', /24|12 byte|hex/i], ['{"a":{"$date":"nope"}}', /not a date/]]) {
+      await assert.rejects(call({ procedure: "update", table: "Book", updates: [{ row, changes: { meta: bad } }] }), message);
+    }
+  } finally {
+    await books.deleteMany({ _id: { $in: [id, ...added] } });
   }
 });
 

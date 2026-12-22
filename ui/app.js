@@ -481,7 +481,7 @@
     if (v === null || v === undefined) return el("span", { class: "null", text: "NULL" });
     const d = asDate(c, v);
     if (d) return el("span", {}, highlight(localStamp(d)));
-    if (v && typeof v === "object" && "$binary" in v) return el("span", { class: "null", text: `<binary ${atob(v.$binary).length} bytes>` });
+    if (v && typeof v === "object" && typeof v.$binary === "string") return el("span", { class: "null", text: `<binary ${atob(v.$binary).length} bytes>` });
     if ((c && c.group === "boolean") || typeof v === "boolean") return String(isTrue(v));
     const text = typeof v === "object" ? JSON.stringify(v) : String(v);
     return el("span", {}, highlight(text));
@@ -1907,7 +1907,7 @@
       const made = new Date(parseInt(v.slice(0, 8), 16) * 1000);
       return el("span", { class: "v" }, highlight(v), el("span", { class: "null rp-utc", title: "The time in the ObjectId: when it was made", text: `made ${localStamp(made)} (${made.toISOString()})` }));
     }
-    const isJson = v !== null && v !== undefined && !(typeof v === "object" && "$binary" in v) && (typeof v === "object" || c.group === "json");
+    const isJson = v !== null && v !== undefined && !(typeof v === "object" && typeof v.$binary === "string") && (typeof v === "object" || c.group === "json");
     if (isJson) return el("pre", { class: "v json" }, highlight(typeof v === "string" ? prettyJson(v) : JSON.stringify(v, null, 2)));
     if (c.fk && dr.kind === "row" && v !== null && v !== undefined) {
       const line = el("span", { class: "null rp-utc rp-fk" });

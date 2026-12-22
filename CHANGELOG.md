@@ -276,6 +276,19 @@ All notable changes to this project are listed here. The format follows
   without a word. When a link or saved view sorts by a column that no longer
   exists, **Clear sorting** gets the rows back.
 - API: a request of the wrong shape gets an error that says what is wrong.
+- **MongoDB: editing a document no longer turns the values inside it into text.** In
+  `json`, `object`, `simple-json` and `array` fields, saving any change used to store the
+  ObjectIds, dates and UUIDs inside as plain text, and binary data, regular expressions
+  and large 64-bit integers as something else again, so references and date queries on them
+  stopped matching. Such values are now shown in MongoDB's Extended JSON, such as
+  `{"$oid": "…"}` and `{"$date": "…"}`, and saved, copied, imported and exported as what
+  they are. `ObjectId("…")` and `ISODate("…")` still work when typed. In the API these
+  nested values were plain text before.
+- MongoDB: a 64-bit integer past 2^53 shows as its digits, not as `{"high": …, "low": …}`,
+  and it and `Decimal128` fields can be edited without losing digits. `= 12.3` also finds the
+  `Decimal128` 12.30. The console accepts `UUID("…")` and `BinData(0, "…")`.
+- MongoDB: `binary` fields imported or copied from an export are stored as the bytes, not as
+  the text `{"$binary": …}`.
 
 ## [2.2.2] - 2026-12-20
 
