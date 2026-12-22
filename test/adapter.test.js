@@ -797,6 +797,8 @@ test("boolean text in any spelling spreadsheets and databases use; anything else
 });
 
 test("relative dates in filters: now, today and offsets", async () => {
+  // the database's clock filled these in, and it may be in another time zone than this process
+  await ds.createQueryBuilder().update("Book").set({ created: new Date() }).execute();
   const n = async (op, value) => (await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 50, filter: g([f("created", op, value)]) })).filteredRowCount;
   assert.equal(await n(">", "now-1d"), 30);
   assert.equal(await n(">", "now + 1 day"), 0);
