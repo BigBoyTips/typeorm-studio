@@ -1797,7 +1797,7 @@
         el("span", { class: "n" + (c.comment ? " noted" : ""), text: c.name, title: c.comment || null }),
         edited ? el("span", { class: "rp-tag", text: "unsaved" }) : null,
         el("span", { class: "t", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") })),
-      c.comment ? el("p", { class: "rp-note", text: c.comment }) : null,
+      c.comment ? el("dd", { class: "rp-note", text: c.comment }) : null,
       el("dd", {}, cellEditable(dr, gc)
           // named by its text, so the value read out is the one shown (WCAG 2.5.3)
           ? el("div", { class: "rp-val rp-edit", role: "button", tabindex: "0", title: "Click to edit" }, el("span", { class: "sr-only", text: `Edit ${c.name}: ` }), panelValue(dr, gc, v))
@@ -2757,13 +2757,13 @@
         el("button", { class: "m-item", disabled: !hidden.length, onclick: () => { setHidden([]); draw(); } }, ico("eye"), el("span", { text: "Show all columns" })),
         el("div", { class: "m-sep" }),
         el("div", { class: "m-group", text: Array.isArray(S.colOrder[S.table]) ? "Order: custom (dragged)" : "Order (or drag the headers)" }),
-        [["az", "Key first, then A–Z"], ["entity", "As declared in the entity"]].map(([v, label]) => {
+        el("div", { class: "m-list", role: "radiogroup", "aria-label": "Column order" }, [["az", "Key first, then A–Z"], ["entity", "As declared in the entity"]].map(([v, label]) => {
           const on = v === "entity" ? S.colOrder[S.table] === "entity" : S.colOrder[S.table] === undefined;
-          return el("button", { class: "m-item", role: "menuitemradio", "aria-checked": String(on), onclick: () => { setColumnOrder(v === "entity" ? "entity" : null); draw(); } },
+          return el("button", { class: "m-item", role: "radio", "aria-checked": String(on), onclick: () => { setColumnOrder(v === "entity" ? "entity" : null); draw(); } },
             el("span", { class: "m-radio", "aria-hidden": "true", text: on ? "●" : "○" }), el("span", { text: label }));
-        }),
+        })),
         el("button", { class: "m-item", disabled: !Object.keys(S.widths[S.table] || {}).length, onclick: () => { closeFloating(); resetWidths(); } }, ico("fitcols"), el("span", { text: "Reset column widths" })),
-      ].flat().filter(Boolean));
+      ].filter(Boolean));
     };
     if (find) {
       find.addEventListener("input", draw);
@@ -2982,9 +2982,11 @@
         title: showUtc ? "Times are shown and edited in UTC" : `Times are shown and edited in local time (${tzLabel()})`,
         onclick: () => { closeFloating(); setShowUtc(!showUtc); toast(showUtc ? "Times are shown in UTC" : `Times are shown in local time (${tzLabel()})`); },
       }, ico("clock"), el("span", { text: "Show times in UTC" }), showUtc ? ico("check", "m-cur-ico") : null),
-      S.meta.readOnly ? null : el("label", { class: "m-item m-check", title: "Make the tables read-only in this browser, so nothing is changed by accident" },
-        el("input", { type: "checkbox", id: "lock-toggle", checked: isLocked(), onchange: (e) => { setLocked(e.target.checked); e.target.checked = isLocked(); } }),
-        el("span", { text: "Lock edits" }), el("span", { class: "hint", text: "this database" })),
+      S.meta.readOnly ? null : el("button", {
+        class: "m-item", role: "menuitemcheckbox", "aria-checked": String(isLocked()), id: "lock-toggle",
+        title: "Make the tables read-only in this browser, so nothing is changed by accident",
+        onclick: () => { closeFloating(); setLocked(!isLocked()); },
+      }, ico("key"), el("span", { text: "Lock edits" }), isLocked() ? ico("check", "m-cur-ico") : el("span", { class: "hint", text: "this database" })),
       el("div", { class: "m-sep" }),
       el("button", { class: "m-item", role: "menuitem", id: "shortcuts-item", onclick: () => openShortcuts() }, ico("info"), el("span", { text: "Keyboard shortcuts" }), el("kbd", { class: "hint", text: "?" }))));
     floatingOnClose = null;
@@ -3070,7 +3072,7 @@
       el("div", { class: "sc-head" },
         el("h2", { id: "shortcuts-title", text: "Keyboard shortcuts" }),
         el("button", { class: "icon-btn bare", title: "Close", "aria-label": "Close", onclick: () => d.close() }, ico("x"))),
-      el("div", { class: "sc-body" }, SHORTCUTS().map(([title, rows]) => el("section", { class: "sc-sec" },
+      el("div", { class: "sc-body", tabindex: "0", role: "group", "aria-labelledby": "shortcuts-title" }, SHORTCUTS().map(([title, rows]) => el("section", { class: "sc-sec" },
         el("h3", { text: title }),
         el("dl", {}, rows.flatMap(([keys, what]) => [el("dt", {}, keyCombo(keys)), el("dd", { text: what })]))))));
     d.onclose = () => { if (back && back.isConnected && back.focus) back.focus({ preventScroll: true }); };
@@ -4883,7 +4885,8 @@
     const btn = $("#sql-history");
     const m = $("#menu");
     const input = el("input", { type: "text", id: "sql-history-search", placeholder: "Search saved and recent queries", "aria-label": "Search saved and recent queries", autocomplete: "off" });
-    const list = el("div", { class: "m-items", role: "menu" });
+    // not a role="menu": each query has its own delete button beside it
+    const list = el("div", { class: "m-items" });
     let cur = 0;
     let rows = [];
     const draw = () => {
@@ -4894,7 +4897,7 @@
       const total = savedQueries().length + store.get(historyKey(), []).length;
       rows = [];
       const row = (label, hint, icon, sql, title, onDelete, deleteLabel) => {
-        const item = el("button", { class: "m-item", role: "menuitem", title, onmouseenter: () => { cur = rows.indexOf(item); mark(); }, onclick: () => useQuery(sql) },
+        const item = el("button", { class: "m-item", title, onmouseenter: () => { cur = rows.indexOf(item); mark(); }, onclick: () => useQuery(sql) },
           ico(icon), el("span", { text: label }), hint ? el("span", { class: "hint", text: hint }) : null);
         rows.push(item);
         return el("div", { class: "m-row" }, item,
@@ -4914,10 +4917,10 @@
       if (!nodes.length) nodes.push(el("div", { class: "m-group", text: total ? "No matches" : "No queries run yet" }));
       nodes.push(el("div", { class: "m-sep" }));
       const current = editor ? editor.getValue().trim() : "";
-      nodes.push(el("button", { class: "m-item", role: "menuitem", id: "sql-save-query", disabled: !current, onclick: () => saveQuery(current) },
+      nodes.push(el("button", { class: "m-item", id: "sql-save-query", disabled: !current, onclick: () => saveQuery(current) },
         ico("plus"), el("span", { text: "Save current query…" })));
       if (store.get(historyKey(), []).length) {
-        nodes.push(el("button", { class: "m-item", role: "menuitem", onclick: () => { closeFloating(); store.set(historyKey(), []); renderHistory(); btn.focus(); } },
+        nodes.push(el("button", { class: "m-item", onclick: () => { closeFloating(); store.set(historyKey(), []); renderHistory(); btn.focus(); } },
           ico("x"), el("span", { text: "Clear history" }), savedQueries().length ? el("span", { class: "hint", text: "saved queries stay" }) : null));
       }
       list.replaceChildren(...nodes);

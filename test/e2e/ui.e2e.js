@@ -2154,7 +2154,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]"); // columns as stored, before reading their order
     const t = await colIndex("title");
     await page.click("#more-btn");
-    await page.locator("#lock-toggle").check();
+    await page.click("#lock-toggle");
     await settle(300);
     assert(await page.locator("#insert-btn").isHidden() && /edits locked/.test(await page.textContent("#conn")), "insert hidden, footer says locked");
     await cell(2, t).dblclick();
@@ -2166,19 +2166,18 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.locator("#insert-btn").isHidden(), "still locked after a reload");
     await page.keyboard.press("Escape");
     await page.click("#more-btn");
-    await page.locator("#lock-toggle").uncheck();
+    assert((await page.getAttribute("#lock-toggle", "aria-checked")) === "true", "ticked in the menu");
+    await page.click("#lock-toggle");
     await settle(300);
     assert(await page.locator("#insert-btn").isVisible() && !/locked/.test(await page.textContent("#conn")), "unlocked");
-    await page.keyboard.press("Escape"); // close the menu
     // with unsaved changes, locking is refused
     await cell(2, t).dblclick();
     await page.fill("#popover textarea", "staged");
     await page.keyboard.press("Enter");
     assert(await page.locator("#save-btn").isVisible(), "a change is staged");
     await page.click("#more-btn");
-    await page.locator("#lock-toggle").click();
-    assert(!(await page.locator("#lock-toggle").isChecked()) && await page.locator("#insert-btn").isVisible(), "refused while changes are staged: " + (await page.locator("#lock-toggle").isChecked()) + " " + (await page.locator("#insert-btn").isVisible()));
-    await page.keyboard.press("Escape");
+    await page.click("#lock-toggle");
+    assert(await page.locator("#insert-btn").isVisible() && /Save or discard/.test(await page.textContent("#toast")), "refused while changes are staged");
     await page.click("#discard-btn");
   });
 
@@ -2397,6 +2396,22 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click('#menu .m-row:has-text("The answer") .icon-btn');
     assert((await page.locator('#menu .m-item:has-text("The answer")').count()) === 0, "saved query deleted");
     await page.keyboard.press("Escape");
+  });
+
+  await step("menus, field lists and scroll areas have valid roles", async () => {
+    await go("#table=post&view=table");
+    if (!(await page.isVisible("#row-panel"))) await page.click("#preview-btn");
+    await cell(0, 1).click();
+    await page.waitForSelector("#rp-body .rp-field");
+    assert(await page.$$eval("#rp-body dl > div > *", (x) => x.every((e) => /^(DT|DD)$/.test(e.tagName))), "only dt and dd inside a field");
+    const menuOk = () => page.$$eval("#menu [role=menu]", (ms) => ms.every((m) => !m.querySelector("input")));
+    await page.click("#more-btn");
+    assert(await menuOk(), "the ⋯ menu holds menu items only");
+    await page.keyboard.press("Escape");
+    await page.click("#columns-btn");
+    assert((await page.locator('#menu [role="radiogroup"] [role="radio"]').count()) === 2 && !(await page.locator('#menu [role="menuitemradio"]').count()), "column order is a radio group");
+    await page.keyboard.press("Escape");
+    assert(await page.$eval(".sql-grid-wrap", (e) => e.tabIndex === 0 && !!e.getAttribute("aria-label")), "SQL results can be scrolled with the keyboard");
   });
 
   await step("panels never print a missing part as the text null", async () => {

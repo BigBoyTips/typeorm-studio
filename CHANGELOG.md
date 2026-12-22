@@ -248,6 +248,9 @@ All notable changes to this project are listed here. The format follows
 - MongoDB: `!=` leaves out documents where the field is null or missing, as on
   the SQL databases and as `!=` with a plain date already did. *Is not one of*
   still keeps them.
+- Screen readers and the keyboard: column comments in the row panel, the
+  **Lock edits** switch, the column-order choice and the query history have valid
+  roles, and the shortcuts list and SQL results can be scrolled with the keyboard.
 
 ## [2.2.2] - 2026-12-20
 
