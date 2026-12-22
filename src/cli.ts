@@ -2,6 +2,7 @@
 import "reflect-metadata";
 import * as fs from "fs";
 import * as path from "path";
+import { spawn } from "child_process";
 import { pathToFileURL } from "url";
 import { DataSource } from "typeorm";
 import { createStudioToken, startStudio } from "./server";
@@ -25,23 +26,31 @@ Options:
                            after this many seconds (default: no limit)
       --no-token           Don't require the access token in the printed link
                            (anyone who can reach the port can then use Studio)
+  -o, --open               Open Studio in your browser once it is up ($BROWSER, if set,
+                           names the program to use)
+  -v, --version            Print the version
   -h, --help              Show help
 `;
 
 function parseArgs(argv: string[]) {
-  const out: { dataSource?: string; port: number; host: string; readOnly: boolean; allowedHosts: string[]; token: boolean; runTimeoutMs?: number } = {
+  const out: { dataSource?: string; port: number; host: string; readOnly: boolean; allowedHosts: string[]; token: boolean; runTimeoutMs?: number; open: boolean } = {
     port: 5555,
     host: "127.0.0.1",
     readOnly: false,
     allowedHosts: [],
     token: true,
+    open: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "-h" || a === "--help") {
       console.log(HELP);
       process.exit(0);
-    } else if (a === "-d" || a === "--dataSource" || a === "--data-source") out.dataSource = argv[++i];
+    } else if (a === "-v" || a === "--version") {
+      console.log(version());
+      process.exit(0);
+    } else if (a === "-o" || a === "--open") out.open = true;
+    else if (a === "-d" || a === "--dataSource" || a === "--data-source") out.dataSource = argv[++i];
     else if (a === "-p" || a === "--port") out.port = Number(argv[++i]);
     else if (a === "--host") out.host = argv[++i];
     else if (a === "--read-only") out.readOnly = true;
@@ -77,6 +86,35 @@ function describeLoadError(e: unknown): string {
   }
   const at = e instanceof SyntaxError && err.stack ? /^(.+:\d+)\n/.exec(err.stack)?.[1] : undefined;
   return at ? `${err.name}: ${err.message} (at ${at})` : `${err.name === "Error" ? "" : err.name + ": "}${err.message}`;
+}
+
+function version(): string {
+  // dist/cli.js → package.json one level up (src/cli.ts too, when run from source)
+  return (require(path.join(__dirname, "..", "package.json")) as { version: string }).version;
+}
+
+/**
+ * Open a URL in the user's browser without waiting for it. $BROWSER wins when set ("none"
+ * turns it off), as in many other CLIs. No shell is involved: the URL is one argument.
+ */
+function openBrowser(url: string) {
+  const env = process.env.BROWSER;
+  if (env === "none") return;
+  const [cmd, args] = env
+    ? [env, [url]]
+    : process.platform === "darwin"
+      ? ["open", [url]]
+      : process.platform === "win32"
+        ? ["rundll32", ["url.dll,FileProtocolHandler", url]]
+        : ["xdg-open", [url]];
+  const fail = () => console.warn(`Couldn't open a browser (${cmd}). Open the link above yourself.`);
+  try {
+    const child = spawn(cmd, args, { stdio: "ignore", detached: true });
+    child.on("error", fail);
+    child.unref();
+  } catch {
+    fail();
+  }
 }
 
 /** Same lookup rule as the TypeORM CLI: any exported DataSource instance. */
@@ -179,9 +217,15 @@ async function main() {
   }
   const port = (server.address() as { port: number }).port;
   const host = args.host.includes(":") ? `[${args.host}]` : args.host;
+  const query = token ? `?token=${token}` : "";
   console.log(
-    `TypeORM Studio is up on http://${host}:${port}/${token ? `?token=${token}` : ""}  (${ds.entityMetadatas.length} entities, ${ds.options.type}${args.readOnly ? ", read-only" : ""})`,
+    `TypeORM Studio is up on http://${host}:${port}/${query}  (${ds.entityMetadatas.length} entities, ${ds.options.type}${args.readOnly ? ", read-only" : ""})`,
   );
+  if (args.open) {
+    // a wildcard address is not one a browser can open: use loopback on this machine
+    const local = ["0.0.0.0", "::", "[::]"].includes(args.host) ? "127.0.0.1" : host;
+    openBrowser(`http://${local}:${port}/${query}`);
+  }
   const shutdown = async () => {
     server.close();
     await ds.destroy().catch(() => undefined);

@@ -373,6 +373,8 @@ every start and keeps other programs and users on your machine out of Studio.
 | `--read-only` | Disable edits, SQL filters, the SQL view, and creating, editing, dropping and running database objects |
 | `--no-token` | Don't require the access token. Anyone who can reach the port can then use Studio. |
 | `--run-timeout <s>` | Stop a procedure or function run from the Objects view after this many seconds (default: no limit) |
+| `-o, --open` | Open Studio in your browser once it is up, token included. Set `BROWSER` to use another program, or `BROWSER=none` to skip it. |
+| `-v, --version` | Print the version |
 
 `.ts` data sources load with `ts-node` when it is installed (it emits the
 decorator metadata TypeORM uses to infer column types), otherwise with `tsx`.
