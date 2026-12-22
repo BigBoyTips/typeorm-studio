@@ -374,6 +374,10 @@ All notable changes to this project are listed here. The format follows
   what it holds now. `json[]`, `jsonb[]` and `interval[]` columns can be saved, and "Copy as SQL"
   runs back for every element type. In the API, `date[]` elements are `2024-02-29`, and a number
   that would lose digits is text.
+- **JSON columns with 64-bit ids:** `{"id": 1234567890123456789}` was shown as
+  `1234567890123456800`, and saving any other part of the document, or typing such a number, stored
+  the rounded one. Every digit is kept now, also in undo, copies, exports and imports. In the API
+  such a document is `{"$json": "<its text>"}`, which you can also send.
 
 ## [2.2.2] - 2026-12-20
 

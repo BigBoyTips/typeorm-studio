@@ -1244,6 +1244,45 @@ test("PostgreSQL arrays keep every element when one changes, and copy as SQL tha
   }
 });
 
+test("JSON keeps the digits of numbers that JavaScript would round", async () => {
+  const { readJson, losesDigits, ExactJson } = require("../dist/exact-json");
+  for (const t of ["1234567890123456", "[1.50, 15e-1, 0.000, -0, 1e21, 0.30000000000000004]", '{"a":"12345678901234567890"}', "100000000000000000000", '"\\"12345678901234567890"']) assert.equal(losesDigits(t), false, t);
+  for (const t of ["12345678901234567890", '{"a":[9007199254740993]}', "0.12345678901234567890", "1e400", "-12345678901234567.5"]) assert.equal(losesDigits(t), true, t);
+  assert.ok(readJson('{"$json":"1"}') instanceof ExactJson);
+  assert.throws(() => readJson("{12345678901234567890"));
+  const types = { postgres: ["json", "jsonb", "simple-json"], mysql: ["json", "simple-json"], mariadb: ["json", "simple-json"] }[DB] ?? ["simple-json"];
+  for (const type of types) {
+    const E = new EntitySchema({ name: "StudioDoc", tableName: "studio_doc", columns: { id: { type: Number, primary: true }, doc: { type, nullable: true } } });
+    const own = await new DataSource({ ...CONNECTIONS[DB], entities: [E], synchronize: true }).initialize();
+    try {
+      const run = createStudioDispatcher(own);
+      const ok = async (req) => { const r = await run(req); assert.ok(r.ok, r.error?.message); return JSON.parse(JSON.stringify(r.result, jsonReplacer)); };
+      const table = "StudioDoc";
+      const text = DB === "postgres" ? "doc::text" : DB === "mssql" ? "CAST(doc AS NVARCHAR(MAX))" : "CAST(doc AS CHAR)";
+      const stored = async (id) => (await own.query(`SELECT CONCAT('', ${text}) AS v FROM studio_doc WHERE id = ${id}`))[0].v.replace(/\s/g, "");
+      const big = '{"id": 1234567890123456789, "name": "a"}';
+      const given = [big, { $json: big }, '"text"', "12345678901234567890", { name: "x", n: 1.5 }, { $json: "[1]" }, '{"$json": "2"}'];
+      const rows = (await ok({ procedure: "insert", table, rows: given.map((doc, i) => ({ id: i + 1, doc })) })).rows;
+      assert.deepEqual(rows.map((r) => (r.doc.$json ? { $json: r.doc.$json.replace(/\s/g, "") } : r.doc)), [{ $json: '{"id":1234567890123456789,"name":"a"}' }, { $json: '{"id":1234567890123456789,"name":"a"}' }, "text", { $json: "12345678901234567890" }, { name: "x", n: 1.5 }, [1], { $json: '{"$json":"2"}' }], type);
+      assert.equal(await stored(1), '{"id":1234567890123456789,"name":"a"}');
+      const changes = { doc: { $json: rows[0].doc.$json.replace('"a"', '"b"') } };
+      await ok({ procedure: "update", table, updates: [{ row: { id: 1 }, changes, original: { doc: rows[0].doc } }] });
+      assert.equal(await stored(1), '{"id":1234567890123456789,"name":"b"}');
+      const late = await run({ procedure: "update", table, updates: [{ row: { id: 1 }, changes, original: { doc: { $json: rows[0].doc.$json.replace("789", "788") } } }] });
+      assert.equal(late.error?.name, "EditConflict");
+      // values that lose nothing may be given as text too
+      await ok({ procedure: "update", table, updates: [{ row: { id: 3 }, changes: { doc: "[2]" }, original: { doc: { $json: '"text"' } } }] });
+      assert.equal((await ok({ procedure: "query", table, pageIndex: 0, pageSize: 9, search: "1234567890123456789" })).rows.length, 3);
+      assert.equal((await run({ procedure: "update", table, updates: [{ row: { id: 3 }, changes: { doc: { $json: "{" } } }] })).ok, false);
+      const { sql } = await ok({ procedure: "rows-sql", table, rows: [{ id: 1 }] });
+      assert.match(sql, /1234567890123456789/);
+    } finally {
+      await own.query("DROP TABLE studio_doc");
+      await own.destroy();
+    }
+  }
+});
+
 test("geometry is read, saved, filtered and copied as TypeORM reads it", { skip: !/postgres|mysql|mariadb|mssql/.test(DB) }, async (t) => {
   if (DB === "postgres") {
     const [ext] = await ds.query("SELECT 1 FROM pg_available_extensions WHERE name = 'postgis'");

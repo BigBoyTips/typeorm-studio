@@ -1,3 +1,4 @@
+import { ExactJson, readJson, sentJson } from "./exact-json";
 import { isExactMoment, jsonArrayText, parsePgArray, pgMoment, quoteNumbers } from "./pg-array";
 import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTableForeignKey, DataSource, EntityMetadata, ObjectLiteral, QueryRunner, SelectQueryBuilder, WhereExpressionBuilder } from "typeorm";
 import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
@@ -98,6 +99,14 @@ export function notDeleted(entity: string, conflicts: string[]): EditConflict {
 }
 
 export function sameSentValue(now: unknown, sent: unknown): boolean {
+  const text = sentJson(sent);
+  if (text !== undefined) {
+    try {
+      sent = readJson(text);
+    } catch {
+      // compared as it was sent
+    }
+  }
   return JSON.stringify(now ?? null, jsonReplacer) === JSON.stringify(sent ?? null);
 }
 
@@ -260,7 +269,7 @@ const DECIMAL = /^(decimal|numeric|dec|money|smallmoney)$/;
 /** One element of a PostgreSQL array, from its text to what a column of its type is shown as. */
 function arrayElement(c: ColumnMetadata, text: string): unknown {
   const { name, group } = columnType(c);
-  if (group === "json" && name !== "hstore") return JSON.parse(text);
+  if (group === "json" && name !== "hstore") return readJson(text);
   if (group === "boolean") return /^t/i.test(text);
   if (group === "binary" && text.startsWith("\\x")) return Buffer.from(text.slice(2), "hex");
   if (group === "datetime") return name === "date" ? text : pgMoment(text);
@@ -858,7 +867,15 @@ export class TypeormStudioAdapter {
       const text = this.persist(c, this.coerce(c, values[c.databaseName]));
       return typeof text === "string" ? [{ column: c, sql: `CAST(:list${i} AS ${columnType(c).name}[])`, params: { [`list${i}`]: text }, near: {} }] : [];
     });
-    if (this.dataSource.options.type !== "mssql") return lists;
+    // JSON with digits that TypeORM's JSON.stringify would not write
+    const documents = m.columns.filter((c) => c.databaseName in values && this.jsonText(c)).flatMap((c, i) => {
+      const v = this.coerce(c, values[c.databaseName]);
+      if (!(v instanceof ExactJson)) return [];
+      const { name } = columnType(c);
+      const type = name === "simple-json" || this.dataSource.options.type === "mariadb" ? null : name;
+      return [{ column: c, sql: type ? `CAST(:json${i} AS ${type})` : `:json${i}`, params: { [`json${i}`]: v.text }, near: JSON.parse(v.text) as unknown }];
+    });
+    if (this.dataSource.options.type !== "mssql") return [...lists, ...documents];
     return m.columns.flatMap((c, i) => {
       if (!(c.databaseName in values) || !this.exactDecimal(c) || c.isPrimary) return [];
       const v = this.persist(c, this.coerce(c, values[c.databaseName]));
@@ -869,13 +886,14 @@ export class TypeormStudioAdapter {
       if (fitsNumber(text) && Math.abs(Number(text)) <= most) return [];
       const { name } = columnType(c);
       const type = /money$/.test(name) ? name : `decimal(${Number(c.precision ?? 18)}, ${Number(c.scale ?? 0)})`;
-      return [{ column: c, sql: `CAST(:exact${i} AS ${type})`, params: { [`exact${i}`]: text }, near: Math.sign(Number(text)) * Math.min(most, Math.abs(firstDigits(text, 15))) }];
-    });
+      return [{ column: c, sql: `CAST(:exact${i} AS ${type})`, params: { [`exact${i}`]: text }, near: Math.sign(Number(text)) * Math.min(most, Math.abs(firstDigits(text, 15))) as unknown }];
+    }).concat(documents);
   }
 
   /** A column as Studio reads it. Everything but geometry and SQLite's big integers comes as it is. */
   private readAs(c: ColumnMetadata, ref: string): string {
     if (this.nativeArray(c)) return `CAST(${ref} AS text)`;
+    if (this.jsonText(c)) return columnType(c).name === "simple-json" ? ref : this.textCast(ref);
     if (this.exactDecimal(c)) return this.decimalText(c, ref);
     const spatial = this.spatial(c);
     if (!spatial) return this.exactInteger(c, ref);
@@ -1188,7 +1206,21 @@ export class TypeormStudioAdapter {
     return c.isArray && !c.transformer && /postgres|cockroach/.test(this.dataSource.options.type) && columnType(c).name !== "cube";
   }
 
+  /** A JSON column that is read as text, see exact-json.ts. */
+  private jsonText(c: ColumnMetadata): boolean {
+    if (c.isArray || c.transformer || this.spatial(c)) return false;
+    const { name } = columnType(c);
+    return name === "simple-json" || (/^jsonb?$/.test(name) && /postgres|cockroach|mysql|mariadb/.test(this.dataSource.options.type));
+  }
+
   private hydrated(v: unknown, c: ColumnMetadata): unknown {
+    if (typeof v === "string" && this.jsonText(c)) {
+      try {
+        return readJson(v);
+      } catch {
+        // not JSON: as TypeORM takes it
+      }
+    }
     // read as text, see exactDecimal: a number again, as TypeORM gives it, unless that rounds
     if (typeof v === "string" && this.exactDecimal(c) && fitsNumber(v)) v = Number(v);
     if (typeof v === "string" && this.nativeArray(c)) return parsePgArray(v, (x) => arrayElement(c, x), columnType(c).name === "box" ? ";" : ",") ?? v;
@@ -1334,6 +1366,7 @@ export class TypeormStudioAdapter {
       return v.trim() === "" && c.isNullable ? null : v.trim();
     }
     if (t === "bit" && g === "boolean") v = bitAsBoolean(v);
+    if (g === "json") v = sentJson(v) ?? v;
     if (g === "binary") {
       const data = sentBinary(v)?.data;
       if (!isMysqlBits(c, this.dataSource.options.type)) return data ?? v;
@@ -1364,7 +1397,7 @@ export class TypeormStudioAdapter {
       // value the text stands for: given the text, it would store one long quoted string.
       if (g === "json") {
         try {
-          return JSON.parse(v);
+          return this.jsonText(c) ? readJson(v) : JSON.parse(v);
         } catch {
           if (t === "hstore") return v; // hstore's own notation: "a"=>"1"
           throw new StudioError(`Invalid JSON for ${c.databaseName}`);
@@ -1399,6 +1432,7 @@ export class TypeormStudioAdapter {
   private persist(c: ColumnMetadata, v: unknown): unknown {
     if (v === null || v === undefined) return v;
     let out: unknown;
+    if (v instanceof ExactJson) return v.text;
     if (Array.isArray(v) && this.nativeArray(c) && /^jsonb?$/.test(columnType(c).name)) return jsonArrayText(v);
     try {
       out = this.dataSource.driver.preparePersistentValue(v, c);

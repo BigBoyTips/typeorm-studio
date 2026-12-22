@@ -507,10 +507,32 @@
    */
   const holdsJson = (c) => c.group === "json" && c.type !== "hstore" && c.dbType !== "hstore";
   function jsonAsText(t, rows) {
-    const cols = t ? t.columns.filter(holdsJson).map((c) => c.name) : [];
-    for (const row of rows) for (const k of cols) if (typeof row[k] === "string") row[k] = JSON.stringify(row[k]);
+    const cols = new Set(t ? t.columns.filter(holdsJson).map((c) => c.name) : []);
+    const joined = Object.keys(rows[0] || {}).filter((k) => k.includes(".") && !cols.has(k));
+    for (const row of rows) {
+      for (const k of [...cols, ...joined]) {
+        if (isSentJson(row[k])) row[k] = row[k].$json;
+        else if (cols.has(k) && typeof row[k] === "string") row[k] = JSON.stringify(row[k]);
+      }
+    }
     return rows;
   }
+  /*
+   * JSON with numbers that JavaScript would round, such as 64-bit ids, comes and goes as its text:
+   * {"$json": "<text>"}. Where it has to be parsed here, those numbers are strings marked with \u0001.
+   */
+  const isSentJson = (v) => !!v && typeof v === "object" && typeof v.$json === "string" && Object.keys(v).length === 1;
+  const sameNumber = (s) => {
+    const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([-+]?\d+))?$/.exec(s);
+    if (!m) return s;
+    const digits = (m[2] + (m[3] || "")).replace(/^0+/, ""), kept = digits.replace(/0+$/, "");
+    return kept ? `${m[1]}${kept}e${Number(m[4] || 0) - (m[3] || "").length + digits.length - kept.length}` : "0";
+  };
+  const parseExact = (text) => JSON.parse(!/\d[\d.]{15}|\d[eE][-+]?\d{3}/.test(text) ? text
+    : text.replace(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/g, (m) => (m[0] === '"' || sameNumber(m) === sameNumber(String(Number(m))) ? m : `"\\u0001${m}"`)));
+  const stringifyExact = (v, indent) => JSON.stringify(v, null, indent).replace(/"\\u0001(-?\d[\d.eE+-]*)"/g, "$1");
+  /** Like jsonValue, for what stringifyExact writes out again. */
+  const exactValue = (v) => { const text = isSentJson(v) ? v.$json : v; if (typeof text !== "string") return v; try { return parseExact(text); } catch { return v; } };
   /** The value some JSON text stands for; other values, and text that isn't JSON, unchanged. */
   const jsonValue = (v) => { if (typeof v !== "string") return v; try { return JSON.parse(v); } catch { return v; } };
   /*
@@ -2185,7 +2207,7 @@
     const e = S.edits.get(dr.ri) || {};
     const c = T().columns.find((x) => x.name === key);
     // JSON is compared by value: the editor shows it indented
-    const text = c && holdsJson(c) ? (v) => JSON.stringify(jsonValue(v)) : asText;
+    const text = c && holdsJson(c) ? (v) => JSON.stringify(exactValue(v)) : asText;
     const same = orig === null || orig === undefined ? value === null || value === undefined : value !== null && value !== undefined && text(orig) === text(value);
     if (same) delete e[key]; else e[key] = value;
     if (Object.keys(e).length) S.edits.set(dr.ri, e); else S.edits.delete(dr.ri);
@@ -2730,7 +2752,7 @@
     let text;
     if (format === "json") {
       const json = T().columns.filter(holdsJson).map((c) => c.name);
-      text = JSON.stringify(objs.map((o) => ({ ...o, ...Object.fromEntries(json.filter((k) => k in o).map((k) => [k, jsonValue(o[k])])) })), null, 2);
+      text = stringifyExact(objs.map((o) => ({ ...o, ...Object.fromEntries(json.filter((k) => k in o).map((k) => [k, exactValue(o[k])])) })), 2);
     }
     else if (format === "csv") text = toCsv(cols, objs);
     else if (format === "tsv") text = [cols.join("\t"), ...objs.map((o) => cols.map((c) => tsvCell(o[c])).join("\t"))].join("\n");
@@ -3454,7 +3476,7 @@
       if (format !== "json") jsonAsText(t, r.rows);
       const cols = (visibleOnly ? visibleDataColumns() : dataColumns().map((c) => c.name)).filter((c) => r.columns.includes(c));
       const objs = r.rows.map((row) => Object.fromEntries(cols.map((c) => [c, row[c] ?? null])));
-      if (format === "json") download(`${t.tableName}.json`, JSON.stringify(objs, null, 2), "application/json");
+      if (format === "json") download(`${t.tableName}.json`, stringifyExact(objs.map((o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, isSentJson(v) ? exactValue(v) : v]))), 2), "application/json");
       // Excel reads a CSV without a byte-order mark in the system's legacy code page, which garbles é, ß, 日本…
       else if (format === "excel") download(`${t.tableName}.csv`, "\uFEFF" + toCsv(cols, objs, true), "text/csv;charset=utf-8");
       else download(`${t.tableName}.csv`, toCsv(cols, objs, true), "text/csv");
@@ -3471,7 +3493,7 @@
     text = text.replace(/^﻿/, "");
     const head = text.trimStart()[0];
     if (/\.json$/i.test(name) || head === "[" || head === "{") {
-      const data = JSON.parse(text);
+      const data = parseExact(text);
       const records = Array.isArray(data) ? data : [data];
       if (!records.every((x) => x && typeof x === "object" && !Array.isArray(x))) throw new Error("expected a JSON array of objects");
       return { headers: [...new Set(records.flatMap((x) => Object.keys(x)))], records, json: true };
@@ -3498,6 +3520,10 @@
   /** A file value as a draft cell value; undefined leaves the column to its default. */
   function importValue(c, v, json, quoted = false) {
     if (v === undefined) return undefined;
+    if (json && v !== null) {
+      const exact = stringifyExact(v);
+      if (exact !== JSON.stringify(v)) return exact; // digits that only text keeps
+    }
     // in a JSON file a string is the value itself, unless it holds an object or a list written out as text
     if (json && holdsJson(c) && typeof v === "string") return typeof jsonValue(v) === "object" ? v : JSON.stringify(v);
     if (json) return v !== null && typeof v === "object" && c.group !== "json" && !c.isArray ? JSON.stringify(v) : v;
@@ -3766,8 +3792,8 @@
         const updates = [...S.edits.entries()].map(([ri, changes]) => ({
           row: pkOf(S.rows[ri]),
           changes,
-          // as the server sent them: a JSON string by its content (see jsonAsText)
-          original: Object.fromEntries(Object.keys(changes).map((k) => [k, (json.has(k) ? jsonValue(S.rows[ri][k]) : S.rows[ri][k]) ?? null])),
+          // JSON by its text, so that every digit counts
+          original: Object.fromEntries(Object.keys(changes).map((k) => [k, (json.has(k) && typeof S.rows[ri][k] === "string" ? { $json: S.rows[ri][k] } : S.rows[ri][k]) ?? null])),
         }));
         for (const [ri, changes] of S.edits) {
           const old = S.rows[ri];
