@@ -1162,17 +1162,20 @@ export class TypeormStudioAdapter {
     }).concat(documents);
   }
 
-  /** Moments given with more digits than the milliseconds of a Date, for columns that keep them. */
+  /** Moments given with more digits than the milliseconds of a Date, for columns that keep them, or with an offset that SQL Server keeps. */
   private exactMoments(m: EntityMetadata, values: Record<string, unknown>, name = "moment") {
     const t = this.dataSource.options.type;
     if (t === "oracle") return [];
     return m.columns.flatMap((c, i) => {
-      const digits = /:\d\d[.,]\d{3}(\d{1,6})/.exec(String(values[c.databaseName] ?? ""))?.[1];
-      if (!digits || !Number(digits) || c.transformer) return [];
+      const text = String(values[c.databaseName] ?? "");
+      const digits = /:\d\d[.,]\d{3}(\d{1,6})/.exec(text)?.[1] ?? "0";
+      const offset = columnType(c).name === "datetimeoffset" ? /:\d\d(?:[.,]\d+)?\s*([+-](?:0\d|1[0-4]):[0-5]\d)\s*$/.exec(text)?.[1] : undefined;
+      if ((!Number(digits) && !offset) || c.transformer) return [];
       const near = this.coerce(c, values[c.databaseName]);
       if (!this.millisecond(c, near)) return [];
       const nanoseconds = Number(digits.padEnd(6, "0")), at = `:${name}${i}`, micro = Math.floor(nanoseconds / 1000);
-      const sql = t === "mssql" ? `DATEADD(ns, ${nanoseconds}, ${at})`
+      const exact = nanoseconds ? `DATEADD(ns, ${nanoseconds}, ${at})` : at;
+      const sql = t === "mssql" ? (offset ? `SWITCHOFFSET(${exact}, '${offset}')` : exact)
         : /mysql|mariadb/.test(t) ? `DATE_ADD(${at}, INTERVAL ${micro} MICROSECOND)`
         : `CAST(${at} AS ${columnType(c).name}) + INTERVAL '${micro} microseconds'`;
       return [{ column: c, sql, params: { [`${name}${i}`]: this.persist(c, near) }, near }];
@@ -1192,11 +1195,20 @@ export class TypeormStudioAdapter {
       const now = columns.length ? await this.lockedRow(em, m, u.row) : undefined;
       if (now) {
         const qb = em.createQueryBuilder().from(m.target, ALIAS).withDeleted().cache(false).select([]);
-        columns.forEach((c, i) => qb.addSelect(digits(`${ALIAS}.${this.esc(c.databaseName)}`), `d${i}`));
+        columns.forEach((c, i) => {
+          const ref = `${ALIAS}.${this.esc(c.databaseName)}`;
+          qb.addSelect(digits(ref), `d${i}`);
+          if (columnType(c).name === "datetimeoffset") qb.addSelect(`DATEPART(tz, ${ref})`, `o${i}`);
+        });
         const row = await qb.where(...this.keyCondition(m, u.row)).getRawOne<Record<string, unknown>>();
         columns.forEach((c, i) => {
           const at = now[c.databaseName], fraction = String(row?.[`d${i}`] ?? "").padStart(t === "mssql" ? 9 : 6, "0").replace(/0+$/, "");
-          if (at instanceof Date && fraction.length > 3) former[c.databaseName] = at.toISOString().replace(/\.\d+Z$/, `.${fraction}Z`);
+          // +00:00 too: what is sent without an offset gets that of the machine Studio runs on
+          const zoned = columnType(c).name === "datetimeoffset", offset = Number(row?.[`o${i}`] ?? 0);
+          if (!(at instanceof Date) || (fraction.length <= 3 && !zoned)) return;
+          const two = (n: number) => String(Math.floor(Math.abs(n))).padStart(2, "0");
+          const clock = new Date(at.getTime() + offset * 60_000).toISOString().slice(0, 20);
+          former[c.databaseName] = `${clock}${fraction.padEnd(3, "0")}${zoned ? `${offset < 0 ? "-" : "+"}${two(offset / 60)}:${two(offset % 60)}` : "Z"}`;
         });
       }
       out.push(former);

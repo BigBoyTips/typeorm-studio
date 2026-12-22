@@ -556,6 +556,8 @@ All notable changes to this project are listed here. The format follows
   what would have been stored.
 - **Microseconds are kept.** A moment typed or imported with more than three digits after the second lost the others,
   and undoing an edit of a `now()` default put it back with milliseconds only. They are still shown with milliseconds.
+- SQL Server: a `datetimeoffset` keeps the offset that is typed or imported (`+07:00`), and undoing an edit puts back the
+  one it had. Both became `+00:00`, the same moment.
 
 ## [2.2.2] - 2026-12-20
 

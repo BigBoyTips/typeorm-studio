@@ -3982,3 +3982,29 @@ test("a moment keeps its digits after the milliseconds when typed, and when an e
     await own.destroy();
   }
 });
+
+test("a datetimeoffset keeps the offset that was typed, and the one it had when an edit is undone", { skip: DB !== "mssql" }, async () => {
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioOffset", tableName: "studio_offset", columns: { id: { type: Number, primary: true }, at: { type: "datetimeoffset", nullable: true } } })], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const go = async (request) => { const r = await run({ table: "StudioOffset", procedure: "save", ...request }); assert.equal(r.ok, true, r.error?.message); return r.result; };
+    const stored = async () => (await own.query("SELECT CONVERT(varchar(40), at, 121) AS at FROM studio_offset"))[0].at;
+    await go({ rows: [{ id: 1 }] });
+    for (const [typed, kept] of [
+      ["2026-01-05T10:11:12+07:00", "2026-01-05 10:11:12.0000000 +07:00"],
+      ["2026-01-05 10:11:12.1234567 -03:30", "2026-01-05 10:11:12.1234567 -03:30"],
+      ["2026-01-05T23:30:00.5-09:00", "2026-01-05 23:30:00.5000000 -09:00"],
+      ["2026-01-05T10:11:12+00:00", "2026-01-05 10:11:12.0000000 +00:00"],
+    ]) {
+      const { updated: [row] } = await go({ updates: [{ row: { id: 1 }, changes: { at: typed } }] });
+      assert.equal(await stored(), kept);
+      assert.equal(new Date(row.at).getTime(), new Date(typed.replace(" -", "-").replace(/(\.\d{3})\d+/, "$1")).getTime());
+      const { former } = await go({ updates: [{ row: { id: 1 }, changes: { at: "2020-01-01" } }] });
+      await go({ updates: [{ row: { id: 1 }, changes: { at: former[0].at } }] });
+      assert.equal(await stored(), kept, "undone");
+    }
+  } finally {
+    await own.query("DROP TABLE studio_offset");
+    await own.destroy();
+  }
+});
