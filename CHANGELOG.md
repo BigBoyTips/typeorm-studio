@@ -495,6 +495,8 @@ All notable changes to this project are listed here. The format follows
 - "Query in SQL" works for tables called `user`, `order`, `group` and the like: names are always quoted. On PostgreSQL
   the statement for `user` ran, but gave the name of the login. It also finds tables of another database.
 - The SQL editor's autocomplete puts names like `user`, `order` and `group` in quotes, so the statement runs.
+- Relations inside embedded entities: their foreign keys can be set to NULL, and their columns can be joined, sorted and
+  filtered. The code of a view that joins several relations of one entity names that entity once.
 
 ## [2.2.2] - 2026-12-20
 

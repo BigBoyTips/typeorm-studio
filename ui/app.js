@@ -318,22 +318,23 @@
   const joinableRelations = (t) => t.relations.filter((r) => r.kind === "many-to-one" || r.kind === "one-to-one").sort((a, b) => a.name.localeCompare(b.name));
   /** Only those there are now: the relation may have been renamed since, or this is another project's entity of that name. */
   const joinKeys = (id = S.table) => (canJoin() && S.tables.has(id) ? S.joins[id] || [] : []).filter((k) => joinedColumn(S.tables.get(id), k));
+  /** The relations of a path (a relation of an embedded entity has a dot in its own name), the tables they lead to and its column. */
+  function followPath(t, key, depth = 0) {
+    const col = t.columns.find((c) => c.name === key);
+    if (col) return { col, steps: [], tables: [] };
+    if (depth === MAX_JOIN_DEPTH) return null;
+    for (const r of joinableRelations(t)) {
+      const target = key.startsWith(`${r.name}.`) && S.tables.get(r.target);
+      const rest = target && followPath(target, key.slice(r.name.length + 1), depth + 1);
+      if (rest) return { col: rest.col, steps: [r.name, ...rest.steps], tables: [target.tableName, ...rest.tables] };
+    }
+    return null;
+  }
   /** "author.profile.bio" on Post → Profile's bio column, as a read-only grid column named by its path. */
   function joinedColumn(t, key) {
-    const parts = String(key).split(".");
-    const name = parts.pop();
-    if (!parts.length || parts.length > MAX_JOIN_DEPTH) return null;
-    let cur = t;
-    const via = [];
-    for (const part of parts) {
-      const r = joinableRelations(cur).find((x) => x.name === part);
-      cur = r && S.tables.get(r.target);
-      if (!cur) return null;
-      via.push(cur.tableName);
-    }
-    const c = cur.columns.find((x) => x.name === name);
-    if (!c) return null;
-    return { ...c, name: key, propertyPath: key, isPrimary: false, isGenerated: false, isManaged: false, defaultValue: null, nullable: true, fk: null, joined: { path: parts.join("."), column: name, via } };
+    const { col: c, steps, tables: via } = followPath(t, String(key)) || {};
+    if (!c || !steps.length) return null;
+    return { ...c, name: key, propertyPath: key, isPrimary: false, isGenerated: false, isManaged: false, defaultValue: null, nullable: true, fk: null, joined: { steps, path: steps.join("."), column: c.name, via } };
   }
   const joinedColumns = (t = T()) => joinKeys(t.id).map((k) => joinedColumn(t, k)).filter(Boolean);
   /** A table column or a joined column, by the name filters and sort orders use. */
@@ -367,7 +368,7 @@
     // joined columns sit right after the foreign key they come through (authorId, then author.name)
     const joined = joinedColumns(t).map((c) => ({ key: c.name, col: c, joined: true }));
     const viaFk = (gc) => {
-      const r = t.relations.find((x) => x.name === gc.col.joined.path.split(".")[0]);
+      const r = t.relations.find((x) => x.name === gc.col.joined.steps[0]);
       return r && r.joinColumns.length ? r.joinColumns[r.joinColumns.length - 1].column : null;
     };
     const data = [];
@@ -3057,7 +3058,7 @@
   function openJoinMenu() {
     const t = T();
     const m = $("#menu");
-    const open = new Set(joinKeys().map((k) => k.split(".").slice(0, -1).join(".")).flatMap((p) => p.split(".").map((_, i, a) => a.slice(0, i + 1).join("."))));
+    const open = new Set(joinedColumns().flatMap((c) => c.joined.steps.map((_, i, a) => a.slice(0, i + 1).join("."))));
     let query = "";
     const draw = () => {
       const keys = joinKeys();
@@ -3474,20 +3475,13 @@
       if (own) {
         if (own.fk && own.propertyPath === own.fk.relation) {
           const ref = S.tables.get(own.fk.entity)?.columns.find((x) => x.name === own.fk.column);
-          return { col: own, path: [own.fk.relation, ref ? ref.propertyPath : own.fk.column] };
+          return { col: own, path: [...own.fk.relation.split("."), ...(ref ? ref.propertyPath : own.fk.column).split(".")] };
         }
         return { col: own, path: own.propertyPath.split(".") };
       }
-      const parts = String(name).split(".");
-      const dbName = parts.pop();
-      let cur = t;
-      for (const part of parts) {
-        const r = joinableRelations(cur).find((x) => x.name === part);
-        cur = r && S.tables.get(r.target);
-        if (!cur) return null;
-      }
-      const c = cur.columns.find((x) => x.name === dbName);
-      if (!c) return null;
+      const found = followPath(t, String(name));
+      if (!found) return null;
+      const c = found.col, parts = found.steps.join(".").split(".");
       relations.add(parts.join("."));
       // no related row reads as no value
       return { col: { ...c, nullable: true }, path: [...parts, ...c.propertyPath.split(".")] };
@@ -3668,7 +3662,11 @@
     else if (conj.length > 1) lines.push(`where: [\n${conj.map((l) => "  " + objLit(l) + ",").join("\n")}\n],`);
     const order = S.sort.map((s) => { const p = pathOf(s.column); return p && [p.path, JSON.stringify(s.direction.toUpperCase())]; }).filter(Boolean);
     if (order.length) lines.push(`order: ${objLit(order)},`);
-    if (relations.size) lines.push(`relations: { ${[...relations].map((r) => r.split(".").reduceRight((acc, k) => `${key(k)}: ${acc === "true" ? "true" : `{ ${acc} }`}`, "true")).join(", ")} },`);
+    if (relations.size) {
+      // { boss: { address: { city: true } } } joins boss as well
+      const last = [...relations].filter((r) => ![...relations].some((x) => x.startsWith(`${r}.`)));
+      lines.push(`relations: ${objLit(last.map((r) => [r.split("."), "true"]))},`);
+    }
     if (S.search) notes.push(`Search "${S.search}" not included: it matches any text column, which find() can't express in one condition`);
     const page = S.infinite ? 0 : S.page;
     if (page) lines.push(`skip: ${page * S.size},`);

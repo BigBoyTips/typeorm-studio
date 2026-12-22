@@ -207,7 +207,7 @@ class JoinPlan {
   resolve(name: string): ColumnRef {
     const own = this.root.findColumnWithDatabaseName(name);
     if (own) return { col: own, ref: `${this.esc(this.rootAlias)}.${this.esc(own.databaseName)}` };
-    const parts = String(name).split(".");
+    const parts = this.follow(this.root, String(name)) ?? String(name).split(".");
     if (parts.length < 2) throw new StudioError(`Unknown column "${name}" on ${this.root.name}`);
     if (parts.length - 1 > MAX_JOIN_DEPTH) throw new StudioError(`"${name}" crosses more than ${MAX_JOIN_DEPTH} relations`);
     const column = parts.pop()!;
@@ -215,6 +215,20 @@ class JoinPlan {
     const col = meta.findColumnWithDatabaseName(column);
     if (!col) throw new StudioError(`Unknown column "${column}" on ${meta.name} (in "${name}")`);
     return { col, ref: `${this.esc(alias)}.${this.esc(col.databaseName)}` };
+  }
+
+  /**
+   * The relations of a path and its column: `boss.address.city.name` is [boss, address.city, name] where
+   * the entity `address` is embedded, so a dot alone doesn't say where one ends. Null for anything unknown.
+   */
+  private follow(meta: EntityMetadata, name: string, depth = 0): string[] | null {
+    if (meta.findColumnWithDatabaseName(name)) return [name];
+    if (depth === MAX_JOIN_DEPTH) return null;
+    for (const rel of meta.relations) {
+      const rest = name.startsWith(`${rel.propertyPath}.`) && this.follow(rel.inverseEntityMetadata, name.slice(rel.propertyPath.length + 1), depth + 1);
+      if (rest) return [rel.propertyPath, ...rest];
+    }
+    return null;
   }
 
   private join(path: string[]): { alias: string; meta: EntityMetadata } {
@@ -567,7 +581,7 @@ export class TypeormStudioAdapter {
               // referencedColumn's owner is right for both plain FKs and junction columns
               entity: this.ids.of(c.referencedColumn.entityMetadata),
               column: c.referencedColumn.databaseName,
-              relation: rel.propertyName,
+              relation: rel.propertyPath,
             }
           : null,
     };
@@ -1650,6 +1664,13 @@ export class TypeormStudioAdapter {
     return out;
   }
 
+  /** The object that has the relation's property: the entity, or one embedded in it. (setEntityValue() of a lazy relation writes another property, which updates don't know.) */
+  private holder(entity: ObjectLiteral, rel: RelationMetadata): ObjectLiteral {
+    let at = entity;
+    for (const e of rel.embeddedMetadata?.embeddedMetadataTree ?? []) at = at[e.propertyName] ??= e.create();
+    return at;
+  }
+
   /** Build an entity-shaped partial from a db-column keyed record. */
   private toEntity(m: EntityMetadata, values: Record<string, unknown>): ObjectLiteral {
     const entity: ObjectLiteral = {};
@@ -1657,7 +1678,7 @@ export class TypeormStudioAdapter {
       const c = this.column(m, name);
       const v = this.coerce(c, raw);
       if (v === null && c.isVirtual && c.relationMetadata) {
-        entity[c.relationMetadata.propertyName] = null;
+        this.holder(entity, c.relationMetadata)[c.relationMetadata.propertyName] = null;
       } else {
         c.setEntityValue(entity, v);
       }

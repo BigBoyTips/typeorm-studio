@@ -3341,3 +3341,43 @@ test("the SQL editor puts every word that the database keeps for itself in quote
   assert.deepEqual(words.filter((w) => quoteIdent(w) === w), []);
   for (const plain of ["users", "name", "created_at", "title", "id", "email"]) assert.equal(quoteIdent(plain), plain);
 });
+
+test("a relation of an embedded entity can be joined, sorted by and set to NULL", async () => {
+  const City = new EntitySchema({ name: "StudioTown", tableName: "studio_town", columns: { id: { type: Number, primary: true }, name: { type: String } } });
+  const Address = new EntitySchema({ name: "StudioAddress", columns: { street: { type: String, nullable: true } }, relations: { city: { type: "many-to-one", target: "StudioTown", nullable: true } } });
+  const Person = new EntitySchema({
+    name: "StudioPerson",
+    tableName: "studio_person",
+    columns: { id: { type: Number, primary: true } },
+    relations: { boss: { type: "many-to-one", target: "StudioPerson", nullable: true, lazy: true } },
+    embeddeds: { address: { schema: Address, prefix: "addr" } },
+  });
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [City, Person], synchronize: true });
+  await own.initialize();
+  try {
+    await own.getRepository("StudioTown").save([{ id: 1, name: "Oslo" }, { id: 2, name: "Lima" }]);
+    await own.getRepository("StudioPerson").save([{ id: 1, address: { city: { id: 1 } } }, { id: 2, address: { city: { id: 2 } } }]);
+    await own.createQueryBuilder().update("StudioPerson").set({ boss: { id: 1 } }).where("id = 2").execute();
+    const run = createStudioDispatcher(own);
+    const t = (await run({ procedure: "introspect" })).result.tables.find((x) => x.id === "StudioPerson");
+    const fk = t.columns.find((c) => c.fk?.entity === "StudioTown");
+    assert.equal(fk.fk.relation, "address.city");
+    assert.ok(t.relations.some((r) => r.name === fk.fk.relation));
+    const joins = ["address.city.name", "boss.address.city.name"];
+    const r = await run({ procedure: "query", table: "StudioPerson", pageIndex: 0, pageSize: 9, joins, sortOrder: [{ column: joins[0], direction: "asc" }] });
+    assert.equal(r.ok, true, r.error?.message);
+    assert.deepEqual(r.result.rows.map((x) => joins.map((j) => x[j])), [["Lima", "Oslo"], ["Oslo", null]]);
+    const wrong = await run({ procedure: "query", table: "StudioPerson", pageIndex: 0, pageSize: 9, joins: ["address.city.nope"], sortOrder: [] });
+    assert.equal(wrong.ok, false);
+    const u = await run({ procedure: "update", table: "StudioPerson", updates: [{ row: { id: 1 }, changes: { [fk.name]: null } }] });
+    assert.equal(u.ok, true, u.error?.message);
+    assert.equal(u.result.rows[0][fk.name], null);
+    const lazy = await run({ procedure: "update", table: "StudioPerson", updates: [{ row: { id: 2 }, changes: { bossId: null } }] });
+    assert.equal(lazy.ok, true, lazy.error?.message);
+    assert.equal(lazy.result.rows[0].bossId, null);
+  } finally {
+    await own.query("DROP TABLE studio_person");
+    await own.query("DROP TABLE studio_town");
+    await own.destroy();
+  }
+});
