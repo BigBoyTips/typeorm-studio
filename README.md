@@ -479,7 +479,6 @@ import { createStudioHandler } from "typeorm-studio";
 import { AppDataSource } from "./data-source";
 
 const app = express();
-// Trailing slash: the UI loads its assets relative to this path.
 app.use("/admin/studio/", createStudioHandler(AppDataSource));
 ```
 

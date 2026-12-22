@@ -1757,6 +1757,47 @@ test("export works in read-only mode, but not with SQL filters, and rejects unkn
   await assert.rejects(call({ procedure: "export", table: "Nope" }), /Unknown entity/);
 });
 
+test("embedded: the page is found without the slash at the end, and by its token link", async () => {
+  const http = require("node:http");
+  const { createStudioHandler } = require("../dist");
+  const token = "s3cret";
+  const studio = createStudioHandler(ds, { token });
+  // as Express mounts a handler: url without the mount path, originalUrl with it; or a router that leaves it in
+  const server = http.createServer((req, res) => {
+    if (req.headers["x-mount"]) {
+      req.originalUrl = req.url;
+      req.url = req.url.slice(req.headers["x-mount"].length).replace(/^(?!\/)/, "/");
+    }
+    studio(req, res);
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    for (const mount of ["/admin/studio", ""]) {
+      const get = async (path, cookie) => {
+        const r = await fetch(base + path, { redirect: "manual", headers: { ...(mount && { "x-mount": mount }), ...(cookie && { cookie }) } });
+        const to = r.headers.get("location");
+        return { status: r.status, to: to && new URL(to, base + path).href.slice(base.length), cookie: r.headers.get("set-cookie")?.split(";")[0], page: (await r.text()).includes("app.js") };
+      };
+      const link = await get(`/admin/studio?token=${token}&x=1`);
+      assert.deepEqual([link.status, link.to], [303, "/admin/studio/?x=1"]);
+      assert.equal((await get(`/admin/studio/?token=${token}`)).to, "/admin/studio/");
+      assert.equal((await get(`/admin/studio/index.html?token=${token}`)).to, "/admin/studio/index.html");
+      const bare = await get("/admin/studio?x=1", link.cookie);
+      assert.deepEqual([bare.status, bare.to], [302, "/admin/studio/?x=1"]);
+      for (const p of ["/admin/studio/", "/admin/studio/index.html"]) {
+        const page = await get(p, link.cookie);
+        assert.deepEqual([page.status, page.page], [200, true], p);
+      }
+      assert.equal((await get("/admin/studio/theme.js")).status, 200);
+      assert.equal((await get("/admin/studio")).status, 401, "still locked without the token");
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+  }
+});
+
 test("the handler also answers when the app has read the request's body already", async () => {
   const http = require("node:http");
   const { createStudioHandler } = require("../dist");
@@ -1918,7 +1959,7 @@ test("HTTP security: access token", async () => {
     // the printed link sets an HttpOnly cookie and drops the token from the address bar
     const open = await send({ method: "GET", path: `/?token=${token}&x=1` });
     assert.equal(open.status, 303);
-    assert.equal(open.headers.location, "/?x=1");
+    assert.equal(open.headers.location, "./?x=1");
     const cookie = open.headers["set-cookie"][0];
     assert.match(cookie, /HttpOnly/);
     assert.match(cookie, /SameSite=Strict/);
