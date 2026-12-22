@@ -172,7 +172,8 @@ was made (the time it carries in its first 4 bytes).
   panel button in the toolbar, or **Shift+Space**). The page makes room
   for it instead of being covered, and you can drag its edge to resize it. It
   shows every column in full, also the hidden ones, with formatted JSON, unsaved
-  edits and links to related rows, and follows the row you click or move to.
+  edits and links to related rows with how many there are, and follows the
+  row you click or move to.
   Click a value to edit it with the same editors as in the grid; **Tab** goes
   on to the next field. Edits are staged until you save, like those in the grid.
   The link button copies a link to the row: it opens the table filtered to that

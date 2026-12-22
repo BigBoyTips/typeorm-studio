@@ -732,6 +732,32 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/table=post/.test(page.url()) && (await page.locator(".pill").count()) === 1, "filtered children");
   });
 
+  await step("row preview counts related rows, and the count matches the rows the link opens", async () => {
+    for (const table of ["user", "tag"]) {
+      await go(`#table=${table}&view=table`);
+      await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
+      await cell(0, 0).click();
+      if ((await page.getAttribute("#preview-btn", "aria-expanded")) !== "true") await page.click("#preview-btn");
+      const badge = page.locator(".rp-rel .rp-count").first();
+      await page.waitForFunction(() => /^\d[\d,]*$/.test(document.querySelector(".rp-rel .rp-count")?.textContent || ""));
+      const n = Number((await badge.textContent()).replace(/,/g, ""));
+      if (table === "user") {
+        // the count lookups (LIMIT 1) stay out of the Console; the grid's own query (LIMIT 25) is there
+        await openView("console");
+        const logged = await page.locator("#console").innerText();
+        assert(/LIMIT 25/i.test(logged) && !/LIMIT 1\b/i.test(logged), "Console: " + logged.slice(-400));
+        await page.goBack();
+        await settle(500);
+      }
+      await page.locator(".rp-rel").first().click();
+      await settle(600);
+      const m = /of ([\d,]+) rows/.exec(await counter());
+      const shown = m ? Number(m[1].replace(/,/g, "")) : 0;
+      assert(shown === n, `${table}: badge ${n}, table shows ${await counter()}`);
+      if ((await page.getAttribute("#preview-btn", "aria-expanded")) === "true") await page.click("#preview-btn");
+    }
+  });
+
   await step("pagination: next/last/first, page input, page size, infinite scroll", async () => {
     await go("#table=post&view=table");
     await page.click("#pg-next"); await settle(400);
