@@ -3857,14 +3857,18 @@
           apply, remove));
       } else {
         const c = columnByName(p.column);
+        // the values a boolean or enum column can hold, offered as suggestions under the value box
+        const choices = !c ? [] : c.group === "boolean" ? ["true", "false"] : c.enumValues?.length ? c.enumValues.map(String) : [];
+        if (choices.length && p.operator !== "in" && !(p.operator && NO_VALUE.has(p.operator))) nodes.push(el("datalist", { id: `vals-${p.id}` }, choices.map((v) => el("option", { value: v }))));
         nodes.push(el("div", { class: "pill" + (p.dirty ? " dirty" : ""), "data-id": p.id },
           el("span", { class: "col" }, ico(T().columns.some((x) => x.name === p.column) ? "db" : "link"), p.column),
           el("button", { class: "op" + (p.operator ? "" : " unset"), onclick: () => openOperatorMenu(p) }, p.operator ? opLabel(p.operator) : "Select operator…"),
           p.operator && NO_VALUE.has(p.operator) ? null : el("input", {
             class: "val" + (c && c.group === "datetime" ? " date" : ""), type: "text", value: p.value ?? "",
-            placeholder: p.operator === "in" || p.operator === "not in" ? "a, b, c" : p.operator === "between" ? (c && c.group === "datetime" ? "2026-01-01..2026-01-31" : "10..20  (or 10..  ..20)") : c && c.group === "datetime" ? (c.type === "date" ? "2026-01-31 or today-7d" : "2026-01-31T00:00:00Z or now-7d") : c && c.group === "boolean" ? "true / false" : "Empty",
+            placeholder: p.operator === "in" || p.operator === "not in" ? (choices.length ? choices.slice(0, 3).join(", ") : "a, b, c") : p.operator === "between" ? (c && c.group === "datetime" ? "2026-01-01..2026-01-31" : "10..20  (or 10..  ..20)") : c && c.group === "datetime" ? (c.type === "date" ? "2026-01-31 or today-7d" : "2026-01-31T00:00:00Z or now-7d") : choices.length ? choices.slice(0, 3).join(" / ") + (choices.length > 3 ? " / …" : "") : "Empty",
             title: c && c.group === "datetime" ? "A date, or a relative one: now, today, yesterday, tomorrow, optionally ± an offset (today-7d, now-2h, today+1mo). Relative dates stay current in saved views and links." : null,
             "aria-label": `Value for ${p.column}`,
+            list: choices.length && p.operator !== "in" ? `vals-${p.id}` : null,
             oninput: (e) => { p.value = e.target.value; p.dirty = true; e.target.closest(".pill").classList.add("dirty"); },
             onkeydown: (e) => { if (e.key === "Enter") applyPills(); },
           }),

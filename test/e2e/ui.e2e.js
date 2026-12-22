@@ -858,6 +858,33 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await go("#table=post&view=table");
   });
 
+  await step("filter: boolean and enum values are suggested", async () => {
+    const addFilter = async (table, column) => {
+      await go(`#table=${table}&view=table`);
+      await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
+      await page.click("#filter-btn");
+      await page.keyboard.type(column);
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("equal");
+      await page.keyboard.press("Enter");
+      const input = page.locator(".pill input.val").last();
+      const list = await input.getAttribute("list");
+      return { input, options: list ? await page.$$eval(`#${list} option`, (o) => o.map((x) => x.value)) : [] };
+    };
+    let r = await addFilter("post", "published");
+    assert(JSON.stringify(r.options) === '["true","false"]', JSON.stringify(r.options));
+    assert((await r.input.getAttribute("placeholder")) === "true / false", "placeholder");
+    r = await addFilter("user", "role");
+    assert(JSON.stringify(r.options) === '["admin","editor","reader"]', JSON.stringify(r.options));
+    await r.input.fill("editor");
+    await r.input.press("Enter");
+    await settle(500);
+    assert(/of 3 rows/.test(await counter()), "3 editors: " + (await counter()));
+    r = await addFilter("user", "email");
+    assert(r.options.length === 0 && !(await r.input.getAttribute("list")), "no suggestions for free text");
+    await go("#table=post&view=table");
+  });
+
   await step("pagination: next/last/first, page input, page size, infinite scroll", async () => {
     await go("#table=post&view=table");
     await page.click("#pg-next"); await settle(400);
