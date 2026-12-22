@@ -4122,15 +4122,19 @@
   async function save() {
     if (saving || !hasPending()) return; // Ctrl+S once more: what was typed since stays for the next save
     saving = true;
+    let saved;
     try {
-      await saveStaged();
+      saved = await saveStaged();
     } finally {
       saving = false;
     }
+    // counting a big table takes a while: nothing has to wait for that
+    if (saved && S.table === saved && S.view === "table") await load({ keep: true });
   }
   /**
    * Send what is staged now. What is typed while the server works is not part of it, and stays
    * staged: a new row by itself, a change to a row that is being saved as an edit of the saved row.
+   * Gives the table whose rows changed, or nothing when they were not saved.
    */
   async function saveStaged() {
     const t = T();
@@ -4216,7 +4220,7 @@
       else toast(`Saved ${plural(n, "row")}`);
       if (later) toast("What you changed while it was saving is not saved yet");
       refreshRowSizes();
-      if (S.table === t.id && S.view === "table") await load({ keep: true });
+      return t.id;
     } catch (e) {
       toast(e.message, true);
     } finally {
@@ -4272,12 +4276,12 @@
       for (const ri of [...S.selected]) if (gone.has(placeKey(S.rows[ri]))) S.selected.delete(ri);
       undoStack.length = redoStack.length = 0;
       S.focus = S.anchor = null;
-      await load({ keep: true });
     } catch (e) {
-      toast(e.message, true);
+      return toast(e.message, true);
     } finally {
       saving = false;
     }
+    await load({ keep: true });
   }
 
   /* ---------- sort / relations ---------- */

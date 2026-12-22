@@ -3348,6 +3348,35 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.$eval(".sql-grid-wrap", (e) => e.tabIndex === 0 && !!e.getAttribute("aria-label")), "SQL results can be scrolled with the keyboard");
   });
 
+  await step("another table can be opened as soon as a save is done, while the rows are still being read again", async () => {
+    let held = 0, release = () => undefined;
+    const hold = async (route) => {
+      const { procedure, table } = route.request().postDataJSON();
+      if (procedure === "query" && table === "Tag") { held++; await new Promise((resolve) => { release = resolve; }); }
+      await route.continue().catch(() => undefined);
+    };
+    for (const act of ["save", "delete"]) {
+      await go("#table=post");
+      await go("#table=tag&view=table&sort=id:desc"); // a new row is the first one
+      if (act === "save") {
+        await page.click("#insert-btn");
+        await page.keyboard.press("Escape");
+      } else await page.locator("#grid tbody td.rowsel").first().click();
+      await page.route("**/api", hold);
+      try {
+        held = 0;
+        if (act === "save") await page.keyboard.press("ControlOrMeta+s"); else await page.click("#delete-btn");
+        for (let i = 0; i < 60 && !held; i++) await settle(50);
+        assert(held, `the rows are read again after the ${act}`);
+        await go("#table=post");
+        assert(/table=post/.test(page.url()) && (await colIndex("published")) > 0, `opened after the ${act}: ${page.url()}`);
+      } finally {
+        release();
+        await page.unroute("**/api", hold);
+      }
+    }
+  });
+
   await step("panels never print a missing part as the text null", async () => {
     await go("#table=post");
     await page.click("#insert-btn");

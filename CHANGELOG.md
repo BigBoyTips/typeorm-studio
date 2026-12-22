@@ -504,6 +504,8 @@ All notable changes to this project are listed here. The format follows
   whole key, picking a row fills in each column, sample rows take them from one row, and the diagram has one line.
 - SQL Server: a new row whose key is a `decimal` of more than 15 digits, or a key changed to one, was stored with the
   last digits rounded. MySQL and MariaDB: rows with a `float` key can be edited.
+- After saving or deleting rows, another table can be opened right away. Until the rows were read and counted again,
+  which takes seconds in a big table, Studio said "Saving. Try again in a moment".
 
 ## [2.2.2] - 2026-12-20
 
