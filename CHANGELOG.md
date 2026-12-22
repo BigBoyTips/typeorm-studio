@@ -132,6 +132,10 @@ All notable changes to this project are listed here. The format follows
 - Select a range of cells and the footer sums it up, like a spreadsheet's status
   bar: how many cells and values, and over the numbers the sum, average, min and
   max. Click it to copy.
+- **Format** button (Shift+Alt+F) in the SQL view lays the script, or the
+  selection, out in your database's dialect, keeping keyword case and comments.
+  It uses `sql-formatter`, bundled into the editor bundle, so there is no new
+  runtime dependency.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
