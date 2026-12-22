@@ -3785,3 +3785,25 @@ test("a time with AM or PM, and SQL Server's times with every digit", async () =
     }
   }
 });
+
+test("a number with separators or a fraction too many is refused, not cut", async () => {
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioSum", tableName: "studio_sum", columns: { id: { type: Number, primary: true }, price: { type: "decimal", precision: 12, scale: 2, nullable: true }, big: { type: "bigint", nullable: true }, n: { type: Number, nullable: true } } })], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const go = (request) => run({ table: "StudioSum", ...request });
+    const save = async (row) => { const r = await go({ procedure: "insert", rows: [{ id: 1, ...row }], existing: "update" }); return r.ok ? r.result.rows[0] : r.error.message; };
+    const wrong = DB === "postgres" ? /invalid input syntax|is not a number/ : /is not a number/;
+    for (const text of ["1,234.50", "1.234,50", "1 000", "5%", "1/2", "true"]) for (const column of ["price", "big", "n"]) assert.match(String(await save({ [column]: text })), wrong, `${column}: ${text}`);
+    for (const text of ["1234.5", " 1234.50 ", "+1234.5", "1.2345e3"]) assert.equal(Number((await save({ price: text })).price), 1234.5, text);
+    assert.equal(String((await save({ big: "9007199254740993" })).big), "9007199254740993");
+    assert.equal((await save({ n: "5.0" })).n, 5);
+    if (DB === "sqlite") return; // stores 1.5 as 1.5
+    for (const row of [{ n: "1.5" }, { n: 1.5 }, { big: ".5" }]) assert.match(await save(row), DB === "postgres" ? /invalid input syntax/ : /"0?\.5" is not a whole number \(big\)|"1\.5" is not a whole number \(n\)/);
+    assert.match((await go({ procedure: "update", updates: [{ row: { id: 1 }, changes: { n: "2.5" } }] })).error.message, /invalid input syntax|not a whole number/);
+    const page = { procedure: "query", pageIndex: 0, pageSize: 9, sortOrder: [] };
+    if (DB !== "postgres") assert.equal((await go({ ...page, filter: g([f("n", ">", "4.5")]) })).result.rows.length, 1, "in a filter it means something");
+  } finally {
+    await own.query("DROP TABLE studio_sum");
+    await own.destroy();
+  }
+});

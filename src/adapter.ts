@@ -1666,7 +1666,11 @@ export class TypeormStudioAdapter {
         if (g === "numeric" || !Number.isNaN(n)) return t === "date" || /decimal|numeric/.test(t) ? String(n) : n;
       }
       if (g === "numeric") {
-        if (/bigint|int8|decimal|numeric|money/.test(t)) return v.trim();
+        if (/bigint|int8|decimal|numeric|money/.test(t)) {
+          // PostgreSQL says so itself, and takes more. SQL Server's driver stores the 1 of "1,234.50", and SQLite the text.
+          if (!/postgres|cockroach/.test(this.dataSource.options.type) && !/^\s*[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?\s*$/i.test(v)) throw new StudioError(`"${v}" is not a number (${c.databaseName})`);
+          return v.trim();
+        }
         const n = Number(v);
         if (v.trim() === "" || Number.isNaN(n)) throw new StudioError(`"${v}" is not a number (${c.databaseName})`);
         if (this.exactDecimal(c) && !fitsNumber(v)) return v.trim(); // Oracle reads the number from the text, with every digit
@@ -2084,11 +2088,25 @@ export class TypeormStudioAdapter {
     this.assertWritable(m);
     assertSaved(m.columns, rows, "insert");
     assertSaved(m.columns, updates.map((u) => u.changes), "update");
+    this.assertWhole(m, [...rows, ...updates.map((u) => u.changes)]);
     return this.transaction(async (em) => ({
       inserted: rows.length ? await this.insertRows(em, m, rows, existing) : [],
       updated: updates.length ? await this.updateRows(em, m, updates) : [],
       affected: deletes.length ? await this.deleteRows(em, m, deletes, asLoaded === true) : 0,
     }));
+  }
+
+  /** MySQL, MariaDB and SQL Server store 1.5 in a column for whole numbers as 2 or 1 without a word. */
+  private assertWhole(m: EntityMetadata, rows: Record<string, unknown>[]) {
+    if (!/mysql|mariadb|mssql/.test(this.dataSource.options.type)) return;
+    for (const c of m.columns) {
+      if (c.transformer || !/^((tiny|small|medium|big)?int|integer)$/.test(this.dataSource.driver.normalizeType(c))) continue;
+      for (const row of rows) {
+        const v = row[c.databaseName];
+        if ((typeof v !== "number" && typeof v !== "string") || Number.isInteger(Number(v)) || !Number.isFinite(Number(v))) continue;
+        throw new StudioError(`"${v}" is not a whole number (${c.databaseName})`);
+      }
+    }
   }
 
   /**

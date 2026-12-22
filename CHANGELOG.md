@@ -536,6 +536,9 @@ All notable changes to this project are listed here. The format follows
   times are shown, filtered, saved and copied with every digit: 13:30:15.1234567 was shown as 13:30:15.
 - **MongoDB: Studio works with the driver options `promoteValues: false` and `promoteBuffers: true`.** With the first,
   counts, paging, edits and the query console failed.
+- **"1,234.50" in a decimal column of SQL Server was stored as 1**: its driver reads a number up to the first character
+  it doesn't know. SQLite stored the text. Such values, typed or imported, are now refused with their column's name.
+  A fraction in a column for whole numbers is refused too; MySQL and MariaDB stored 1.5 as 2, SQL Server as 1.
 
 ## [2.2.2] - 2026-12-20
 
