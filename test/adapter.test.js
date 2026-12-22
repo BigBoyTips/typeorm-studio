@@ -943,7 +943,7 @@ test("statements are split by the rules of each database", () => {
 
 test("the UI reads SQL by the same rules as the server", () => {
   const app = require("node:fs").readFileSync(require("node:path").join(__dirname, "../ui/app.js"), "utf8");
-  const code = ["skipSqlToken", "sqlCode", "insideSqlBody", "sqlPieces"].map((name) => {
+  const code = ["skipSqlToken", "sqlCode", "sqlBodyOf", "sqlPieces"].map((name) => {
     const start = app.indexOf(`  function ${name}(`);
     return app.slice(start, app.indexOf("\n  }\n", start) + 5);
   }).join("\n");
@@ -3551,4 +3551,23 @@ test("rows of a table whose identity is always generated can be copied as SQL an
     await own.query("DROP TABLE studio_always");
     await own.destroy();
   }
+});
+
+test("a procedure of thousands of statements is split at once, and ]] is part of a name", { skip: DB !== "sqlite" && "no database needed" }, () => {
+  const { splitStatements } = require("../dist/sql-text");
+  const lines = "  UPDATE t SET a = 1, b = 'x;y' WHERE id = 2; -- a line\n".repeat(6000);
+  const long = {
+    mssql: `CREATE PROCEDURE p AS BEGIN\n${lines}END\nGO\nSELECT 1`,
+    oracle: `CREATE PROCEDURE p AS BEGIN\n${lines}END;\n/\nSELECT 1`,
+    sqlite: `CREATE TRIGGER t AFTER INSERT ON x BEGIN\n${lines}END;\nSELECT 1`,
+    postgres: `CREATE FUNCTION f() RETURNS int BEGIN ATOMIC\n${lines}SELECT CASE WHEN true THEN 1 END; END;\nSELECT 1`,
+  };
+  for (const [driver, sql] of Object.entries(long)) {
+    const started = Date.now();
+    const parts = splitStatements(sql, driver);
+    assert.equal(parts.length, 2, driver);
+    assert.equal(parts[1].text, "SELECT 1");
+    assert.ok(Date.now() - started < 3000, `${driver}: ${Date.now() - started} ms`); // was a minute and a half
+  }
+  assert.deepEqual(splitStatements("SELECT 1 AS [a]];b]; SELECT 2", "mssql").map((p) => p.text), ["SELECT 1 AS [a]];b]", "SELECT 2"]);
 });

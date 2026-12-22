@@ -508,6 +508,8 @@ All notable changes to this project are listed here. The format follows
   which takes seconds in a big table, Studio said "Saving. Try again in a moment".
 - MySQL and SQLite: a row can be added without a key when the database makes it by default, like `(uuid())`. PostgreSQL:
   rows with an identity key that is always generated can be copied as SQL and run again.
+- Running a SQL Server or Oracle procedure of thousands of statements no longer keeps the server busy for seconds to
+  minutes before it is sent. SQL Server: a name with a bracket in it, `[a]]b]`, doesn't end a statement early.
 
 ## [2.2.2] - 2026-12-20
 

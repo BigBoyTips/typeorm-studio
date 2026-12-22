@@ -5634,7 +5634,11 @@
     }
     const q = S.meta.driver === "oracle" && /^q'\S$/i.test(sql.slice(i, i + 3)) && !/[\w$]/.test(sql[i - 1] ?? "") ? sql[i + 2] : "";
     if (q) return after(`${{ "[": "]", "(": ")", "{": "}", "<": ">" }[q] ?? q}'`, i + 3);
-    if (c === "[" && /mssql|sqlite|sqljs/.test(S.meta.driver)) return after("]", i + 1);
+    if (c === "[" && /mssql|sqlite|sqljs/.test(S.meta.driver)) {
+      let end = after("]", i + 1);
+      while (ms && sql[end] === "]") end = after("]", end + 1); // ]] is a bracket in the name
+      return end;
+    }
     if (c === "$" && pg && !/[\w$]/.test(sql[i - 1] ?? "")) {
       const tag = /^\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$/.exec(sql.slice(i, i + 70));
       if (tag) return after(tag[0], i + tag[0].length);
@@ -5696,15 +5700,16 @@
     }
     return out;
   }
-  /** Whether a semicolon after this text belongs to the statement: it is in the body of a routine or trigger. */
-  function insideSqlBody(text) {
-    if (!/^\s*(create|alter|begin|declare|--|\/\*)/i.test(text)) return false;
-    const code = sqlCode(text), driver = S.meta.driver;
-    if (driver === "oracle") return /^\s*(begin|declare|create\s+(or\s+replace\s+)?((non)?editionable\s+)?(procedure|function|trigger|package|type\s+body))\b/i.test(code);
-    if (driver === "mssql") return /^\s*(create|alter)\s+(or\s+alter\s+)?(proc|procedure|function|trigger)\b/i.test(code);
+  /** The kind of body the semicolons of a statement belong to, by its text up to the first of them, as on the server (bodyOf). */
+  function sqlBodyOf(text) {
+    const driver = S.meta.driver;
+    if (/mysql|mariadb/.test(driver) || !/^\s*(create|alter|begin|declare|--|\/\*)/i.test(text)) return null;
+    const code = sqlCode(text);
+    if (driver === "oracle") return /^\s*(begin|declare|create\s+(or\s+replace\s+)?((non)?editionable\s+)?(procedure|function|trigger|package|type\s+body))\b/i.test(code) ? "batch" : null;
+    if (driver === "mssql") return /^\s*(create|alter)\s+(or\s+alter\s+)?(proc|procedure|function|trigger)\b/i.test(code) ? "batch" : null;
     const body = /sqlite|sqljs/.test(driver) ? /^\s*create\s+(temp(orary)?\s+)?trigger\b/i.test(code) && /\bbegin\b/i.test(code)
       : /postgres|cockroach/.test(driver) && /^\s*create\b[\s\S]*\bbegin\s+atomic\b/i.test(code);
-    return body && !/(;|\batomic|\bbegin)\s*end\s*$/i.test(code);
+    return body ? "end" : null;
   }
   /**
    * The statements of a script as { from, to }, split like the server does (splitStatements): at
@@ -5714,7 +5719,9 @@
     const ms = S.meta.driver === "mssql", my = /mysql|mariadb/.test(S.meta.driver);
     const out = [];
     let start = 0, delimiter = ";";
-    const push = (end, next) => { out.push({ from: start, to: end }); start = next; };
+    let body, last = 0; // the statement's body, and the last semicolon in it
+    const startAt = (next) => { start = last = next; body = undefined; };
+    const push = (end, next) => { out.push({ from: start, to: end }); startAt(next); };
     for (let i = 0; i < sql.length;) {
       if (i === 0 || sql[i - 1] === "\n") {
         const line = sql.slice(i, i + 200);
@@ -5723,12 +5730,16 @@
         const slash = S.meta.driver === "oracle" && /^[ \t]*\/[ \t]*(?:\r?\n|$)/.exec(line);
         if (go) push(i, i + go[0].length);
         else if (slash) push(i, i + slash[0].length);
-        else if (change && !sqlCode(sql.slice(start, i)).trim()) { delimiter = change[1]; start = i + change[0].length; }
+        else if (change && !sqlCode(sql.slice(start, i)).trim()) { delimiter = change[1]; startAt(i + change[0].length); }
         if (start > i) { i = start; continue; }
       }
       if (delimiter !== ";" && sql.startsWith(delimiter, i)) { push(i, i + delimiter.length); i = start; continue; }
       const end = skipSqlToken(sql, i);
-      if (end === i && sql[i] === ";" && delimiter === ";" && !insideSqlBody(sql.slice(start, i))) push(i, i + 1);
+      if (end === i && sql[i] === ";" && delimiter === ";") {
+        if (body === undefined) body = sqlBodyOf(sql.slice(start, i));
+        if (!body || (body === "end" && /(;|\batomic|\bbegin)\s*end\s*$/i.test(sqlCode(sql.slice(last, i))))) push(i, i + 1);
+        else last = i;
+      }
       i = Math.max(end, i + 1);
     }
     push(sql.length, sql.length);
