@@ -486,6 +486,11 @@ export class MongoStudioAdapter {
     return this.coerce(pk, row[pk.databasePath]);
   }
 
+  /** The values as they are written (numbers, booleans, dates, ObjectIds…), for the Console's shell text. */
+  private typed(m: EntityMetadata, values: Record<string, unknown>) {
+    return Object.fromEntries(Object.entries(values).map(([name, raw]) => [name, this.coerce(this.column(m, name), raw)]));
+  }
+
   private apply(m: EntityMetadata, entity: ObjectLiteral, values: Record<string, unknown>) {
     for (const [name, raw] of Object.entries(values)) {
       const c = this.column(m, name);
@@ -507,7 +512,7 @@ export class MongoStudioAdapter {
       );
       if (pk.isObjectId && clean[pk.databasePath] === "") delete clean[pk.databasePath];
       const entity = this.apply(m, repo.create(), clean);
-      const saved = await this.track(`${shellCollection(m.tableName)}.insertOne(${shellStringify(clean)})`, () => repo.save(entity));
+      const saved = await this.track(`${shellCollection(m.tableName)}.insertOne(${shellStringify(this.typed(m, clean))})`, () => repo.save(entity));
       out.push(await this.reload(m, pk.getEntityValue(saved)));
     }
     return { rows: out };
@@ -525,7 +530,7 @@ export class MongoStudioAdapter {
       if (!Object.keys(u.changes).length) continue;
       if (pk.databasePath in u.changes) throw new StudioError(`${pk.databasePath} can't be changed on MongoDB documents`);
       const filter = { [pk.databasePath]: id };
-      const text = `${shellCollection(m.tableName)}.updateOne(${shellStringify(filter)}, { $set: ${shellStringify(u.changes)} })`;
+      const text = `${shellCollection(m.tableName)}.updateOne(${shellStringify(filter)}, { $set: ${shellStringify(this.typed(m, u.changes))} })`;
       await this.track(text, async () => {
         // Load → change → save, so @UpdateDateColumn, @VersionColumn, listeners and subscribers behave as in the app.
         const entity = await repo.findOne({ where: filter } as never);

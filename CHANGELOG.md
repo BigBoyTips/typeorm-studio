@@ -61,6 +61,12 @@ All notable changes to this project are listed here. The format follows
   drops a junction's virtual relation columns. Junction rows are now inserted
   with their values as given.
 
+### Fixed
+
+- MongoDB: the Console showed inserts and updates with the form's raw strings
+  (`views: "5"`, `published: "true"`) though the documents get numbers,
+  booleans and dates. It now shows the values as written.
+
 ## [2.2.2] - 2026-12-20
 
 ### Fixed
