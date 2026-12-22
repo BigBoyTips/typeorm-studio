@@ -2994,3 +2994,68 @@ test("the SQL view shows PostgreSQL's date lists and intervals as they are", { s
     else process.env.TZ = zone;
   }
 });
+
+test("a request's timeZone says which day a date names", async () => {
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioZone", tableName: "studio_zone", columns: { id: { type: Number, primary: true }, at: { type: Date }, day: { type: "date", nullable: true } } })] });
+  await own.initialize();
+  try {
+    await own.query("DROP TABLE IF EXISTS studio_zone");
+    await own.synchronize();
+    const run = async (req) => {
+      const r = await createStudioDispatcher(own)(req);
+      if (!r.ok) throw new Error(r.error.message);
+      return r.result;
+    };
+    const moments = ["2026-01-05T16:59:00.000Z", "2026-01-05T17:00:00.000Z", "2026-01-06T16:59:00.000Z", "2026-01-06T17:00:00.000Z"];
+    await run({ procedure: "insert", table: "StudioZone", rows: moments.map((at, i) => ({ id: i + 1, at })) });
+    const ids = async (timeZone, operator, value) => (await run({ procedure: "query", timeZone, table: "StudioZone", pageIndex: 0, pageSize: 10, sortOrder: [{ column: "id", direction: "asc" }], filter: g([f("at", operator, value)]) })).rows.map((r) => r.id);
+    assert.deepEqual(await ids("Asia/Phnom_Penh", "=", "2026-01-06"), [2, 3]);
+    assert.deepEqual(await ids("Asia/Phnom_Penh", "in", ["2026-01-06"]), [2, 3]);
+    assert.deepEqual(await ids("Asia/Phnom_Penh", "between", "2026-01-06..2026-01-06"), [2, 3]);
+    assert.deepEqual(await ids("Asia/Phnom_Penh", ">", "2026-01-06 23:00"), [3, 4]);
+    assert.deepEqual(await ids("UTC", "=", "2026-01-06"), [3, 4]);
+    assert.deepEqual(await ids("Nowhere/Atall", "=", "2026-01-06"), await ids(undefined, "=", "2026-01-06"), "an unknown zone is the server's");
+    await assert.rejects(ids(7, "=", "2026-01-06"), /`timeZone` must be a name/);
+    // a time without a zone, pasted or imported; a date column has none
+    await run({ procedure: "update", timeZone: "Asia/Phnom_Penh", table: "StudioZone", updates: [{ row: { id: 1 }, changes: { at: "2026-03-01 10:30", day: "2026-03-01" } }, { row: { id: 2 }, changes: { at: "2026-03-01" } }] });
+    const [one, two] = await own.getRepository("StudioZone").find({ order: { id: "ASC" } });
+    assert.equal(new Date(one.at).toISOString(), "2026-03-01T03:30:00.000Z");
+    assert.equal(one.day, "2026-03-01");
+    assert.equal(new Date(two.at).toISOString(), "2026-02-28T17:00:00.000Z");
+  } finally {
+    await own.query("DROP TABLE IF EXISTS studio_zone");
+    await own.destroy();
+  }
+});
+
+test("dates in a request's zone, also where the clock changes", () => {
+  const { inZone, momentOf, wallOf, dayStart, readMoment } = require("../dist/zone");
+  const { relativeDate, relativeDay } = require("../dist/relative-date");
+  const iso = (d) => d.toISOString();
+  inZone("America/New_York", () => {
+    assert.equal(iso(dayStart(2026, 0, 6)), "2026-01-06T05:00:00.000Z");
+    assert.equal(iso(momentOf(new Date("2026-03-08T02:30:00Z"))), "2026-03-08T07:30:00.000Z", "skipped: 3:30");
+    assert.equal(iso(momentOf(new Date("2026-11-01T01:30:00Z"))), "2026-11-01T05:30:00.000Z", "comes twice: the first");
+    assert.equal(iso(wallOf(new Date("2026-07-01T12:00:00Z"))), "2026-07-01T08:00:00.000Z");
+    const now = new Date("2026-11-01T06:30:00Z"); // the second 1:30
+    assert.equal(iso(relativeDate("now", false, now)), iso(now));
+    assert.equal(iso(relativeDate("now-1h", false, now)), "2026-11-01T05:30:00.000Z");
+    assert.equal(iso(relativeDate("tomorrow", false, now)), "2026-11-02T05:00:00.000Z");
+    assert.equal(relativeDate("today", true, new Date("2026-01-06T03:00:00Z")), "2026-01-05");
+  });
+  inZone("Asia/Beirut", () => assert.equal(iso(dayStart(2026, 2, 29)), "2026-03-28T22:00:00.000Z", "a day without a midnight"));
+  inZone("Pacific/Kiritimati", () => {
+    const day = relativeDay("today");
+    assert.equal(day, iso(new Date(Date.now() + 14 * 3_600_000)).slice(0, 10));
+    for (const [text, at] of [
+      ["2026-01-06", "2026-01-05T10:00:00.000Z"], ["2026-01-06 10:00", "2026-01-05T20:00:00.000Z"], ["2026-01-06T10:00:00.5", "2026-01-05T20:00:00.500Z"], ["1/6/2026 10:00", "2026-01-05T20:00:00.000Z"],
+      ["2026-01-06T10:00:00Z", "2026-01-06T10:00:00.000Z"], ["2026-01-06 10:00:00+02:00", "2026-01-06T08:00:00.000Z"], ["Tue Jan 06 2026 10:00:00 GMT+0700 (Indochina Time)", "2026-01-06T03:00:00.000Z"],
+    ]) assert.equal(iso(readMoment(text)), at, text);
+    assert.ok(Number.isNaN(readMoment("2026-02-31").getTime()));
+    // no error at the first moment a Date can hold, and no work for long text that only looks like a date
+    for (const d of ["-271821-04-20", "-271821-04-19", "+275760-09-13"]) wallOf(readMoment(d));
+    const began = Date.now();
+    assert.ok(Number.isNaN(readMoment("Z" + " ".repeat(1e6) + "x").getTime()));
+    assert.ok(Date.now() - began < 1000);
+  });
+});

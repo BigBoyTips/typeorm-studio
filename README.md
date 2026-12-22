@@ -111,13 +111,13 @@ was made (the time it carries in its first 4 bytes).
     MongoDB also a missing field). For other types they mean Is null / Is not null.
   - **SQL WHERE clause** pills take a raw expression.
   - On a datetime column, a plain date such as `2026-01-31` means that whole
-    local day, as the grid shows it: *=* matches the day, *>* starts after it,
+    day, as the grid shows it: *=* matches the day, *>* starts after it,
     *<=* includes it. A full timestamp is compared as a moment.
   - **Relative dates**: on date and datetime columns a value can be `now`,
     `today`, `yesterday` or `tomorrow`, optionally with an offset in `min`, `h`,
     `d`, `w`, `mo` or `y`, for example *createdAt ≥ `today-7d`* or
     *expiresAt < `now+2h`*. Saved views and shared links that use them stay
-    current. Days start at local midnight on the machine running Studio.
+    current. Days start at midnight in the time zone that the grid shows.
 - **Search** across text columns, with matches highlighted. A slow search is
   cancelled after 5 s.
 - **Cell editors** open in a popover under the cell:
@@ -612,6 +612,9 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 All requests are `POST /api` with `Content-Type: application/json` and body
 `{ procedure, … }`. Every reply is `{ ok, result | error, queries }`, where
 `queries` is the SQL the operation ran.
+
+Any request can have `timeZone`, a name such as `"Asia/Tokyo"` or `"UTC"`. Days (`2026-01-31`, `today`) and
+times without a zone are then in that zone, and otherwise in the server's.
 
 | procedure | payload | result |
 |---|---|---|

@@ -42,6 +42,7 @@ export function checkRequest(req: StudioRequest): void {
     throw new StudioError("`sortOrder` must be a list such as [{ column: \"id\", direction: \"asc\" }]");
   }
   if (has("asLoaded") && typeof r.asLoaded !== "boolean") throw new StudioError("`asLoaded` must be true or false");
+  if (has("timeZone") && typeof r.timeZone !== "string") throw new StudioError("`timeZone` must be a name such as \"Europe/Paris\" or \"UTC\"");
   if (has("withDeleted") && typeof r.withDeleted !== "boolean") throw new StudioError("`withDeleted` must be true or false");
   const save = r.procedure === "save";
   if ((["insert", "delete", "rows-sql"].includes(String(r.procedure)) || (save && has("rows"))) && !(Array.isArray(r.rows) && r.rows.every(isObject))) {

@@ -451,6 +451,10 @@ All notable changes to this project are listed here. The format follows
   written as arrays, which was an error.
 - In the SQL view, a PostgreSQL `date[]` showed the day before in time zones east of UTC, and an interval showed
   as `{"days":17}`. They read `["2026-06-17"]` and `17 days`, as in the table.
+- **A day in a filter is the day that the grid shows.** With Studio on a server in another time zone than your
+  browser, or with "Show times in UTC", `= 2026-01-31` and `today` meant the server's day, so rows were missing and
+  others were there that read February 1. A pasted or imported time without a zone was off by the difference too.
+  Requests can say their zone with `timeZone`.
 
 ## [2.2.2] - 2026-12-20
 

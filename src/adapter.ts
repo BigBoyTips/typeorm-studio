@@ -31,6 +31,7 @@ import { endSession, mssqlSession } from "./session";
 import { intervalText, mssqlTable, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
+import { dayStart, readMoment } from "./zone";
 
 export class StudioError extends Error {
   constructor(message: string, public query?: string) {
@@ -401,9 +402,9 @@ export function wholeDay(type: { name: string; group: DataTypeGroup }, value: un
   const m = /^\s*(\d{4})-(\d{2})-(\d{2})\s*$/.exec(value);
   if (!m) return undefined;
   const [y, mo, d] = [Number(m[1]), Number(m[2]) - 1, Number(m[3])];
-  const start = new Date(y, mo, d);
-  if (start.getMonth() !== mo || start.getDate() !== d) return undefined; // 2026-02-31: left to the database to reject
-  return { start, end: new Date(y, mo, d + 1) };
+  const real = new Date(Date.UTC(y, mo, d));
+  if (real.getUTCMonth() !== mo || real.getUTCDate() !== d) return undefined; // 2026-02-31: left to the database to reject
+  return { start: dayStart(y, mo, d), end: dayStart(y, mo, d + 1) };
 }
 
 const TRUE_WORDS = new Set(["true", "t", "1", "yes", "y", "on"]);
@@ -1494,7 +1495,7 @@ export class TypeormStudioAdapter {
       }
       if (g === "boolean") return parseBoolean(v, c.databaseName);
       if (g === "datetime") {
-        const d = new Date(v);
+        const d = readMoment(v);
         if (Number.isNaN(d.getTime())) throw new StudioError(`"${v}" is not a valid date (${c.databaseName})`);
         return t === "date" ? v.slice(0, 10) : d;
       }

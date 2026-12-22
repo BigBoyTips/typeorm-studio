@@ -352,7 +352,8 @@ export interface SaveDetails {
   asLoaded?: boolean;
 }
 
-export type StudioRequest =
+/** `timeZone`: the zone that days (`2026-01-31`, `today`) and times without a zone are in, such as "Asia/Tokyo". Else the server's. */
+export type StudioRequest = { timeZone?: string } & (
   | { procedure: "introspect" }
   | { procedure: "count"; tables?: string[] }
   | { procedure: "rows-sql"; table: string; rows: Record<string, unknown>[] }
@@ -439,7 +440,8 @@ export type StudioRequest =
       id: string;
       args: DbObjectArgument[];
     }
-  | { procedure: "db-object-drop"; type: DbObjectType; id: string; cascade?: boolean };
+  | { procedure: "db-object-drop"; type: DbObjectType; id: string; cascade?: boolean }
+);
 
 export interface StudioQueryLogEntry {
   sql: string;

@@ -5,6 +5,7 @@ import * as path from "path";
 import * as zlib from "zlib";
 import type { DataSource } from "typeorm";
 import { inTurn } from "./turns";
+import { inZone } from "./zone";
 import { jsonReplacer, MAX_PAGE_SIZE, StudioError, TypeormStudioAdapter } from "./adapter";
 import { checkRequest } from "./check-request";
 import { CapturedQuery, INSIGHT_SORTS, QueryInsights, studioContext } from "./insights";
@@ -175,7 +176,8 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
     if (options.readOnly && "filter" in req && hasSqlFilter(req.filter)) {
       throw new StudioError("SQL filters are disabled in read-only mode");
     }
-    return TAKES_TURNS.has(req.procedure) ? inTurn(dataSource, () => perform(req)) : perform(req);
+    const work = () => inZone(req.timeZone, () => perform(req));
+    return TAKES_TURNS.has(req.procedure) ? inTurn(dataSource, work) : work();
   }
 
   async function perform(req: StudioRequest): Promise<unknown> {

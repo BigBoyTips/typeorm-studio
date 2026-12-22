@@ -125,7 +125,7 @@
   async function call(procedure, payload = {}, { quiet = false } = {}) {
     let body;
     try {
-      const res = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure, ...payload }) });
+      const res = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure, timeZone: zoneName(), ...payload }) });
       const text = await res.text();
       try { body = JSON.parse(text); } catch { /* not from Studio */ }
       if (typeof body?.ok !== "boolean" || (!body.ok && typeof body.error?.message !== "string")) body = { ok: false, error: notFromStudio(res, procedure) };
@@ -458,7 +458,7 @@
   /** A timestamp column value as a Date, or null when it is not one (date-only columns stay as stored). */
   function asDate(c, v) {
     if (!c || c.group !== "datetime" || c.type === "date" || v === null || v === undefined || v === "") return null;
-    const d = new Date(v);
+    const d = momentOf(v);
     return Number.isNaN(d.getTime()) ? null : d;
   }
   /** Local wall-clock time, sortable and readable: 2026-12-10 09:38:05 (milliseconds only when set). */
@@ -471,6 +471,13 @@
       : [d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds()];
     return `${y < 0 ? y : String(y).padStart(4, "0")}-${pad2(mo + 1)}-${pad2(day)} ${pad2(h)}:${pad2(mi)}:${pad2(s)}${ms ? "." + String(ms).padStart(3, "0") : ""}`;
   }
+  /** The zone times are shown in, for the server: `2026-01-31` in a filter is the day that the grid shows. */
+  const zoneName = () => { try { return showUtc ? "UTC" : Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return undefined; } };
+  /** A stored or typed date as a Date: without a zone (pasted, imported) it is in the one times are shown in. */
+  function momentOf(v) {
+    const m = typeof v === "string" && /^\s*(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?))?\s*$/.exec(v);
+    return new Date(m ? `${m[1]}T${m[2] || "00:00"}${showUtc ? "Z" : ""}` : v);
+  }
   /** "UTC" or "local time (UTC+02:00)": the zone shown. */
   const zoneText = () => (showUtc ? "UTC" : `local time (${tzLabel()})`);
   /** A timestamp in both zones, the one shown first (tooltips). */
@@ -480,7 +487,9 @@
     store.set("utc", on);
     // tooltips are set once per cell: drop them so they are rebuilt in the new zone
     document.querySelectorAll("#grid td[title]").forEach((td) => td.removeAttribute("title"));
-    if (S.view === "table" && T()) render();
+    if (S.view !== "table" || !T()) return;
+    // a day in the filter is another one now
+    if (S.filter.filters.length && !hasPending()) load({ keep: true }); else render();
   }
   /** A boolean cell's value is true: a real true or 1, or text the server reads as true (TRUE, yes, on…, staged by a paste or import). */
   const isTrue = (v) => v === true || v === 1 || (typeof v === "string" && /^\s*(true|t|1|yes|y|on)\s*$/i.test(v));
@@ -2309,7 +2318,7 @@
     const colOf = (k) => t.columns.find((c) => c.name === k);
     const short = (v, c) => {
       if (v === null || v === undefined) return el("span", { class: "rv-null", text: v === null ? "NULL" : "default" });
-      const s = c && c.group === "datetime" && !Number.isNaN(new Date(v).getTime()) && c.type !== "date" ? localStamp(new Date(v)) : asText(v, c);
+      const s = c && c.group === "datetime" && !Number.isNaN(momentOf(v).getTime()) && c.type !== "date" ? localStamp(momentOf(v)) : asText(v, c);
       if (masked(c, v)) return maskNote();
       return el("span", { class: "rv-val", title: s.length > 120 ? s : null, text: s === "" ? "“”" : s.length > 120 ? s.slice(0, 120) + "…" : s });
     };
@@ -2356,7 +2365,7 @@
   /** A value for a date / datetime-local input: a timestamp in the zone times are shown in; a date as is. */
   function toLocalInput(v, withTime) {
     if (v === null || v === undefined || v === "") return "";
-    const d = new Date(typeof v === "string" && v.length === 10 ? v + "T00:00:00" : v);
+    const d = withTime ? momentOf(v) : new Date(typeof v === "string" && v.length === 10 ? v + "T00:00:00" : v);
     if (Number.isNaN(d.getTime())) return "";
     if (!withTime) return localStamp(d, false).slice(0, 10);
     return localStamp(d).replace(" ", "T");
@@ -3395,11 +3404,12 @@
     place(m, $("#export-btn"), { width: 300 });
   }
   /* ---------- the open table as TypeORM code ---------- */
-  /** What src/relative-date.ts makes of `today-7d` or `now+2h`: { date, day } (day: it names a whole one), or null. */
+  /** What src/relative-date.ts makes of `today-7d` or `now+2h`: { date, day }, or null. `day`: the whole one it names, as YYYY-MM-DD. */
   function relativeMoment(text) {
     const m = /^\s*(now|today|yesterday|tomorrow)\s*(?:([+-])\s*(\d{1,6})\s*([a-z]+))?\s*$/i.exec(text);
     if (!m) return null;
     const date = new Date(), base = m[1].toLowerCase();
+    if (showUtc) date.setMinutes(date.getMinutes() + date.getTimezoneOffset()); // its local fields are UTC's
     if (base !== "now") date.setHours(0, 0, 0, 0);
     if (base === "yesterday") date.setDate(date.getDate() - 1);
     if (base === "tomorrow") date.setDate(date.getDate() + 1);
@@ -3416,7 +3426,9 @@
       else date.setFullYear(date.getFullYear() + n);
       if (unit[1] || unit[2]) day = false;
     }
-    return { date, day };
+    const ymd = localStamp(date, false).slice(0, 10);
+    if (showUtc) date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+    return { date, day: day && ymd, on: ymd };
   }
   /**
    * The open table's filters, sort and page as a `repository.find()` call to paste into an app.
@@ -3466,7 +3478,6 @@
     };
     const use = (op, inner) => { ops.add(op); return `${op}(${inner})`; };
     const drv = S.meta.driver || "";
-    const dayOf = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
     /**
      * A filter's date as code: `at`, and `end` where it stands for a span, as it does in the table: a day, or the
      * millisecond of a moment that the database keeps more finely.
@@ -3474,14 +3485,15 @@
     const moment = (c, s) => {
       const rel = relativeMoment(s);
       if (rel) notes.push(`"${s}" is written as the date it means now`);
-      const date = rel ? rel.date : new Date(s);
+      const date = rel ? rel.date : momentOf(s);
       if (Number.isNaN(date.getTime())) return { at: JSON.stringify(s) };
-      if (c.type === "date") return { at: JSON.stringify(rel ? dayOf(date) : s.slice(0, 10)) };
-      const named = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
-      if (named || rel?.day) {
-        const start = named ? new Date(Number(named[1]), Number(named[2]) - 1, Number(named[3])) : date;
-        const midnight = (d) => `new Date("${dayOf(d)}T00:00:00")`;
-        return { at: midnight(start), end: midnight(new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1)) };
+      if (c.type === "date") return { at: JSON.stringify(rel ? rel.on : s.slice(0, 10)) };
+      const day = rel ? rel.day : /^\d{4}-\d{2}-\d{2}$/.test(s) && s;
+      if (day) {
+        const next = new Date(`${day}T12:00:00Z`);
+        next.setUTCDate(next.getUTCDate() + 1);
+        const midnight = (d) => `new Date("${d}T00:00:00${showUtc ? "Z" : ""}")`;
+        return { at: midnight(day), end: midnight(next.toISOString().slice(0, 10)) };
       }
       const code = (d) => `new Date("${d.toISOString()}")`;
       const finer = /postgres|cockroach|mysql|mariadb/.test(drv) || (/mssql/.test(drv) && /^(datetime2|datetimeoffset)$/.test(c.type));

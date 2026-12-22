@@ -1083,6 +1083,36 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("a day in a filter is the day the grid shows, wherever the server is", async () => {
+    // at least one of these zones isn't the server's
+    for (const [timezoneId, utc] of [["Asia/Phnom_Penh", false], ["America/St_Johns", false], ["Asia/Phnom_Penh", true]]) {
+      const context = await browser.newContext({ viewport: { width: 1300, height: 800 }, timezoneId });
+      const other = await context.newPage();
+      try {
+        await other.addInitScript((on) => localStorage.setItem("typeorm-studio:utc", JSON.stringify(on)), utc);
+        await other.goto(BASE);
+        const made = await other.evaluate(async () => {
+          const api = (q) => fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(q) }).then((r) => r.json());
+          const { result } = await api({ procedure: "introspect" });
+          const t = result.tables.find((x) => x.columns.some((c) => c.group === "datetime" && c.type !== "date") && x.id === "Post");
+          const c = t.columns.find((x) => x.group === "datetime" && x.type !== "date").name;
+          const { result: r } = await api({ procedure: "query", table: t.id, pageIndex: 0, pageSize: 500 });
+          return { column: c, table: t.tableName, values: r.rows.map((x) => x[c]).filter(Boolean) };
+        });
+        const day = await other.evaluate(([v, u]) => { const d = new Date(v), p = (n) => String(n).padStart(2, "0"); return u ? v.slice(0, 10) : `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; }, [made.values[0], utc]);
+        const want = await other.evaluate(([vs, on, u]) => vs.filter((v) => { const d = new Date(v), p = (n) => String(n).padStart(2, "0"); return (u ? v.slice(0, 10) : `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`) === on; }).length, [made.values, day, utc]);
+        const sent = [];
+        other.on("request", (r) => { if (r.method() === "POST") sent.push(r.postDataJSON()); });
+        const filter = { kind: "FilterGroup", id: "root", after: "and", filters: [{ kind: "ColumnFilter", id: "a", column: made.column, operator: "=", value: day, after: "and" }] };
+        await other.goto(`${BASE}?zone#table=${made.table}&view=table&filter=${encodeURIComponent(JSON.stringify(filter))}`);
+        await other.waitForFunction((n) => document.querySelector("#row-count")?.textContent.includes(`of ${n.toLocaleString()} row`), want);
+        assert(sent.filter((r) => r.procedure === "query").every((r) => r.timeZone === (utc ? "UTC" : timezoneId)), JSON.stringify(sent[0]));
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
   await step("compare two selected rows, differences marked", async () => {
     await go("#table=user");
     await page.locator("#grid tbody td.rowsel").nth(0).click();

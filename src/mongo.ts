@@ -24,6 +24,7 @@ import {
 import { EntityIds } from "./entity-id";
 import { logStudioOperation } from "./insights";
 import { relativeDate, relativeDay } from "./relative-date";
+import { readMoment } from "./zone";
 import { EjsonLib, fromExtendedJson, toExtendedJson } from "./extended-json";
 import { BsonFactory, parseShell, parseShellValue, ShellCommand, ShellParseError, shellCollection, shellStringify } from "./mongo-shell";
 import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable, TableStructure, RowEstimates, ColumnStats, SaveDetails } from "./types";
@@ -301,7 +302,7 @@ export class MongoStudioAdapter {
       }
       if (g === "boolean") return parseBoolean(v, c.databasePath);
       if (g === "datetime") {
-        const d = new Date(v);
+        const d = readMoment(v);
         if (Number.isNaN(d.getTime())) throw new StudioError(`"${v}" is not a valid date (${c.databasePath})`);
         return d;
       }
