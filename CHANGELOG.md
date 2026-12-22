@@ -174,6 +174,18 @@ All notable changes to this project are listed here. The format follows
 - Merging a version bump into `main` releases it: GitHub Actions publishes the
   package to npm with provenance, then creates the `vX.Y.Z` tag and a GitHub
   release with that version's changelog section.
+- **Explain** in the SQL view shows each statement's query plan without running
+  it, on PostgreSQL, MySQL, MariaDB, SQL Server and SQLite. **Analyze** runs it
+  to measure the plan, in a transaction that is rolled back, on PostgreSQL, MySQL
+  and MariaDB. New procedure `sql-explain`, and capabilities `sqlExplain` and
+  `sqlExplainAnalyze`.
+- **No silent overwrites**: saving an edit checks that the cells you changed still
+  hold the values you loaded. If any changed since, nothing is saved and Studio
+  asks whether to overwrite them. The `update` procedure takes `original` for
+  this and fails with an `EditConflict` error; without `original` it overwrites,
+  as before.
+- The MongoDB suite runs in CI too, on a `mongo` service in docker-compose
+  (`docker compose up -d --wait mongo`).
 
 ### Changed
 
@@ -197,31 +209,19 @@ All notable changes to this project are listed here. The format follows
   pool with it. Before, a lone `BEGIN` on PostgreSQL left a pooled connection in
   a transaction.
 - Run SQL reports the rows an `INSERT` changed on PostgreSQL and SQLite.
-
-### Fixed
-
 - Inserting into the junction table of a many-to-many relation (Insert row,
   Import, Duplicate) wrote NULLs and failed on NOT NULL: `repository.create()`
   drops a junction's virtual relation columns. Junction rows are now inserted
   with their values as given.
-
-### Fixed
-
 - MongoDB: the Console showed inserts and updates with the form's raw strings
   (`views: "5"`, `published: "true"`) though the documents get numbers,
   booleans and dates. It now shows the values as written.
-
-### Fixed
-
 - Filtering a datetime column by a plain date found nothing: `createdAt = 2026-01-31`
   compared against midnight exactly. A date-only value now means that whole local
   day, the way the grid shows datetimes: `=` matches any time on that day, `!=`
   any other day, `>` starts after it, `>=` at its start, `<` before it and `<=`
   includes it. On SQL databases and MongoDB. Full timestamps and `date` columns
   work as before.
-
-### Fixed
-
 - Boolean values written as `TRUE`/`FALSE` (as Excel and Google Sheets export
   them), `True`, `yes`/`no`, `on`/`off` or `t`/`f` were all saved as **false**
   when imported, pasted, sent to the API or used in a filter. Any letter case of
@@ -229,41 +229,17 @@ All notable changes to this project are listed here. The format follows
   and MongoDB. Other text is an error ("maybe" is not true or false) instead of
   a silent false. The grid also shows staged values like these correctly before
   saving, and Space flips them.
-
-### Fixed
-
 - The CLI says which database it could not connect to (the host and port, or the
   URL without its password) and asks whether the server is running when the
   connection is refused. It no longer prints an empty line when both `::1` and
   `127.0.0.1` refuse.
 - The CLI warns when no entities were loaded, naming the `entities` patterns
   and the directory they were resolved from.
-- **Explain** in the SQL view shows each statement's query plan without running
-  it, on PostgreSQL, MySQL, MariaDB, SQL Server and SQLite. **Analyze** runs it
-  to measure the plan, in a transaction that is rolled back, on PostgreSQL, MySQL
-  and MariaDB. New procedure `sql-explain`, and capabilities `sqlExplain` and
-  `sqlExplainAnalyze`.
-- **No silent overwrites**: saving an edit checks that the cells you changed still
-  hold the values you loaded. If any changed since, nothing is saved and Studio
-  asks whether to overwrite them. The `update` procedure takes `original` for
-  this and fails with an `EditConflict` error; without `original` it overwrites,
-  as before.
-
-### Fixed
-
 - Saving new rows together with edits, when the edits then failed, kept the new
   rows pending, so saving again inserted them a second time.
-- The MongoDB suite runs in CI too, on a `mongo` service in docker-compose
-  (`docker compose up -d --wait mongo`).
-
-### Fixed
-
 - MongoDB: *is one of* on an array field matched only documents whose whole
   array equalled one typed value. Each value is now matched against the
   array's elements.
-
-### Fixed
-
 - The CLI finds a data source exported with `module.exports = new DataSource(…)`.
   Before, it said the file "does not export a DataSource".
 
