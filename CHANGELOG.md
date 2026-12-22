@@ -560,6 +560,9 @@ All notable changes to this project are listed here. The format follows
   one it had. Both became `+00:00`, the same moment.
 - **0001-01-01, which .NET stores for no date, stays 0001-01-01.** Typed or imported with a time it was stored in 2001,
   and in a `date` column of SQL Server in 1901, also when an edit of it was undone. Filters by dates before 1753 work there.
+- **SQLite: a `@CreateDateColumn` can be filtered by its own values.** The database writes its default without
+  milliseconds and Studio compared with them, so `=` found nothing, `<` found the row itself, a day began just after
+  its midnight, and a row with such a key could not be edited or deleted.
 
 ## [2.2.2] - 2026-12-20
 

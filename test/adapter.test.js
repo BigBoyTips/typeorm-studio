@@ -4033,3 +4033,28 @@ test("a date in the first century, such as .NET's 0001-01-01, stays in it", asyn
     await own.destroy();
   }
 });
+
+test("a date that the database's default wrote is found by its value, and is a key like others", async () => {
+  const type = { sqlite: "datetime", postgres: "timestamptz", mysql: "datetime", mariadb: "datetime", mssql: "datetime2" }[DB];
+  const now = { sqlite: "datetime('now')", mssql: "getdate()" }[DB] ?? "CURRENT_TIMESTAMP";
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioMade", tableName: "studio_made", columns: { at: { type, primary: true, default: () => now }, made: { type: Date, createDate: true }, n: { type: Number, nullable: true } } })], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const go = async (request) => { const r = await run({ table: "StudioMade", ...request }); assert.equal(r.ok, true, r.error?.message); return JSON.parse(JSON.stringify(r.result)); };
+    await own.query("INSERT INTO studio_made (n) VALUES (1)");
+    const page = (filter) => go({ procedure: "query", pageIndex: 0, pageSize: 9, sortOrder: [], filter });
+    const [row] = (await page()).rows;
+    const later = new Date(new Date(row.made).getTime() + 10).toISOString(); // `datetime` of SQL Server has steps of 3 ms
+    const count = async (operator, value) => (await page(g([f("made", operator, value)]))).rows.length;
+    for (const [operator, value, n] of [["=", row.made, 1], ["!=", row.made, 0], [">=", row.made, 1], [">", row.made, 0], ["<=", row.made, 1], ["<", row.made, 0], ["in", [row.made], 1], ["not in", [row.made], 0], ["between", [row.made, row.made], 1],
+      ["=", later, 0], ["<", later, 1], [">=", later, 0], ["=", new Date(row.made).toLocaleDateString("sv"), 1]]) assert.equal(await count(operator, value), n, `${operator} ${value}`);
+    const { rows: [saved] } = await go({ procedure: "update", updates: [{ row: { at: row.at }, changes: { n: 2 }, original: { n: 1 } }] });
+    assert.equal(saved.n, 2, "the key finds the row");
+    const taken = await run({ table: "StudioMade", procedure: "insert", rows: [{ at: row.at }] });
+    assert.equal(taken.error?.name, "RowExists");
+    assert.equal((await go({ procedure: "delete", rows: [{ at: row.at }] })).affected, 1);
+  } finally {
+    await own.query("DROP TABLE studio_made");
+    await own.destroy();
+  }
+});

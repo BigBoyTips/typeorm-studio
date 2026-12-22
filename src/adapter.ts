@@ -79,6 +79,8 @@ function clipped({ name, group }: { name: string; group: string }, scale: number
   return /[^\x00-\x7f]/.test(v) && now.length <= v.length && [...now].some((ch, i) => ch === "?" && !["?", undefined].includes([...v][i]));
 }
 
+const SQLITE = /sqlite|sqljs|capacitor|cordova|expo|nativescript|react-native/;
+
 /** A number written without an exponent or needless zeros: "1.50e3" is "1500". Nothing for what is no number, or a huge one. */
 export function plainNumber(text: string): string | undefined {
   const m = /^\s*([-+]?)(\d*)\.?(\d*)(?:e([-+]?\d+))?\s*$/i.exec(text);
@@ -900,7 +902,7 @@ export class TypeormStudioAdapter {
         const spans = list.map((v) => wholeDay(columnType(col), relativeDay(v) ?? v) ?? this.millisecond(col, this.coerce(col, this.relative(col, v))));
         if (spans.some(Boolean)) {
           const params = Object.fromEntries(spans.flatMap((s, i) => s
-            ? [[`${p}a${i}`, this.persist(col, s.start)], [`${p}b${i}`, this.persist(col, s.end)]]
+            ? [[`${p}a${i}`, this.edge(col, s.start)], [`${p}b${i}`, this.edge(col, s.end)]]
             : [[`${p}a${i}`, this.persist(col, this.coerce(col, this.relative(col, list[i])))]]));
           const any = spans.map((s, i) => (s ? `${ref} >= :${p}a${i} AND ${ref} < :${p}b${i}` : `${ref} = :${p}a${i}`)).join(" OR ");
           return [not ? `${ref} IS NULL OR NOT (${any})` : any, params];
@@ -933,7 +935,7 @@ export class TypeormStudioAdapter {
         if (day) {
           // a date on a datetime column means that whole (local) day, as the grid shows it, and a moment its millisecond
           const [a, b] = [`${p}a`, `${p}b`];
-          const params = { [a]: this.persist(col, day.start), [b]: this.persist(col, day.end) };
+          const params = { [a]: this.edge(col, day.start), [b]: this.edge(col, day.end) };
           const sql = {
             "=": `${ref} >= :${a} AND ${ref} < :${b}`,
             "!=": `${ref} < :${a} OR ${ref} >= :${b}`,
@@ -1165,7 +1167,7 @@ export class TypeormStudioAdapter {
   /** Moments given with more digits than the milliseconds of a Date, for columns that keep them, or with an offset that SQL Server keeps. */
   private exactMoments(m: EntityMetadata, values: Record<string, unknown>, name = "moment") {
     const t = this.dataSource.options.type;
-    if (t === "oracle") return [];
+    if (t === "oracle" || SQLITE.test(t)) return [];
     return m.columns.flatMap((c, i) => {
       const text = String(values[c.databaseName] ?? "");
       const digits = /:\d\d[.,]\d{3}(\d{1,6})/.exec(text)?.[1] ?? "0";
@@ -1185,7 +1187,7 @@ export class TypeormStudioAdapter {
   /** What the changed columns of each row hold now, where that has more digits than are shown: undoing an edit puts them back. */
   private async formerMoments(em: EntityManager, m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>): Promise<Record<string, string>[] | undefined> {
     const t = this.dataSource.options.type;
-    const finer = t === "oracle" ? [] : m.columns.filter((c) => !c.transformer && this.millisecond(c, new Date(0)) && updates.some((u) => c.databaseName in u.changes));
+    const finer = t === "oracle" || SQLITE.test(t) ? [] : m.columns.filter((c) => !c.transformer && this.millisecond(c, new Date(0)) && updates.some((u) => c.databaseName in u.changes));
     if (!finer.length) return undefined;
     const digits = (ref: string) => (t === "mssql" ? `DATEPART(ns, ${ref})` : /mysql|mariadb/.test(t) ? `DATE_FORMAT(${ref}, '%f')` : `CAST(EXTRACT(microseconds FROM ${ref}) AS bigint) % 1000000`);
     const out: Record<string, string>[] = [];
@@ -2109,12 +2111,21 @@ export class TypeormStudioAdapter {
       }
       const v = this.coerce(c, row[c.databaseName]);
       const span = this.millisecond(c, v);
-      params[`pk${i}`] = this.persist(c, span ? span.start : v);
+      params[`pk${i}`] = span ? this.edge(c, span.start) : this.persist(c, v);
       if (!span) return this.dataSource.options.type === "oracle" || this.singleFloat(c) ? this.comparison({ col: c, ref: ref(c) }, "=", `pk${i}`) : `${ref(c)} = :pk${i}`;
-      params[`pk${i}end`] = this.persist(c, span.end);
+      params[`pk${i}end`] = this.edge(c, span.end);
       return `${ref(c)} >= :pk${i} AND ${ref(c)} < :pk${i}end`;
     });
     return [parts.join(" AND "), params];
+  }
+
+  /**
+   * The start or end of a span of time, to compare with >= or <. SQLite compares dates as text, and its own
+   * datetime('now'), as in a @CreateDateColumn, writes no milliseconds: "10:11:12" comes before "10:11:12.000".
+   */
+  private edge(c: ColumnMetadata, at: Date): unknown {
+    const v = this.persist(c, at);
+    return typeof v === "string" && SQLITE.test(String(this.dataSource.options.type)) ? v.replace(/\.000$/, "") : v;
   }
 
   /**
@@ -2125,7 +2136,7 @@ export class TypeormStudioAdapter {
     if (!(v instanceof Date) || Number.isNaN(v.getTime()) || c.isArray) return undefined;
     const t = String(this.dataSource.options.type);
     const { name } = columnType(c);
-    const finer = /postgres|cockroach|oracle/.test(t) ? /^timestamp/.test(name) : t === "mssql" ? /^(datetime2|datetimeoffset)$/.test(name) : /mysql|mariadb/.test(t) && /^(datetime|timestamp)$/.test(name) && Number(c.precision ?? 0) > 3;
+    const finer = SQLITE.test(t) ? name === "datetime" : /postgres|cockroach|oracle/.test(t) ? /^timestamp/.test(name) : t === "mssql" ? /^(datetime2|datetimeoffset)$/.test(name) : /mysql|mariadb/.test(t) && /^(datetime|timestamp)$/.test(name) && Number(c.precision ?? 0) > 3;
     return finer ? { start: v, end: new Date(v.getTime() + 1) } : undefined;
   }
 
@@ -2565,7 +2576,7 @@ export class TypeormStudioAdapter {
    */
   private exactInteger(c: ColumnMetadata, ref: string): string {
     if (this.bigInteger(c)) return this.textCast(ref);
-    if (!/sqlite|sqljs|capacitor|cordova|expo|nativescript|react-native/.test(String(this.dataSource.options.type))) return ref;
+    if (!SQLITE.test(String(this.dataSource.options.type))) return ref;
     if (!/^(bigint|int8|unsigned big int)$/.test(columnType(c).name)) return ref;
     return `CASE WHEN typeof(${ref}) = 'integer' AND ${ref} NOT BETWEEN -9007199254740991 AND 9007199254740991 THEN CAST(${ref} AS TEXT) ELSE ${ref} END`;
   }
