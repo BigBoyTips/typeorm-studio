@@ -46,6 +46,8 @@ example `db.users.find({ age: { $gt: 30 } }).sort({ name: 1 })`; mongosh's
 `db.getCollectionInfos()` work too), and raw
 filters take a MongoDB query document instead of a SQL `WHERE` clause. The
 Queries view, the Objects view and schema drift are not available for MongoDB.
+Typed values inside `json` and `array` fields are shown and edited as MongoDB
+Extended JSON, such as `{"$oid": "…"}` and `{"$date": "2024-05-06T07:08:09Z"}`.
 Mark ObjectId reference fields with `@Column({ type: "objectId" })` so Studio
 edits and filters them as ObjectIds. The row preview shows when each ObjectId
 was made (the time it carries in its first 4 bytes).

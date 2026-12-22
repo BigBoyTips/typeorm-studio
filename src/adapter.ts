@@ -45,7 +45,27 @@ export function jsonReplacer(_key: string, value: unknown) {
   if (value && typeof value === "object" && (value as { type?: string }).type === "Buffer" && Array.isArray((value as { data?: unknown }).data)) {
     return { $binary: Buffer.from((value as { data: number[] }).data).toString("base64") };
   }
+  // MongoDB's 64-bit integers past 2^53, and regular expressions, have no JSON form of their own
+  if (value && typeof value === "object" && (value instanceof RegExp || (value as { _bsontype?: string })._bsontype === "Long")) return String(value);
   return value;
+}
+
+/**
+ * The bytes of a binary value as replies send it, `{"$binary": "<base64>"}`, or as its text, which
+ * is what an exported file holds. Undefined for anything else.
+ */
+export function sentBinary(v: unknown): { data: Buffer; subType: number } | undefined {
+  if (typeof v === "string" && /^\s*\{\s*"\$binary"/.test(v)) {
+    try {
+      v = JSON.parse(v);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!v || typeof v !== "object") return undefined;
+  const { $binary, subType } = v as { $binary?: unknown; subType?: unknown };
+  if (typeof $binary !== "string") return undefined;
+  return { data: Buffer.from($binary, "base64"), subType: Number.isInteger(subType) ? (subType as number) & 255 : 0 };
 }
 
 /** Whether a value read now is the one a client was sent earlier (compared as the JSON it was sent as). */
