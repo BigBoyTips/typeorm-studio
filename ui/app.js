@@ -576,6 +576,7 @@
         el("a", {
           href: "#", class: S.view === "table" && t.id === S.table ? "active" : "",
           "aria-current": S.view === "table" && t.id === S.table ? "page" : null,
+          "data-id": t.id,
           title: `${t.id} (${t.kind}${t.readOnly ? ", read-only" : ""})${t.comment ? `\n\n${t.comment}` : ""}`,
           onclick: (e) => { e.preventDefault(); openTable(t.id); },
         }, el("span", { class: "t-name", text: t.tableName }), rowBadge(t)),
@@ -624,6 +625,46 @@
     if (countedRows.get(id) === n) return;
     countedRows.set(id, n);
     renderSidebar();
+  }
+  /** A link to a table's first page, for a new tab. */
+  const tableHref = (t) => "#" + new URLSearchParams({ schema: schemaOf(t), table: t.tableName, view: "table" }).toString();
+  /** The statement that lists a table's first rows, in the database's language. */
+  function selectStatement(t) {
+    if (isMongo()) return `db.getCollection(${JSON.stringify(t.tableName)}).find({}).limit(100)`;
+    const d = S.meta.driver;
+    const name = (/postgres|mssql/.test(d) && t.schema ? quoteIdent(t.schema) + "." : "") + quoteIdent(t.tableName);
+    if (d === "mssql") return `SELECT TOP 100 *\nFROM ${name};`;
+    if (d === "oracle") return `SELECT *\nFROM ${name}\nFETCH FIRST 100 ROWS ONLY;`;
+    return `SELECT *\nFROM ${name}\nLIMIT 100;`;
+  }
+  /** Right-click (or the context-menu key) on a table in the sidebar. */
+  function openTableMenu(t, anchor) {
+    const item = (icon, label, act, fn) => el("button", { class: "m-item", role: "menuitem", "data-act": act, onclick: () => { closeFloating(); fn(); } }, ico(icon), label);
+    const items = [
+      el("div", { class: "m-group", text: t.tableName }),
+      item("grid", "Open", "open", () => openTable(t.id)),
+      item("open", "Open in new tab", "new-tab", () => window.open(location.pathname + location.search + tableHref(t), "_blank", "noopener")),
+      S.caps.sqlEditor ? item("code", isMongo() ? "Query in the shell" : "Query in SQL", "sql", () => openSqlWith(selectStatement(t))) : null,
+      item("diagram", "Show in Visualizer", "viz", () => {
+        setView("visualizer");
+        // after the diagram's first layout (and its initial fit) has run
+        requestAnimationFrame(() => requestAnimationFrame(() => selectErd(t.id, true)));
+      }),
+      el("div", { class: "m-sep" }),
+      item("copy", "Copy name", "copy-name", () => navigator.clipboard.writeText(t.tableName).then(() => toast(`Copied “${t.tableName}”`), () => toast("Clipboard is not available here", true))),
+    ];
+    const list = el("div", { class: "m-items", role: "menu", "aria-label": `Table ${t.tableName}` }, items);
+    list.addEventListener("keydown", (e) => {
+      const all = [...list.querySelectorAll(".m-item")];
+      const i = all.indexOf(document.activeElement);
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); all[(i + (e.key === "ArrowDown" ? 1 : all.length - 1)) % all.length].focus(); }
+      else if (e.key === "Home" || e.key === "End") { e.preventDefault(); all[e.key === "Home" ? 0 : all.length - 1].focus(); }
+      else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); closeFloating(); anchor.focus(); }
+    });
+    $("#menu").replaceChildren(list);
+    floatingOnClose = null;
+    place($("#menu"), anchor, { width: 230 });
+    list.querySelector(".m-item").focus();
   }
   const isNarrow = () => window.matchMedia("(max-width: 760px)").matches;
   const closeDrawer = () => $("#app").classList.remove("drawer-open");
@@ -5932,6 +5973,13 @@
     pickerKeys($("#schema"), openSchemaMenu);
     $("#tables-search-btn").onclick = () => { const w = $("#tables-search-wrap"); w.classList.toggle("hidden"); if (!w.classList.contains("hidden")) $("#tables-search").focus(); else { $("#tables-search").value = ""; renderSidebar(); } };
     $("#tables-search").addEventListener("input", renderSidebar);
+    $("#tables").addEventListener("contextmenu", (e) => {
+      const a = e.target.closest("a[data-id]");
+      const t = a && S.meta.tables.find((x) => x.id === a.dataset.id);
+      if (!t) return; // (the menu has "Open in new tab"; the context-menu key and Shift+F10 open it too)
+      e.preventDefault();
+      openTableMenu(t, a);
+    });
     $("#tables-search").addEventListener("keydown", (e) => {
       if (e.key === "Escape") { $("#tables-search").value = ""; $("#tables-search-wrap").classList.add("hidden"); renderSidebar(); $("#tables-search-btn").focus(); }
       // Enter opens the first match; ArrowDown goes into the list

@@ -61,7 +61,9 @@ was made (the time it carries in its first 4 bytes).
   searchable table list with each table's row count (in the search box **Enter**
   opens the first match and **↓** moves into the list; arrows, Home and End move
   between tables). The pin next to a table keeps it at the top of the list
-  (remembered per database in this browser). You can collapse and resize it. The
+  (remembered per database in this browser). **Right-click** a table for Open,
+  Open in new tab, Query in SQL (its first 100 rows, written for your database),
+  Show in Visualizer and Copy name. You can collapse and resize it. The
   **⋯** button at the top switches between the Studio views
   (Tables, Visualizer, Objects, Console, SQL, Queries). The sun or moon button at the
   bottom switches between the light and dark theme, and **Compact rows** in the
