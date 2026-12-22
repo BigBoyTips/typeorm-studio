@@ -8,6 +8,8 @@
  * database catalog, so entity names and relations are first-class.
  */
 
+import type { InsightSort } from "./insights";
+
 export type DataTypeGroup =
   | "string"
   | "numeric"
@@ -341,7 +343,7 @@ export type StudioRequest =
       sql: string;
       analyze?: boolean;
     }
-  | { procedure: "insights"; since?: number; limit?: number; includeStudio?: boolean; reset?: boolean }
+  | { procedure: "insights"; since?: number; limit?: number; includeStudio?: boolean; reset?: boolean; sort?: InsightSort }
   | { procedure: "schema-diff" }
   | { procedure: "migrations" }
   | { procedure: "table-structure"; table: string }

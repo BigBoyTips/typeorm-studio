@@ -370,6 +370,32 @@ test("query insights record app queries separately from Studio's own", async () 
   assert.equal(fresh.studioQueries, 0);
 });
 
+test("query insights: median and p95 of recent calls, and sort orders", async () => {
+  const { QueryInsights } = require("../dist/insights");
+  const ins = new QueryInsights();
+  // 100 calls of one statement taking 1..100 ms, 3 slow calls of another
+  for (let i = 1; i <= 100; i++) ins.record("SELECT * FROM a WHERE id = 1", i, 1, null);
+  for (let i = 0; i < 3; i++) ins.record("SELECT * FROM b", 500, 10, i === 0 ? "boom" : null);
+  const snap = ins.snapshot();
+  const a = snap.queries.find((q) => q.tables.includes("a"));
+  assert.equal(a.p50DurationMs, 50);
+  assert.equal(a.p95DurationMs, 95);
+  assert.equal(a.minDurationMs, 1);
+  assert.deepEqual(snap.queries.map((q) => q.tables[0]), ["a", "b"], "total time first by default (5050 ms against 1500)");
+  assert.deepEqual(ins.snapshot({ sort: "avg" }).queries.map((q) => q.tables[0]), ["b", "a"]);
+  assert.deepEqual(ins.snapshot({ sort: "count" }).queries.map((q) => q.tables[0]), ["a", "b"]);
+  assert.deepEqual(ins.snapshot({ sort: "p95" }).queries.map((q) => q.tables[0]), ["b", "a"]);
+  assert.deepEqual(ins.snapshot({ sort: "rows" }).queries.map((q) => q.tables[0]), ["a", "b"]);
+  assert.deepEqual(ins.snapshot({ sort: "errors" }).queries.map((q) => q.tables[0]), ["b", "a"]);
+  // only the most recent 256 calls count toward the percentiles
+  for (let i = 0; i < 300; i++) ins.record("SELECT * FROM a WHERE id = 1", 2, 1, null);
+  assert.equal(ins.snapshot().queries.find((q) => q.tables.includes("a")).p95DurationMs, 2);
+  // through the dispatcher: sort is checked
+  await assert.rejects(call({ procedure: "insights", sort: "nope" }), /Unknown sort/);
+  const r = await call({ procedure: "insights", sort: "avg", includeStudio: true });
+  assert.ok(r.queries.every((q) => typeof q.p95DurationMs === "number"));
+});
+
 test("schema-diff reports in sync, then the DDL for an out-of-sync database", async () => {
   const r = await call({ procedure: "schema-diff" });
   // Opened as `type: "mysql"` against MariaDB, TypeORM alone reports `CHANGE … NULL` drift;

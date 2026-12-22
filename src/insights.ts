@@ -19,6 +19,9 @@ export interface InsightQuery {
   duration: number;
   minDurationMs: number;
   maxDurationMs: number;
+  /** Median and 95th percentile duration of the most recent calls (up to 256), ms. */
+  p50DurationMs: number;
+  p95DurationMs: number;
   rowsReturned: number;
   errors: number;
   tables: string[];
@@ -55,6 +58,26 @@ const RECORDER = Symbol.for("typeorm-studio.insights.recorder");
 /** Recording is on while at least one dispatcher wants it. */
 const MAX_CAPTURED = 50;
 const MAX_GROUPS = 500;
+/** Recent durations kept per statement for its percentiles. */
+const SAMPLES = 256;
+/** Orders `insights` can sort by, largest first. */
+export const INSIGHT_SORTS = ["total", "avg", "p95", "max", "count", "rows", "errors", "lastSeen"] as const;
+export type InsightSort = (typeof INSIGHT_SORTS)[number];
+const SORT_KEY: Record<InsightSort, (q: InsightQuery) => number> = {
+  total: (q) => q.duration,
+  avg: (q) => q.duration / Math.max(1, q.count),
+  p95: (q) => q.p95DurationMs,
+  max: (q) => q.maxDurationMs,
+  count: (q) => q.count,
+  rows: (q) => q.rowsReturned,
+  errors: (q) => q.errors,
+  lastSeen: (q) => q.lastSeen,
+};
+/** The value at fraction `p` of sorted samples (nearest rank). */
+function percentile(sorted: number[], p: number): number {
+  if (!sorted.length) return 0;
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))];
+}
 
 function normalise(sql: string): string {
   return sql
@@ -113,6 +136,8 @@ function hash(s: string): string {
 
 export class QueryInsights {
   private groups = new Map<string, InsightQuery>();
+  /** Recent durations of each statement, a ring buffer per group (dropped with the group). */
+  private samples = new WeakMap<InsightQuery, { buf: number[]; next: number }>();
   private since = Date.now();
   private total = 0;
   private studioTotal = 0;
@@ -167,6 +192,8 @@ export class QueryInsights {
         duration: 0,
         minDurationMs: Infinity,
         maxDurationMs: 0,
+        p50DurationMs: 0,
+        p95DurationMs: 0,
         rowsReturned: 0,
         errors: 0,
         tables: shape.tables,
@@ -179,6 +206,11 @@ export class QueryInsights {
     g.duration += ms;
     g.minDurationMs = Math.min(g.minDurationMs, ms);
     g.maxDurationMs = Math.max(g.maxDurationMs, ms);
+    let ring = this.samples.get(g);
+    if (!ring) this.samples.set(g, (ring = { buf: [], next: 0 }));
+    if (ring.buf.length < SAMPLES) ring.buf.push(ms);
+    else ring.buf[ring.next] = ms;
+    ring.next = (ring.next + 1) % SAMPLES;
     g.rowsReturned += rows;
     g.lastSeen = Date.now();
     if (error) {
@@ -187,14 +219,21 @@ export class QueryInsights {
     }
   }
 
-  snapshot(opts: { since?: number; limit?: number; includeStudio?: boolean } = {}): InsightsSnapshot {
+  snapshot(opts: { since?: number; limit?: number; includeStudio?: boolean; sort?: InsightSort } = {}): InsightsSnapshot {
+    const by = SORT_KEY[opts.sort ?? "total"] ?? SORT_KEY.total;
     const queries = [...this.groups.values()]
       .filter((q) => (opts.includeStudio ?? false) || q.source === "app")
       .filter((q) => !opts.since || q.lastSeen >= opts.since)
-      .sort((a, b) => b.duration - a.duration)
+      .map((q) => {
+        const sorted = [...(this.samples.get(q)?.buf ?? [])].sort((a, b) => a - b);
+        return { ...q, p50DurationMs: percentile(sorted, 0.5), p95DurationMs: percentile(sorted, 0.95) };
+      })
+      .sort((a, b) => by(b) - by(a) || b.duration - a.duration)
       .slice(0, Math.min(opts.limit ?? 200, MAX_GROUPS))
       .map((q) => ({
         ...q,
+        p50DurationMs: Math.round(q.p50DurationMs * 100) / 100,
+        p95DurationMs: Math.round(q.p95DurationMs * 100) / 100,
         duration: Math.round(q.duration * 100) / 100,
         minDurationMs: Math.round((q.minDurationMs === Infinity ? 0 : q.minDurationMs) * 100) / 100,
         maxDurationMs: Math.round(q.maxDurationMs * 100) / 100,
