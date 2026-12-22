@@ -681,11 +681,20 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
 
   await step("relation arrows: FK → parent row, back-reference → children", async () => {
     await go("#table=post&view=table");
-    await cell(0, await colIndex("authorId")).locator("button.go").click();
+    // the arrow is a link: Ctrl/Cmd+click opens the referenced row in a new tab, this one stays
+    const fk = cell(0, await colIndex("authorId")).locator(".go");
+    await cell(0, await colIndex("authorId")).hover();
+    const [tab] = await Promise.all([page.context().waitForEvent("page"), fk.click({ modifiers: ["ControlOrMeta"] })]);
+    await tab.waitForSelector("#grid tbody tr[data-r]");
+    await tab.waitForTimeout(600);
+    assert(/table=user/.test(tab.url()) && /of 1 rows?/.test(await tab.textContent("#row-count")), "new tab: " + tab.url());
+    await tab.close();
+    assert(/table=post/.test(page.url()), "this tab stays: " + page.url());
+    await fk.click();
     await settle(600);
     assert(/table=user/.test(page.url()) && /of 1 rows/.test(await counter()), page.url());
     const postsCol = (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.textContent.trim()))).findIndex((x) => x === "posts") - 1;
-    await cell(0, postsCol).locator("button.go").click();
+    await cell(0, postsCol).locator(".go").click();
     await settle(600);
     assert(/table=post/.test(page.url()) && (await page.locator(".pill").count()) === 1, "filtered children");
   });
