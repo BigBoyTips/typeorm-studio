@@ -1953,24 +1953,52 @@
     e.clipboardData.setData("text/plain", text);
     toast("Copied");
   }
+  /**
+   * Pastes tab-separated text (from a spreadsheet, or "Copy as TSV") at the focused cell.
+   * - A first line naming grid columns is a header: values then go to those columns by name.
+   * - Pasted into a draft row, each line fills a draft row, adding drafts as needed, so a
+   *   paste never spills into saved rows. Empty cells leave the draft's column unset, and with
+   *   a header, generated and managed columns are skipped, so copied rows insert as new ones.
+   * - Over saved rows, lines past the loaded rows are not pasted and the toast says so.
+   */
   function onPaste(e) {
     if (S.view !== "table" || document.activeElement !== $("#grid-wrap") || !S.focus || isReadOnly()) return;
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
-    const grid = parseTsv(text.replace(/\r?\n$/, ""));
-    const rows = displayRows();
+    let grid = parseTsv(text.replace(/\r?\n$/, ""));
     const cols = gridColumns();
+    const byName = new Map(cols.filter((gc) => gc.col && !gc.joined).map((gc) => [gc.col.name, gc]));
+    const header = grid.length > 1 && grid[0].length > 1 && grid[0].every((h) => byName.has(h)) ? grid[0].map((h) => byName.get(h)) : null;
+    if (header) grid = grid.slice(1);
+    const colAt = (dx) => (header ? header[dx] : cols[S.focus.c + dx]);
+    const intoDrafts = rowAt(S.focus.r)?.kind === "new";
+    if (intoDrafts) {
+      const extra = S.focus.r + grid.length - S.newRows.length;
+      if (extra > 0) S.newRows.splice(S.newRows.length, 0, ...Array.from({ length: extra }, () => ({})));
+    }
+    const rows = displayRows();
     let n = 0;
+    let skipped = 0;
     const apply = (dr, gc, raw) => {
       if (!dr || !gc || !gc.col || !cellEditable(dr, gc)) return;
+      if (dr.kind === "new" && (raw === "" || (header && gc.col.isManaged))) { if (raw !== "") skipped++; return; }
       setCell(dr, gc.col.name, raw === "NULL" && gc.col.nullable ? null : raw);
       n++;
     };
-    if (grid.length === 1 && grid[0].length === 1 && selectionRange()) forEachCellInSelection((dr, gc) => apply(dr, gc, grid[0][0]));
-    else grid.forEach((line, dy) => line.forEach((raw, dx) => apply(rows[S.focus.r + dy], cols[S.focus.c + dx], raw)));
+    let dropped = 0;
+    if (!header && grid.length === 1 && grid[0].length === 1 && selectionRange()) forEachCellInSelection((dr, gc) => apply(dr, gc, grid[0][0]));
+    else grid.forEach((line, dy) => {
+      const dr = rows[S.focus.r + dy];
+      if (!dr || (intoDrafts && dr.kind !== "new")) { dropped++; return; }
+      line.forEach((raw, dx) => apply(dr, colAt(dx), raw));
+    });
     render();
-    if (n) toast(`Pasted into ${plural(n, "cell")} — review and save`);
+    const parts = [];
+    if (n) parts.push(intoDrafts ? `Pasted ${plural(grid.length - dropped, "new row")}` : `Pasted into ${plural(n, "cell")}`);
+    if (skipped) parts.push(`${plural(skipped, "generated value")} left to the database`);
+    if (dropped) parts.push(`${plural(dropped, "line")} past the loaded rows not pasted`);
+    if (parts.length) toast(parts.join(" · ") + (n ? " — review and save" : ""), !!dropped && !n);
   }
 
   /* ---------- copy as ---------- */
