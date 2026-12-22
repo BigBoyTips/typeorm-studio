@@ -432,6 +432,9 @@ All notable changes to this project are listed here. The format follows
   (`@Column({ type: "timestamp" })`, `@CreateDateColumn()`) were not affected. `Buffer` columns written the
   same way are shown and edited as bytes.
 - "Is one of" and "Is not one of" take whole days (`2026-01-05`, `today`) on a date and time, as "equals" does.
+- **Sample rows save.** Generated values fit the column: times, years, small numbers and decimals, PostgreSQL's
+  arrays, ranges, intervals, networks, bits and shapes, and SQL Server's GUIDs used to get words or numbers
+  the database refuses, and then no row was saved. A type Studio can't make up is left empty.
 
 ## [2.2.2] - 2026-12-20
 

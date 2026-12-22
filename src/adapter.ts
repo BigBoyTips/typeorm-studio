@@ -527,6 +527,7 @@ export class TypeormStudioAdapter {
       defaultValue: stringifyDefault(c.default),
       enumValues: (c.enum ?? []).map(String),
       length: c.length ? String(c.length) : null,
+      ...(c.precision ? { precision: c.precision, scale: c.scale } : {}),
       comment: c.comment || null,
       fk:
         rel && c.referencedColumn

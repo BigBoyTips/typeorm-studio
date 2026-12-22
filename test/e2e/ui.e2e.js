@@ -1009,6 +1009,39 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click("#discard-btn");
   });
 
+  await step("sample rows fit types with a notation of their own", async () => {
+    // the demo database has none of these types: the UI is told that Post's columns are
+    const types = { views: { type: "decimal", dbType: "numeric", precision: 4, scale: 2 }, body: { type: "time", dbType: "time", group: "time" }, title: { type: "int4range", dbType: "int4range", group: "raw" } };
+    await page.route("**/api", async (route) => {
+      if (!/"introspect"/.test(route.request().postData() || "")) return route.fallback();
+      const response = await route.fetch();
+      const json = await response.json();
+      json.result.driver = "postgres";
+      for (const c of json.result.tables.find((t) => t.id === "Post").columns) Object.assign(c, types[c.name]);
+      await route.fulfill({ response, json });
+    });
+    try {
+      await go("#table=post");
+      await page.reload();
+      await settle(900);
+      await page.click("#insert-more");
+      await page.click("#sample-item");
+      await page.fill("#sample-count", "20");
+      if (await page.locator("#popover input[type=checkbox]").count()) await page.locator("#popover input[type=checkbox]").first().check();
+      await page.click("#sample-go");
+      await page.waitForSelector(".toast:has-text('Created 20 draft rows')");
+      for (const [name, want] of [["views", /^\d{1,2}\.\d\d$/], ["body", /^\d\d:\d\d:\d\d$/], ["title", /^\[\d+,\d+\)$/]]) {
+        const at = await colIndex(name);
+        for (let r = 0; r < 5; r++) assert(want.test((await cell(r, at).textContent()).trim()), `${name}: ${await cell(r, at).textContent()}`);
+      }
+      await page.click("#discard-btn");
+    } finally {
+      await page.unroute("**/api");
+      await page.reload();
+      await settle(900);
+    }
+  });
+
   await step("compare two selected rows, differences marked", async () => {
     await go("#table=user");
     await page.locator("#grid tbody td.rowsel").nth(0).click();

@@ -48,6 +48,9 @@ export interface StudioColumn {
   defaultValue: string | null;
   enumValues: string[];
   length: string | null;
+  /** Digits in all and after the point, where the entity says so: 4 and 2 for `decimal(4,2)`. */
+  precision?: number;
+  scale?: number;
   /** Foreign key target when this column is a relation join column. */
   fk: { entity: string; column: string; relation: string } | null;
   /** The column's comment from the entity (`@Column({ comment })`), or null. */

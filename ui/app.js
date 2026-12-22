@@ -3815,20 +3815,66 @@
     // A one-to-one key can point at each row once: leave a nullable one empty, and give a
     // required one keys in turn (rows already linked can still collide on save).
     const oneToOne = (c) => (t.relations.find((r) => r.name === c.fk.relation) || {}).kind === "one-to-one";
+    /** Types with a notation of their own; null for the others. */
+    const special = (c, i) => {
+      const pg = /postgres|cockroach/.test(S.meta.driver || "");
+      const day = (n) => new Date(Date.UTC(2026, 0, 1 + n)).toISOString().slice(0, 10);
+      const n = int(1, 90);
+      if (pg) {
+        const range = /^(int4|int8|num|date|ts|tstz)(multi)?range$/.exec(c.type);
+        if (range) {
+          const [lo, hi] = /int|num/.test(range[1]) ? [n, n + 10] : [day(n), day(n + 10)];
+          return range[2] ? `{[${lo},${hi})}` : `[${lo},${hi})`;
+        }
+        const shape = { point: `(${n},${i})`, circle: `<(${n},${i}),2>`, box: `(${n + 2},${i + 2}),(${n},${i})`, line: `{1,-1,${n}}`, lseg: `[(0,0),(${n},${i})]`, path: `[(0,0),(${n},${i})]`, polygon: `((0,0),(${n},0),(${n},${n}))` }[c.type];
+        if (shape) return shape;
+        if (/^(bit|varbit|bit varying)$/.test(c.type)) return Array.from({ length: Number(c.length) || 1 }, () => int(0, 1)).join("");
+      } else {
+        const shape = { linestring: `LINESTRING(0 0, ${n} ${n})`, polygon: `POLYGON((0 0, ${n} 0, ${n} ${n}, 0 0))`, multipoint: `MULTIPOINT(0 0, ${n} ${n})`, multilinestring: `MULTILINESTRING((0 0, ${n} ${n}))`, multipolygon: `MULTIPOLYGON(((0 0, ${n} 0, ${n} ${n}, 0 0)))`, geometrycollection: `GEOMETRYCOLLECTION(POINT(${n} ${n}))` }[c.type];
+        if (shape) return shape;
+      }
+      const hex = () => int(0, 255).toString(16).padStart(2, "0");
+      switch (c.type) {
+        case "year": return String(int(1990, 2030));
+        case "interval": return `${n} days`;
+        case "inet": case "inet4": return `10.${int(0, 255)}.${int(0, 255)}.${n}`;
+        case "inet6": return `2001:db8::${n}`;
+        case "cidr": return `10.${int(0, 255)}.${int(0, 255)}.0/24`;
+        case "macaddr": return ["02", hex(), hex(), hex(), hex(), hex()].join(":");
+        case "macaddr8": return ["02", hex(), hex(), "ff", "fe", hex(), hex(), hex()].join(":");
+        case "xml": return `<sample n="${i + 1}"/>`;
+        case "hierarchyid": return `/${n}/${i + 1}/`;
+        default: return null;
+      }
+    };
     const value = (c, i) => {
       if (c.fk && oneToOne(c)) return c.nullable ? null : refKeys[c.name][i % refKeys[c.name].length];
       if (c.fk) return refKeys[c.name].length ? pick(refKeys[c.name]) : null;
+      if (c.isArray && c.type !== "array") {
+        const items = [i, i + 1].map((n) => value({ ...c, isArray: false }, n));
+        if (items.some((v) => v === null || v === undefined)) return undefined;
+        return JSON.stringify(c.group === "json" ? items.map((v) => JSON.parse(v)) : items);
+      }
       if (c.group === "enum") return c.enumValues.length ? pick(c.enumValues) : null;
       if (c.group === "boolean") return Math.random() < 0.5;
+      const clock = () => [int(0, 23), int(0, 59), int(0, 59)].map(pad2).join(":");
+      if (c.group === "time") return clock();
+      const own = special(c, i);
+      if (own !== null) return own;
       if (c.group === "datetime") {
         const d = new Date(Date.now() - int(0, 365 * 24 * 3600) * 1000);
         return c.type === "date" ? d.toISOString().slice(0, 10) : d.toISOString();
       }
       if (c.group === "numeric") {
-        if (/decimal|numeric|money|float|double|real/.test(`${c.type} ${c.dbType || ""}`)) return (Math.random() * 1000).toFixed(2);
-        return String(c.isPrimary ? Date.now() % 1e6 * 100 + i : int(0, 1000));
+        const exact = /decimal|numeric/.test(`${c.type} ${c.dbType || ""}`) && c.precision;
+        const places = exact ? Math.min(c.scale ?? 0, 2) : 2;
+        // decimal(4,2) takes nothing above 99.99
+        const most = exact ? Math.min(1000, 10 ** (c.precision - (c.scale ?? 0))) : 1000;
+        if (/decimal|numeric|money|float|double|real/.test(`${c.type} ${c.dbType || ""}`)) return (Math.floor(Math.random() * most * 10 ** places) / 10 ** places).toFixed(places);
+        const tiny = /^tinyint/.test(c.type);
+        return String(c.isPrimary ? (tiny ? 1 + i : /^(smallint|int2)$/.test(c.type) ? int(1, 32000) : Date.now() % 1e6 * 100 + i) : int(0, tiny ? 100 : 1000));
       }
-      if (/^(geometry|geography|point)$/.test(c.type) && c.group !== "string") { // sample points on dry land, whatever the column takes
+      if (/^(geometry|geography|point)$/.test(c.type)) { // sample points on dry land, whatever the column takes
         const [lon, lat] = pick([[-0.12, 51.5], [139.69, 35.68], [36.82, -1.29], [-79.38, 43.65], [10.75, 59.91]]);
         if (c.group === "json") return JSON.stringify({ type: "Point", coordinates: [lon, lat] });
         return `POINT(${lon} ${lat})`;
@@ -3836,10 +3882,11 @@
       if (c.group === "json") return c.isArray || c.type === "array" ? JSON.stringify([words(1), words(1)]) : JSON.stringify({ sample: true, n: i + 1 });
       // MongoDB references carry no relation metadata, and a made-up id would point nowhere: leave them unset
       if (c.type === "objectid") return undefined;
-      if (c.isArray) return [words(1), words(1)].join(",");
+      if (c.isArray || c.type === "simple-array") return [words(1), words(1)].join(",");
+      if (/uuid|uniqueidentifier/.test(`${c.type} ${c.dbType || ""}`)) return uuid();
+      if (c.group === "raw" && c.type !== "tsvector" && !isMongo()) return undefined; // a type of its own, which words don't fit
       const name = c.name.toLowerCase();
       const first = pick(FIRST), last = pick(LAST);
-      if (/uuid/.test(`${c.type} ${c.dbType || ""}`)) return uuid();
       if (/e-?mail/.test(name)) return fit(c, `${first}.${last}.${tag()}@example.com`.toLowerCase());
       if (/^(first_?name|given_?name)$/.test(name)) return fit(c, first);
       if (/^(last_?name|family_?name|surname)$/.test(name)) return fit(c, last);
