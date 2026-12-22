@@ -2812,25 +2812,128 @@
     editor.setValue(sql);
     store.set(draftKey(), sql);
   }
+  /** Named queries kept until deleted, apart from the history (which only keeps the last 50). */
+  const savedKey = () => (isMongo() ? "mongo-saved" : "sql-saved");
+  const savedQueries = () => store.get(savedKey(), []);
+  const oneLine = (q) => q.replace(/\s+/g, " ").trim();
   function renderHistory() {
-    const h = store.get(historyKey(), []);
-    $("#sql-history-label").textContent = h.length ? `History (${h.length})` : "History";
+    const n = store.get(historyKey(), []).length + savedQueries().length;
+    $("#sql-history-label").textContent = n ? `History (${n})` : "History";
   }
+  async function useQuery(q) {
+    closeFloating();
+    await ensureEditor();
+    editor.setValue(q);
+    store.set(draftKey(), q);
+    editor.focus();
+  }
+  /**
+   * The History menu: saved queries first, then recent ones. Typing filters both (by name and
+   * text); Up/Down move through them and Enter puts one in the editor. Each can be deleted.
+   */
   function openHistoryMenu() {
     const btn = $("#sql-history");
-    const h = store.get(historyKey(), []);
-    $("#menu").replaceChildren(el("div", { class: "m-items", role: "menu" },
-      el("div", { class: "m-group", text: h.length ? "Recent queries" : "No queries run yet" }),
-      h.map((q) => el("button", {
-        class: "m-item", role: "menuitem", title: q,
-        onclick: async () => { closeFloating(); await ensureEditor(); editor.setValue(q); store.set(draftKey(), q); editor.focus(); },
-      }, ico("code"), el("span", { text: q.replace(/\s+/g, " ").slice(0, 200) }))),
-      h.length ? el("div", { class: "m-sep" }) : null,
-      h.length ? el("button", { class: "m-item", role: "menuitem", onclick: () => { closeFloating(); store.set(historyKey(), []); renderHistory(); btn.focus(); } }, ico("x"), el("span", { text: "Clear history" })) : null));
+    const m = $("#menu");
+    const input = el("input", { type: "text", id: "sql-history-search", placeholder: "Search saved and recent queries", "aria-label": "Search saved and recent queries", autocomplete: "off" });
+    const list = el("div", { class: "m-items", role: "menu" });
+    let cur = 0;
+    let rows = [];
+    const draw = () => {
+      const q = input.value.trim().toLowerCase();
+      const has = (...t) => !q || t.some((x) => x.toLowerCase().includes(q));
+      const saved = savedQueries().filter((s) => has(s.name, s.sql));
+      const recent = store.get(historyKey(), []).filter((x) => has(x));
+      const total = savedQueries().length + store.get(historyKey(), []).length;
+      rows = [];
+      const row = (label, hint, icon, sql, title, onDelete, deleteLabel) => {
+        const item = el("button", { class: "m-item", role: "menuitem", title, onmouseenter: () => { cur = rows.indexOf(item); mark(); }, onclick: () => useQuery(sql) },
+          ico(icon), el("span", { text: label }), hint ? el("span", { class: "hint", text: hint }) : null);
+        rows.push(item);
+        return el("div", { class: "m-row" }, item,
+          el("button", { class: "icon-btn bare", tabindex: "-1", title: deleteLabel, "aria-label": deleteLabel, onclick: () => { onDelete(); renderHistory(); draw(); input.focus(); } }, ico("x")));
+      };
+      const nodes = [];
+      if (saved.length) {
+        nodes.push(el("div", { class: "m-group", text: "Saved queries" }));
+        for (const s of saved) nodes.push(row(s.name, oneLine(s.sql).slice(0, 60), "bookmark", s.sql, s.sql,
+          () => store.set(savedKey(), savedQueries().filter((x) => x.name !== s.name)), `Delete saved query “${s.name}”`));
+      }
+      if (recent.length) {
+        nodes.push(el("div", { class: "m-group", text: "Recent queries" }));
+        for (const r of recent) nodes.push(row(oneLine(r).slice(0, 200), "", "code", r, r,
+          () => store.set(historyKey(), store.get(historyKey(), []).filter((x) => x !== r)), "Remove from history"));
+      }
+      if (!nodes.length) nodes.push(el("div", { class: "m-group", text: total ? "No matches" : "No queries run yet" }));
+      nodes.push(el("div", { class: "m-sep" }));
+      const current = editor ? editor.getValue().trim() : "";
+      nodes.push(el("button", { class: "m-item", role: "menuitem", id: "sql-save-query", disabled: !current, onclick: () => saveQuery(current) },
+        ico("plus"), el("span", { text: "Save current query…" })));
+      if (store.get(historyKey(), []).length) {
+        nodes.push(el("button", { class: "m-item", role: "menuitem", onclick: () => { closeFloating(); store.set(historyKey(), []); renderHistory(); btn.focus(); } },
+          ico("x"), el("span", { text: "Clear history" }), savedQueries().length ? el("span", { class: "hint", text: "saved queries stay" }) : null));
+      }
+      list.replaceChildren(...nodes);
+      cur = Math.min(cur, Math.max(0, rows.length - 1));
+      mark();
+    };
+    const mark = () => rows.forEach((b, i) => b.classList.toggle("cur", i === cur));
+    const move = (d) => { if (!rows.length) return; cur = (cur + d + rows.length) % rows.length; mark(); rows[cur].scrollIntoView({ block: "nearest" }); };
+    input.addEventListener("input", () => { cur = 0; draw(); });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
+      else if (e.key === "Enter") { e.preventDefault(); rows[cur]?.click(); }
+      else if (e.key === "Escape") { e.preventDefault(); closeFloating(); btn.focus(); }
+    });
+    m.replaceChildren(el("div", { class: "m-search" }, ico("search"), input), list);
+    draw();
     floatingOnClose = null;
     btn.setAttribute("aria-expanded", "true");
-    place($("#menu"), btn, { width: 360 });
-    $("#menu .m-item")?.focus();
+    place(m, btn, { width: 420 });
+    input.focus();
+  }
+  /** Name the editor's query in a popover anchored to the History button (Enter saves, Esc cancels). */
+  function saveQuery(sql) {
+    if (!sql) return;
+    closeFloating();
+    const pop = $("#popover");
+    const existing = savedQueries().find((s) => s.sql === sql);
+    const input = el("input", { type: "text", id: "sql-save-name", value: existing ? existing.name : "", placeholder: "Query name", "aria-label": "Query name", maxlength: "80", autocomplete: "off" });
+    const btn = el("button", { type: "button", class: "btn primary", id: "sql-save-confirm" });
+    const sync = () => {
+      const name = input.value.trim();
+      btn.textContent = savedQueries().some((s) => s.name === name) ? "Replace" : "Save";
+      btn.disabled = !name;
+    };
+    const submit = () => {
+      const name = input.value.trim();
+      if (!name) return;
+      const list = savedQueries().filter((s) => s.name !== name && !(existing && s === existing));
+      list.push({ name, sql });
+      list.sort((a, b) => a.name.localeCompare(b.name));
+      store.set(savedKey(), list);
+      closeFloating();
+      renderHistory();
+      toast(`Saved query “${name}”`);
+      editor?.focus();
+    };
+    btn.onclick = submit;
+    input.addEventListener("input", sync);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); submit(); }
+      else if (e.key === "Escape") { e.preventDefault(); closeFloating(); editor?.focus(); }
+    });
+    pop.replaceChildren(
+      el("div", { class: "pv-body" },
+        el("div", { class: "imp-head", text: existing ? `Rename “${existing.name}”` : "Save this query" }),
+        input,
+        el("pre", { class: "note sql-save-preview", text: sql.length > 400 ? sql.slice(0, 400) + "…" : sql })),
+      el("div", { class: "pv-foot" }, el("button", { type: "button", class: "btn", onclick: () => { closeFloating(); editor?.focus(); } }, "Cancel"), btn));
+    sync();
+    floatingOnClose = null;
+    place(pop, $("#sql-history"), { width: 360 });
+    input.focus();
+    input.select();
   }
   async function runSql() {
     if (!editor) return; // still loading
@@ -3701,6 +3804,10 @@
     $("#sql-analyze").onclick = () => explainSql(true);
     $("#sql-export").onclick = exportCsv;
     $("#sql-history").onclick = openHistoryMenu;
+    // Ctrl/Cmd + S names the editor's query instead of saving the page
+    $("#sql-editor").addEventListener("keydown", (e) => {
+      if (e.key.toLowerCase() === "s" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && editor) { e.preventDefault(); saveQuery(editor.getValue().trim()); }
+    });
 
     $("#console-clear").onclick = () => { S.log = []; renderConsole(); };
     $("#q-reset").onclick = () => loadInsights(true);

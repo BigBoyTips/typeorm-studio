@@ -937,6 +937,37 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Escape");
   });
 
+  await step("sql: saved queries and history search", async () => {
+    await go("#view=sql");
+    await page.waitForSelector("#sql-editor .cm-content");
+    await page.click("#sql-editor .cm-content");
+    await page.keyboard.press("Control+A");
+    await page.keyboard.type("SELECT 42 AS answer");
+    await page.keyboard.press("Control+s");
+    await page.waitForSelector("#sql-save-name");
+    await page.fill("#sql-save-name", "The answer");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#popover.hidden", { state: "attached" });
+    await page.click("#sql-history");
+    await page.waitForSelector("#sql-history-search");
+    assert((await page.locator('#menu .m-item:has-text("The answer")').count()) === 1, "saved query listed");
+    await page.fill("#sql-history-search", "my draft");
+    assert((await page.locator('#menu .m-item:has-text("The answer")').count()) === 0, "search hides what doesn't match");
+    assert((await page.locator('#menu .m-item:has-text("my draft")').count()) === 1, "search finds the draft");
+    await page.click('#menu .m-row:has-text("my draft") .icon-btn');
+    assert((await page.locator('#menu .m-item:has-text("my draft")').count()) === 0, "removed from history");
+    await page.fill("#sql-history-search", "answer");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => /SELECT 42 AS answer/.test(document.querySelector("#sql-editor .cm-content")?.innerText || ""));
+    await page.click("#sql-history");
+    await page.click('#menu .m-item:has-text("Clear history")');
+    await page.click("#sql-history");
+    assert((await page.locator('#menu .m-item:has-text("The answer")').count()) === 1, "clearing the history keeps saved queries");
+    await page.click('#menu .m-row:has-text("The answer") .icon-btn');
+    assert((await page.locator('#menu .m-item:has-text("The answer")').count()) === 0, "saved query deleted");
+    await page.keyboard.press("Escape");
+  });
+
   await step("objects: one column on phones", async () => {
     await page.setViewportSize({ width: 390, height: 800 });
     await go("#view=objects");
