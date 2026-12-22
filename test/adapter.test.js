@@ -276,6 +276,11 @@ test("query insights record app queries separately from Studio's own", async () 
   assert.ok(app.queries.every((x) => x.source === "app"));
   const all = await call({ procedure: "insights", includeStudio: true });
   assert.ok(all.queries.some((x) => x.source === "studio"));
+  // the totals say how many of them Studio ran, so the UI can tell what the list leaves out
+  assert.ok(all.studioQueries >= 2 && all.studioQueries < all.totalQueries, `${all.studioQueries} of ${all.totalQueries}`);
+  assert.equal(all.totalQueries - all.studioQueries, app.queries.reduce((n, x) => n + x.count, 0));
+  const fresh = await call({ procedure: "insights", reset: true });
+  assert.equal(fresh.studioQueries, 0);
 });
 
 test("schema-diff reports in sync, then the DDL for an out-of-sync database", async () => {
