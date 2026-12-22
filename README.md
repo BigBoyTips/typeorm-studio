@@ -50,6 +50,10 @@ edits and filters them as ObjectIds.
 ## Features
 
 ### Tables (the Prisma Studio grid)
+- **Command palette** (Ctrl/⌘+K, or **Jump to…** in the ⋯ menu): one search
+  box for every table (in every schema), the other Studio views, the saved
+  views of the open table and common actions (insert row, refresh, fit
+  columns, table info, dark theme). The closest name comes first.
 - **Sidebar**: a schema picker (each schema with its number of tables) and a
   searchable table list with each table's row count. You can collapse and resize it. The **⋯** button at the top switches between the Studio views
   (Tables, Visualizer, Objects, Console, SQL, Queries). The sun or moon button at the

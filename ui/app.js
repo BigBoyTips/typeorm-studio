@@ -1559,6 +1559,7 @@
     $("#popover").classList.remove("import");
     $("#popover").replaceChildren();
     $("#menu").classList.add("hidden");
+    $("#menu").classList.remove("palette");
     $("#menu").replaceChildren();
     document.removeEventListener("mousedown", outsideClose, true);
   }
@@ -1600,6 +1601,8 @@
     const { node, anchor } = floatingAnchor;
     const a = anchor.getBoundingClientRect();
     const field = anchor.closest("#rp-body"); // the editor belongs to the row preview, not to the grid
+    // menus opened from the toolbar (or the command palette) stay put while the grid scrolls
+    if (!field && !anchor.closest("#grid-wrap")) return;
     const v = (field || $("#grid-wrap")).getBoundingClientRect();
     if (!anchor.isConnected || a.bottom < v.top + (field ? 0 : 40) || a.top > v.bottom || a.right < v.left || a.left > v.right) {
       if (floatingOnClose) floatingOnClose();
@@ -2222,7 +2225,10 @@
         onclick: () => { closeFloating(); setView(view); },
       }, ico(icon), el("span", { text: label }), S.view === view ? ico("check", "m-cur-ico") : null)),
       el("div", { class: "m-sep" }),
-      el("button", { class: "m-item", role: "menuitem", id: "shortcuts-item", onclick: () => openShortcuts() }, ico("info"), el("span", { text: "Keyboard shortcuts" }), el("kbd", { class: "hint", text: "?" }))));
+      el("button", { class: "m-item", role: "menuitem", id: "shortcuts-item", onclick: () => openShortcuts() }, ico("info"), el("span", { text: "Keyboard shortcuts" }), el("kbd", { class: "hint", text: "?" })),
+      el("div", { class: "m-sep" }),
+      el("button", { class: "m-item", role: "menuitem", id: "palette-item", onclick: () => { closeFloating(); openPalette(); } },
+        ico("search"), el("span", { text: "Jump to…" }), el("kbd", { class: "m-kbd", text: /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl+K" }))));
     floatingOnClose = null;
     place($("#menu"), $("#more-btn"), { width: 240 });
     ($("#menu .m-item.cur") || $("#menu .m-item"))?.focus();
@@ -2300,6 +2306,53 @@
     if (floatingAnchor) return;
     e.preventDefault();
     openShortcuts();
+  }
+
+  /* ---------- command palette (Ctrl/⌘+K) ---------- */
+  /** One search box for every table, Studio view, saved view of the open table and common action. */
+  function openPalette() {
+    if (!S.meta) return;
+    const items = [];
+    const schemas = new Set(S.meta.tables.map(schemaOf));
+    const tables = [...S.meta.tables].sort((a, b) => a.tableName.localeCompare(b.tableName));
+    for (const t of tables) {
+      const where = schemas.size > 1 ? schemaOf(t) : "";
+      items.push({ group: "Tables", label: t.tableName, hint: [where, t.readOnly ? "view" : t.id !== t.tableName ? t.id : ""].filter(Boolean).join(" · "), icon: "grid", onSelect: () => openTable(t.id) });
+    }
+    if (S.view === "table" && T()) {
+      for (const v of savedViews()) items.push({ group: `Saved views of ${T().tableName}`, label: v.name, icon: "bookmark", onSelect: () => applyView(v) });
+    }
+    const views = [
+      ["table", "grid", "Tables", true],
+      ["visualizer", "diagram", "Visualizer", true],
+      ["objects", "cube", "Objects", S.caps.dbObjects],
+      ["console", "terminal", "Console", true],
+      ["sql", "code", isMongo() ? "Query" : "SQL", S.caps.sqlEditor],
+      ["queries", "activity", "Queries", S.caps.insights],
+    ].filter((i) => i[3] && i[0] !== S.view);
+    for (const [view, icon, label] of views) items.push({ group: "Go to", label, icon, onSelect: () => setView(view) });
+    const inTable = S.view === "table" && T();
+    const actions = [
+      inTable && !isReadOnly() ? ["Insert row", "plus", () => insertRow()] : null,
+      inTable ? ["Refresh table", "refresh", () => load()] : null,
+      inTable ? ["Fit columns", "fitcols", () => fitColumns()] : null,
+      inTable ? ["Table info", "info", () => togglePanelMode("table")] : null,
+      ["Toggle dark theme", "moon", () => StudioTheme.toggle()],
+    ].filter(Boolean);
+    for (const [label, icon, run] of actions) items.push({ group: "Actions", label, icon, onSelect: run });
+    const anchor = $("#palette-anchor");
+    const width = Math.min(560, window.innerWidth - 16);
+    anchor.style.left = Math.max(8, (window.innerWidth - width) / 2) + "px";
+    openSearchMenu(anchor, "Jump to a table, view or action…", items, { width, rank: true });
+    $("#menu").classList.add("palette");
+    position($("#menu"), anchor);
+  }
+  function onPaletteKey(e) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if ($("#menu").classList.contains("palette") && !$("#menu").classList.contains("hidden")) closeFloating();
+      else openPalette();
+    }
   }
 
   /* ---------- export & import ---------- */
@@ -2555,7 +2608,9 @@
   const NO_VALUE = new Set(["is null", "is not null"]);
 
   /** Searchable menu (used for columns and operators). items: [{label, hint, icon, group, onSelect}] */
-  function openSearchMenu(anchor, placeholder, items, { width = 320 } = {}) {
+  /** How well a label matches a search: exact, prefix, start of a word, anywhere (lower is better). */
+  const matchRank = (label, q) => { const l = label.toLowerCase(); return l === q ? 0 : l.startsWith(q) ? 1 : new RegExp(`(^|[^a-z0-9])${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(l) ? 2 : 3; };
+  function openSearchMenu(anchor, placeholder, items, { width = 320, rank = false } = {}) {
     const m = $("#menu");
     const input = el("input", { type: "text", placeholder, "aria-label": placeholder });
     const list = el("div", { class: "m-items", role: "listbox", "aria-label": placeholder });
@@ -2564,6 +2619,12 @@
     const draw = () => {
       const q = input.value.trim().toLowerCase();
       visible = items.filter((it) => !q || it.label.toLowerCase().includes(q) || (it.hint || "").toLowerCase().includes(q));
+      // best matches first within each group, groups in their own order
+      if (rank && q) {
+        const order = [...new Set(visible.map((it) => it.group))];
+        visible = visible.map((it, i) => ({ it, i, g: order.indexOf(it.group), r: matchRank(it.label, q) }))
+          .sort((a, b) => a.g - b.g || a.r - b.r || a.i - b.i).map((x) => x.it);
+      }
       cur = Math.min(cur, Math.max(0, visible.length - 1));
       const nodes = [];
       let lastGroup = null;
@@ -4383,6 +4444,7 @@
     wireRowPanel();
     wireGrid();
     $("#more-btn").onclick = openMoreMenu;
+    document.addEventListener("keydown", onPaletteKey, true);
     const themeBtn = $("#theme-btn");
     const showTheme = () => {
       const dark = StudioTheme.current() === "dark";
