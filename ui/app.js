@@ -109,6 +109,7 @@
   /* ================================================================ */
   // Like Prisma Studio, the Console shows data operations; the background drift check is left out.
   const LOGGED = new Set(["introspect", "query", "export", "insert", "update", "delete", "raw", "db-objects", "db-object", "db-object-save", "db-object-run", "db-object-drop"]);
+  const WRITES = new Set(["insert", "update", "delete", "raw", "db-object-save", "db-object-run", "db-object-drop"]);
   /** `quiet`: a lookup Studio makes on its own (a foreign key's label, a count), left out of the Console. */
   async function call(procedure, payload = {}, { quiet = false } = {}) {
     let body;
@@ -116,7 +117,7 @@
       const res = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure, ...payload }) });
       body = await res.json();
     } catch (e) {
-      body = { ok: false, error: { name: "NetworkError", message: "Studio server is not reachable: " + e.message } };
+      body = { ok: false, error: { name: "NetworkError", message: "Studio server is not reachable: " + e.message + (WRITES.has(procedure) ? ". It may have done this before the connection was lost: refresh to see, before you try again" : "") } };
     }
     if (LOGGED.has(procedure) && !quiet) logOp(procedure, body);
     if (!body.ok) {
@@ -235,7 +236,10 @@
   }
   const pendingRows = () => S.edits.size + S.newRows.length;
   const hasPending = () => pendingRows() > 0;
-  const confirmDiscard = () => !hasPending() || confirm("You have unsaved edits. Discard them?");
+  /** True while a save is running: what would take the rows away has to wait. */
+  let saving = false;
+  const waitForSave = () => saving && (toast("Saving. Try again in a moment"), true);
+  const confirmDiscard = () => !waitForSave() && (!hasPending() || confirm("You have unsaved edits. Discard them?"));
   /** MongoDB: mongosh-style console and JSON filters instead of SQL. */
   const isMongo = () => (S.caps && S.caps.queryLanguage) === "mongodb";
   /** Console drafts and history are kept apart per query language. */
@@ -921,9 +925,11 @@
     render();
     return true;
   }
-  const undoStaged = () => restoreStaged(redoStack, undoStack) && toast(undoStack.length ? `Undid the last change (${plural(undoStack.length, "more step")} to undo)` : "Undid the last change");
-  const redoStaged = () => restoreStaged(undoStack, redoStack) && toast("Redid the change");
+  const undoStaged = () => !waitForSave() && restoreStaged(redoStack, undoStack) && toast(undoStack.length ? `Undid the last change (${plural(undoStack.length, "more step")} to undo)` : "Undid the last change");
+  const redoStaged = () => !waitForSave() && restoreStaged(undoStack, redoStack) && toast("Redid the change");
+  let resets = 0;
   function resetPending() {
+    resets++;
     undoStack.length = 0;
     redoStack.length = 0;
     S.edits.clear();
@@ -931,6 +937,32 @@
     S.selected.clear();
     S.focus = null;
     S.anchor = null;
+  }
+  /* ---------- edits belong to a row, not to its place ---------- */
+  const placeKey = (row) => JSON.stringify(T().primaryKeys.map((k) => row[k] ?? null));
+  /** Draft rows that a save has turned into rows of the table. */
+  const savedDrafts = new WeakMap();
+  /** The place of a row that may have moved, or is no longer on the page: then it joins the page's end. */
+  function placeOf(row) {
+    const i = S.rows.indexOf(row);
+    if (i >= 0 || !T().primaryKeys.length) return i;
+    const key = placeKey(row), at = S.rows.findIndex((r) => placeKey(r) === key);
+    return at >= 0 ? at : S.rows.push(row) - 1;
+  }
+  /** Take in the rows of a load. What was edited or selected while it was under way stays with its row. */
+  function showRows(rows) {
+    const old = S.rows, { edits, selected } = S;
+    const same = S.rowsOf === S.table && T().primaryKeys.length > 0;
+    S.rows = rows;
+    S.rowsOf = S.table;
+    if (!edits.size && !selected.size) return;
+    S.edits = new Map();
+    S.selected = new Set();
+    undoStack.length = redoStack.length = 0;
+    if (!same) return;
+    const keys = new Map(rows.map((r, i) => [placeKey(r), i]));
+    for (const ri of selected) if (old[ri] && keys.has(placeKey(old[ri]))) S.selected.add(keys.get(placeKey(old[ri])));
+    for (const [ri, e] of edits) if (old[ri]) S.edits.set(placeOf(old[ri]), e);
   }
   function syncSearchUi() {
     const open = !!S.search;
@@ -971,7 +1003,8 @@
         toast("The filter in this link is damaged, so it was left out: every row is shown", true);
       }
       jsonAsText(T(), r.rows);
-      S.rows = append ? S.rows.concat(r.rows) : r.rows;
+      if (append) S.rows = S.rows.concat(r.rows);
+      else showRows(r.rows);
       if (r.filteredRowCount >= 0) {
         S.total = r.filteredRowCount;
         S.countKey = countKey;
@@ -1018,7 +1051,7 @@
   function autoRefreshBlocked() {
     if (document.hidden) return "tab hidden";
     if (S.view !== "table" || !T()) return "not on a table";
-    if (hasPending()) return "unsaved edits";
+    if (hasPending() || saving) return "unsaved edits";
     if (floatingAnchor) return "an editor or menu is open";
     if (S.selected.size) return "rows selected";
     if (S.infinite && S.rows.length > S.size) return "more rows loaded than one page"; // a reload would drop them
@@ -2201,16 +2234,21 @@
   }
 
   function setCell(dr, key, value) {
+    // the rows may have been loaded again, or the draft saved, since the editor was opened
+    const draft = dr.kind === "new" && !savedDrafts.has(dr.data);
+    if (!draft && S.rowsOf !== S.table) return;
     checkpoint();
-    if (dr.kind === "new") { dr.data[key] = value; return; }
-    const orig = S.rows[dr.ri][key];
-    const e = S.edits.get(dr.ri) || {};
+    if (draft) { dr.data[key] = value; return; }
+    const ri = placeOf(dr.kind === "new" ? savedDrafts.get(dr.data) : dr.data);
+    if (ri < 0) return;
+    const orig = S.rows[ri][key];
+    const e = S.edits.get(ri) || {};
     const c = T().columns.find((x) => x.name === key);
     // JSON is compared by value: the editor shows it indented
     const text = c && holdsJson(c) ? (v) => JSON.stringify(exactValue(v)) : asText;
     const same = orig === null || orig === undefined ? value === null || value === undefined : value !== null && value !== undefined && text(orig) === text(value);
     if (same) delete e[key]; else e[key] = value;
-    if (Object.keys(e).length) S.edits.set(dr.ri, e); else S.edits.delete(dr.ri);
+    if (Object.keys(e).length) S.edits.set(ri, e); else S.edits.delete(ri);
   }
   /* ---------- review staged changes ---------- */
   /** Every staged change before it is saved: new rows, and each edited cell as old → new, each one revertible. */
@@ -2232,7 +2270,7 @@
       const set = Object.entries(row).filter(([, v]) => v !== undefined);
       items.push(el("div", { class: "rv-row rv-new" },
         el("div", { class: "rv-head" }, el("span", { class: "rv-tag", text: "new" }), el("span", { class: "rv-key", text: `Row ${ni + 1}` }),
-          el("button", { type: "button", class: "icon-btn sm", title: "Remove this new row", "aria-label": `Remove new row ${ni + 1}`, onclick: () => { S.newRows.splice(ni, 1); redraw(); } }, ico("x"))),
+          el("button", { type: "button", class: "icon-btn sm", title: "Remove this new row", "aria-label": `Remove new row ${ni + 1}`, onclick: () => { if (waitForSave()) return; S.newRows = S.newRows.filter((r) => r !== row); redraw(); } }, ico("x"))),
         set.length
           ? set.map(([k, v]) => el("div", { class: "rv-cell" }, el("span", { class: "rv-col", text: k }), short(v, colOf(k))))
           : el("div", { class: "rv-cell muted small", text: "No values typed: defaults (and empty text for required text columns)" })));
@@ -2253,7 +2291,7 @@
         el("div", { class: "rv-list" }, items)),
       el("div", { class: "pv-foot" },
         el("button", { type: "button", class: "btn primary", id: "review-save", onclick: () => { closeFloating(); save(); } }, `Save ${plural(pendingRows(), "row")}`),
-        el("button", { type: "button", onclick: () => { closeFloating(); resetPending(); render(); } }, "Discard all"),
+        el("button", { type: "button", onclick: () => { if (waitForSave()) return; closeFloating(); resetPending(); render(); } }, "Discard all"),
         el("button", { type: "button", onclick: () => closeFloating() }, el("kbd", {}, "Esc"), "Close")));
     floatingOnClose = null;
     place(pop, $("#review-btn"), { width: Math.min(560, window.innerWidth - 16) });
@@ -2773,6 +2811,7 @@
     if (isReadOnly() || !S.selected.size) return;
     const btn = $("#bulk-edit-btn");
     const rows = [...S.selected].sort((a, b) => a - b);
+    const chosen = rows.map((ri) => S.rows[ri]); // the rows themselves: their places may change while this is open
     const sample = { kind: "row", ri: rows[0], data: S.rows[rows[0]] };
     const cols = allGridColumns().filter((gc) => gc.col && cellEditable(sample, gc) && !gc.col.isPrimary);
     openSearchMenu(btn, `Column to set in ${plural(rows.length, "row")}…`, cols.map((gc) => ({
@@ -2787,7 +2826,7 @@
           refocus: () => $("#grid-wrap").focus({ preventScroll: true }),
           onTab: () => undefined,
           onCommit: (v) => {
-            for (const ri of rows) if (S.rows[ri]) setCell({ kind: "row", ri, data: S.rows[ri] }, gc.col.name, v);
+            for (const data of chosen) if (data) setCell({ kind: "row", data }, gc.col.name, v);
             toast(`${gc.col.name} staged in ${plural(rows.length, "row")}${values.size > 1 ? " (they had different values)" : ""}. Save to apply.`);
           },
         });
@@ -3741,6 +3780,7 @@
     });
   }
   function removeDraft(ni) {
+    if (waitForSave()) return;
     checkpoint();
     S.newRows.splice(ni, 1);
     S.focus = null;
@@ -3752,16 +3792,35 @@
    */
   let lastSave = null;
   async function save() {
+    if (saving || !hasPending()) return; // Ctrl+S once more: what was typed since stays for the next save
+    saving = true;
+    try {
+      await saveStaged();
+    } finally {
+      saving = false;
+    }
+  }
+  /**
+   * Send what is staged now. What is typed while the server works is not part of it, and stays
+   * staged: a new row by itself, a change to a row that is being saved as an edit of the saved row.
+   */
+  async function saveStaged() {
     const t = T();
+    const sent = snapshot();
+    const drafts = [...S.newRows];
+    const started = resets;
+    const here = () => resets === started; // false once other rows have been asked for
+    const differs = (a, b) => JSON.stringify(a ?? null) !== JSON.stringify(b ?? null);
     fkLabels.clear(); // a saved row may be one that a label shows
     const btn = $("#save-btn");
     btn.disabled = true;
     const undo = { table: t.id, revert: [], inserted: [] };
+    const before = new Map([...sent.edits.keys()].map((ri) => [ri, S.rows[ri]]));
     let undoable = t.primaryKeys.length > 0;
     try {
-      if (S.newRows.length) {
+      if (drafts.length) {
         // like Prisma Studio: untouched required text columns are inserted as empty strings
-        const rows = S.newRows.map((row) => {
+        const rows = sent.newRows.map((row) => {
           const out = { ...row };
           for (const c of t.columns) if (!(c.name in out) && isRequired(c) && c.group === "string" && !c.fk) out[c.name] = "";
           return out;
@@ -3780,23 +3839,32 @@
           undoable = false; // undoing an insert deletes the row, and these were there before
         }
         // saved: if the edits below fail, saving again must not insert these a second time
-        S.newRows = [];
         S.savedDrafts = (S.savedDrafts || 0) + n;
-        render();
         undo.inserted = r.rows || [];
+        if (here()) {
+          S.newRows = S.newRows.filter((d) => !drafts.includes(d));
+          drafts.forEach((d, i) => {
+            if (!r.rows?.[i]) return;
+            const [row] = jsonAsText(t, [{ ...r.rows[i] }]);
+            savedDrafts.set(d, row);
+            for (const k of Object.keys(d)) if (differs(d[k], sent.newRows[i][k])) setCell({ kind: "new", data: d }, k, d[k]);
+          });
+          render();
+        }
         if (undo.inserted.length !== rows.length) undoable = false;
       }
-      if (S.edits.size) {
+      if (sent.edits.size) {
         // with the values the edited cells had when loaded, so the server can refuse a save over someone else's change
         const json = new Set(t.columns.filter(holdsJson).map((c) => c.name));
-        const updates = [...S.edits.entries()].map(([ri, changes]) => ({
-          row: pkOf(S.rows[ri]),
+        const keyOf = (row) => Object.fromEntries(t.primaryKeys.map((k) => [k, row[k]]));
+        const updates = [...sent.edits.entries()].map(([ri, changes]) => ({
+          row: keyOf(before.get(ri)),
           changes,
           // JSON by its text, so that every digit counts
-          original: Object.fromEntries(Object.keys(changes).map((k) => [k, (json.has(k) && typeof S.rows[ri][k] === "string" ? { $json: S.rows[ri][k] } : S.rows[ri][k]) ?? null])),
+          original: Object.fromEntries(Object.keys(changes).map((k) => { const v = before.get(ri)[k]; return [k, (json.has(k) && typeof v === "string" ? { $json: v } : v) ?? null]; })),
         }));
-        for (const [ri, changes] of S.edits) {
-          const old = S.rows[ri];
+        for (const [ri, changes] of sent.edits) {
+          const old = before.get(ri);
           undo.revert.push({
             row: Object.fromEntries(t.primaryKeys.map((k) => [k, k in changes ? changes[k] : old[k]])),
             changes: Object.fromEntries(Object.keys(changes).map((k) => [k, old[k] ?? null])),
@@ -3816,16 +3884,28 @@
           saved = await call("update", { table: t.id, updates: updates.map(({ row, changes }) => ({ row, changes })) });
         }
         // what undoing finds in the table, unless someone changes it first
+        if (here()) [...sent.edits].forEach(([ri, changes], i) => {
+          const now = S.edits.get(ri) || {}, old = before.get(ri), left = {};
+          for (const k of new Set([...Object.keys(now), ...Object.keys(changes)])) {
+            if (!(k in now)) left[k] = old[k] ?? null; // typed back to what it was
+            else if (!(k in changes) || differs(now[k], changes[k])) left[k] = now[k];
+          }
+          if (saved.rows?.[i]) Object.assign(old, jsonAsText(t, [{ ...saved.rows[i] }])[0]);
+          if (Object.keys(left).length) S.edits.set(ri, left); else S.edits.delete(ri);
+        });
         undo.revert.forEach((x, i) => { const now = saved.rows?.[i]; if (now) x.original = Object.fromEntries(Object.keys(x.changes).map((k) => [k, now[k] ?? null])); });
       }
-      const n = pendingRows() + (S.savedDrafts || 0);
+      const n = sent.edits.size + (S.savedDrafts || 0);
       S.savedDrafts = 0;
-      resetPending();
+      const later = here() && hasPending();
+      if (here() && !later) resetPending();
+      else if (later) undoStack.length = redoStack.length = 0;
       lastSave = undoable ? undo : null;
       if (lastSave) toast(`Saved ${plural(n, "row")}`, false, { action: { label: "Undo", run: undoLastSave }, ms: 10000 });
       else toast(`Saved ${plural(n, "row")}`);
+      if (later) toast("What you changed while it was saving is not saved yet");
       refreshRowSizes();
-      await load();
+      if (S.table === t.id && S.view === "table") await load();
     } catch (e) {
       const kept = S.savedDrafts;
       S.savedDrafts = 0;
@@ -3838,7 +3918,7 @@
   /** Put back what the last save changed: earlier values of edited cells, and no inserted rows. */
   async function undoLastSave() {
     const u = lastSave;
-    if (!u) return;
+    if (!u || waitForSave()) return;
     if (u.table !== S.table || hasPending()) { toast(u.table !== S.table ? "Open that table again to undo its last save" : "Save or discard your edits first", true); return; }
     lastSave = null;
     $("#toast").querySelectorAll(".toast.with-action").forEach((x) => x.remove());
@@ -3863,7 +3943,7 @@
     }
   }
   async function deleteSelected() {
-    if (isReadOnly()) return;
+    if (isReadOnly() || waitForSave()) return;
     const n = S.selected.size;
     if (!n || !confirm(`Delete ${plural(n, "row")} from ${T().tableName}? This cannot be undone.`)) return;
     try {
@@ -6432,7 +6512,7 @@
     $("#insert-more").onclick = openInsertMenu;
     $("#copy-btn").onclick = openCopyMenu;
     $("#save-btn").onclick = save;
-    $("#discard-btn").onclick = () => { resetPending(); render(); };
+    $("#discard-btn").onclick = () => { if (waitForSave()) return; resetPending(); render(); };
     $("#review-btn").onclick = openReview;
     $("#delete-btn").onclick = deleteSelected;
     $("#duplicate-btn").onclick = duplicateSelected;
@@ -6489,7 +6569,7 @@
     window.addEventListener("resize", debounce(() => { closeFloating(); if (S.view === "visualizer") drawLines(); if (S.view === "table" && T()) layoutColumns(); }, 100));
     window.addEventListener("hashchange", () => {
       const before = S.table;
-      if (!leaveObjects()) return writeHash(true);
+      if (!leaveObjects() || !confirmDiscard()) return writeHash(true);
       readHash();
       if (S.table !== before) $("#grid-wrap").scrollTo(0, 0);
       if (!S.table || !T()) S.table = firstTable();
