@@ -152,17 +152,12 @@ was made (the time it carries in its first 4 bytes).
   between cells. Tab moves out of the grid (inside an open editor it saves and
   moves to the next cell). Typing or Enter starts an edit, Space flips true/false,
   Delete sets NULL, and Shift with any of those keys selects a range;
-  **Ctrl/⌘+A** selects every loaded cell. **Ctrl/⌘+C** and
+  **Ctrl/⌘+A** selects every loaded cell. Click a column header (or press
+  Ctrl+Space) to select the column's loaded rows; Shift+click stretches the
+  selection over more columns. **Ctrl/⌘+C** and
   **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets. Paste
   several lines into an inserted row to add one new row per line; a header line
   maps values to columns by name.
-- **Cell menu**: right-click a cell (or press Shift+F10 or the menu key) to
-  keep only the rows with that value, or leave them out; for an empty cell, to
-  keep only the rows where it is null or not null. The menu also copies the
-  value, the selected cells or the row as JSON, edits the cell, sets it to
-  NULL and opens the row a foreign key points to. Dates, JSON and binary values
-  aren't offered for = filters, because an exact match on them is unreliable.
-  Shift+right-click still opens the browser's own menu.
   While a range is selected, the footer shows how many cells and values it
   holds and, over its numbers, the sum, average, min and max (click to copy).
   **Ctrl/⌘+Z** undoes the last unsaved change (an edit, a paste, a Delete
@@ -170,6 +165,13 @@ was made (the time it carries in its first 4 bytes).
   **Ctrl/⌘+Shift+Z** or **Ctrl/⌘+Y** redoes it.
   **Ctrl/⌘+Enter** on a foreign-key or relation cell follows it, like its
   arrow button.
+- **Cell menu**: right-click a cell (or press Shift+F10 or the menu key) to
+  keep only the rows with that value, or leave them out; for an empty cell, to
+  keep only the rows where it is null or not null. The menu also copies the
+  value, the selected cells or the row as JSON, edits the cell, sets it to
+  NULL and opens the row a foreign key points to. Dates, JSON and binary values
+  aren't offered for = filters, because an exact match on them is unreliable.
+  Shift+right-click still opens the browser's own menu.
 - **Rows**: click the left gutter (a checkbox appears on hover) to select a
   row; Shift+click selects a range.
 - **Fit columns**: the **Fit** button sizes every column to its header and the
