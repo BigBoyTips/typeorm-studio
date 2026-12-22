@@ -126,6 +126,9 @@ All notable changes to this project are listed here. The format follows
   with a verbosity) after `find` or `aggregate` returns the query plan, and
   `db.getName()` and `db.getCollectionInfos(filter)` are available. Lint
   accepts them too.
+- **Pin tables** to the top of the sidebar with the pin that appears on hover. Pins
+  are remembered per database in the browser, with a line between the pinned
+  tables and the rest.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
