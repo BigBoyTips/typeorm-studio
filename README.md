@@ -226,6 +226,10 @@ was made (the time it carries in its first 4 bytes).
 - **Ctrl/⌘+F** (or **/** outside the grid) opens the table search, which
   searches every row, not just the ones on screen. Press Ctrl/⌘+F again in the
   search box for the browser's own find.
+- **Lock edits** (in the ••• menu) makes the tables read-only in your browser,
+  per database: no editing, pasting, inserting, importing or deleting until you
+  unlock. Handy on a production database. It is not a security setting: the
+  SQL view still runs what you type, and `--read-only` is the server-side lock.
 - **Show and hide columns** from the eye menu. The choice is remembered per
   table, like pinned columns and widths. On wide tables, type to find a
   column, then **Show only these columns** to hide the rest.

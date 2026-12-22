@@ -1758,6 +1758,39 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await go("#table=post&view=table");
   });
 
+  await step("Lock edits: the tables turn read-only in this browser until unlocked", async () => {
+    await go("#table=post&view=table");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]"); // columns as stored, before reading their order
+    const t = await colIndex("title");
+    await page.click("#more-btn");
+    await page.locator("#lock-toggle").check();
+    await settle(300);
+    assert(await page.locator("#insert-btn").isHidden() && /edits locked/.test(await page.textContent("#conn")), "insert hidden, footer says locked");
+    await cell(2, t).dblclick();
+    assert(!(await page.locator("#popover").isVisible()), "no editor");
+    await cell(2, t).click();
+    await page.keyboard.press("Delete");
+    assert(await page.locator("#save-btn").isHidden(), "Delete stages nothing");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
+    assert(await page.locator("#insert-btn").isHidden(), "still locked after a reload");
+    await page.keyboard.press("Escape");
+    await page.click("#more-btn");
+    await page.locator("#lock-toggle").uncheck();
+    await settle(300);
+    assert(await page.locator("#insert-btn").isVisible() && !/locked/.test(await page.textContent("#conn")), "unlocked");
+    await page.keyboard.press("Escape"); // close the menu
+    // with unsaved changes, locking is refused
+    await cell(2, t).dblclick();
+    await page.fill("#popover textarea", "staged");
+    await page.keyboard.press("Enter");
+    assert(await page.locator("#save-btn").isVisible(), "a change is staged");
+    await page.click("#more-btn");
+    await page.locator("#lock-toggle").click();
+    assert(!(await page.locator("#lock-toggle").isChecked()) && await page.locator("#insert-btn").isVisible(), "refused while changes are staged: " + (await page.locator("#lock-toggle").isChecked()) + " " + (await page.locator("#insert-btn").isVisible()));
+    await page.keyboard.press("Escape");
+    await page.click("#discard-btn");
+  });
+
   await step("the row under the pointer is highlighted, also when selected", async () => {
     await go("#table=post&view=table");
     const bg = (row) => page.locator(`#grid tbody tr[data-r="${row - 1}"] td`).evaluateAll((tds) => [...new Set(tds.map((td) => getComputedStyle(td).backgroundColor))]);
