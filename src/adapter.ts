@@ -162,6 +162,20 @@ export function stringifyDefault(value: unknown): string | null {
 }
 
 /** typeName/typeGroup are regex-heavy and metadata is immutable, so classify each column once. */
+/**
+ * A filter value that is only a date (`2026-01-31`) on a datetime column: the local day it names,
+ * from midnight to the next midnight. Date-only columns and full timestamps return undefined.
+ */
+export function wholeDay(type: { name: string; group: DataTypeGroup }, value: unknown): { start: Date; end: Date } | undefined {
+  if (type.group !== "datetime" || type.name === "date" || typeof value !== "string") return undefined;
+  const m = /^\s*(\d{4})-(\d{2})-(\d{2})\s*$/.exec(value);
+  if (!m) return undefined;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]) - 1, Number(m[3])];
+  const start = new Date(y, mo, d);
+  if (start.getMonth() !== mo || start.getDate() !== d) return undefined; // 2026-02-31: left to the database to reject
+  return { start, end: new Date(y, mo, d + 1) };
+}
+
 const columnTypes = new WeakMap<ColumnMetadata, { name: string; group: DataTypeGroup }>();
 function columnType(c: ColumnMetadata): { name: string; group: DataTypeGroup } {
   let t = columnTypes.get(c);
@@ -404,6 +418,21 @@ export class TypeormStudioAdapter {
       case ">=":
       case "<":
       case "<=": {
+        const day = wholeDay(columnType(col), value);
+        if (day) {
+          // a date on a datetime column means that whole (local) day, as the grid shows it
+          const [a, b] = [`${p}a`, `${p}b`];
+          const params = { [a]: this.persist(col, day.start), [b]: this.persist(col, day.end) };
+          const sql = {
+            "=": `${ref} >= :${a} AND ${ref} < :${b}`,
+            "!=": `${ref} < :${a} OR ${ref} >= :${b}`,
+            ">": `${ref} >= :${b}`,
+            ">=": `${ref} >= :${a}`,
+            "<": `${ref} < :${a}`,
+            "<=": `${ref} < :${b}`,
+          }[f.operator];
+          return [sql, params];
+        }
         const op = f.operator === "!=" ? "<>" : f.operator;
         return [`${ref} ${op} :${p}`, { [p]: this.persist(col, this.coerce(col, value)) }];
       }
