@@ -94,6 +94,11 @@ All notable changes to this project are listed here. The format follows
   `127.0.0.1` refuse.
 - The CLI warns when no entities were loaded, naming the `entities` patterns
   and the directory they were resolved from.
+- **Explain** in the SQL view shows each statement's query plan without running
+  it, on PostgreSQL, MySQL, MariaDB, SQL Server and SQLite. **Analyze** runs it
+  to measure the plan, in a transaction that is rolled back, on PostgreSQL, MySQL
+  and MariaDB. New procedure `sql-explain`, and capabilities `sqlExplain` and
+  `sqlExplainAnalyze`.
 
 ## [2.2.2] - 2026-12-20
 

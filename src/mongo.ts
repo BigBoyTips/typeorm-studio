@@ -681,6 +681,15 @@ export class MongoStudioAdapter {
     return { dialect: "mongodb", namespace, entities: Object.fromEntries(this.dataSource.entityMetadatas.map((m) => [m.name, m.tableName])) };
   }
 
+  /** MongoDB commands have no SQL plan to show. */
+  explainSupport(): null {
+    return null;
+  }
+
+  async explainPlans(_sql: string, _analyze: boolean): Promise<never> {
+    throw new StudioError("Explain is not available for MongoDB");
+  }
+
   /** Parse-only diagnostics: nothing is sent to the server. */
   async lint(sql: string) {
     if (sql.length > 50_000) return { diagnostics: [] };
