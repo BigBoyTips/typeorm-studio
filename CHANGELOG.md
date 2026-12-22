@@ -411,6 +411,10 @@ All notable changes to this project are listed here. The format follows
 - **MongoDB: a save that failed halfway left the documents before the failing one stored.** Saving again
   then added new ones twice, or was refused because of Studio's own change. Studio now puts them back as
   they were, with the exact types of their values, and names any that someone else has changed since.
+- **New rows and edits are saved in one transaction, as the README says.** They were two: when an edit
+  could not be saved, the new rows were stored already. Now nothing is stored, and everything stays
+  staged. The same for **Undo**, which put edited rows back and then deleted new ones in a second
+  transaction. In the API this is the new `save` request; `insert`, `update` and `delete` stay as they are.
 
 ## [2.2.2] - 2026-12-20
 

@@ -1163,6 +1163,48 @@ test("a new row never overwrites the row that has its key", async () => {
   }
 });
 
+test("new rows, edits and deletions are saved together or not at all", async () => {
+  const T = new EntitySchema({ name: "StudioTogether", tableName: "studio_together", columns: { id: { type: Number, primary: true }, code: { type: String, length: 50, unique: true }, name: { type: String, length: 50, nullable: true } } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [T], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const table = "StudioTogether";
+    await own.query("DELETE FROM studio_together");
+    assert.ok((await run({ procedure: "insert", table, rows: [1, 2, 3].map((id) => ({ id, code: `c${id}`, name: "n" })) })).ok);
+    const all = async () => (await run({ procedure: "query", table, pageIndex: 0, pageSize: 9, sortOrder: [{ column: "id", direction: "asc" }] })).result.rows.map((r) => `${r.id} ${r.code} ${r.name}`);
+    const before = await all();
+    const save = (what) => run({ procedure: "save", table, ...what });
+    const edit = (id, changes, original) => ({ row: { id }, changes, original });
+    const nothing = async (what, name, message) => {
+      const r = await save(what);
+      assert.equal(r.ok, false);
+      if (name) assert.equal(r.error.name, name);
+      if (message) assert.match(r.error.message, message);
+      assert.deepEqual(await all(), before, `nothing is saved: ${r.error.message}`);
+    };
+    const added = [{ id: 4, code: "c4", name: "new" }];
+    await nothing({ rows: added, updates: [edit(1, { code: "c2" })] }); // the database refuses the edit
+    await nothing({ rows: added, updates: [edit(9, { name: "x" })] }, "StudioError", /no longer exists/);
+    await nothing({ rows: added, updates: [edit(1, { name: "x" }, { name: "older" })] }, "EditConflict", /^Not saved: /);
+    await nothing({ rows: [{ id: 1, code: "x" }], updates: [edit(2, { name: "x" })] }, "RowExists");
+    await nothing({ rows: added, updates: [edit(1, { name: "x" })], deletes: [{ id: 2, code: "c2", name: "older" }], asLoaded: true }, "EditConflict", /^Not deleted: /);
+    await nothing({ rows: added, updates: [edit(1, { name: "x" })], deletes: [{ code: "c2" }] }, "StudioError", /primary key/);
+    for (const [what, message] of [[{ rows: {} }, /`rows`/], [{ deletes: [1] }, /`deletes`/], [{ updates: [{ row: 1 }] }, /`updates`/], [{ rows: added, existing: "no" }, /`existing`/], [{ rows: added, asLoaded: 1 }, /`asLoaded`/]]) await nothing(what, "StudioError", message);
+    const ro = createStudioDispatcher(own, { readOnly: true });
+    assert.match((await ro({ procedure: "save", table, rows: added })).error.message, /read-only/);
+    assert.deepEqual(await all(), before);
+
+    const done = await save({ rows: added, updates: [edit(1, { name: "edited" }, { name: "n" })], deletes: [{ id: 2 }] });
+    assert.ok(done.ok, done.error?.message);
+    assert.deepEqual([done.result.inserted.map((r) => r.code), done.result.updated.map((r) => r.name), done.result.affected], [["c4"], ["edited"], 1]);
+    assert.deepEqual(await all(), ["1 c1 edited", "3 c3 n", "4 c4 new"]);
+    assert.deepEqual((await save({ rows: null, updates: [] })).result, { inserted: [], updated: [], affected: 0 });
+  } finally {
+    await own.query("DROP TABLE studio_together");
+    await own.destroy();
+  }
+});
+
 test("rows and values with microseconds are found, saved, deleted and copied", { skip: DB === "sqlite" }, async () => {
   const at = { type: { postgres: "timestamptz", mysql: "datetime", mariadb: "datetime", mssql: "datetime2" }[DB], ...(/mysql|mariadb/.test(DB) ? { precision: 6 } : {}) };
   const T = new EntitySchema({ name: "StudioMoment", tableName: "studio_moment", columns: { dev: { type: Number, primary: true }, at: { ...at, primary: true }, seen: { ...at, nullable: true }, note: { type: String, length: 50, nullable: true } } });

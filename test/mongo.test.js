@@ -419,6 +419,20 @@ test("a save of several documents is stored as a whole or not at all", { skip },
     assert.deepEqual((await raw.find({}, { sort: { code: 1 } }).toArray()).map((d) => [d.code, d.theirs]), [["b", undefined], ["p", 1]]);
 
     after = async () => {};
+    // new documents, edits and deletions in one request
+    const three = await exact();
+    const p = (await run({ procedure: "query", table: "Part", pageIndex: 0, pageSize: 10, search: "p" })).result.rows.find((r) => r.code === "p");
+    const save = (what) => run({ procedure: "save", table: "Part", ...what });
+    const change = (code, original) => [{ row: { _id: p._id }, changes: { code }, original }];
+    assert.match((await save({ rows: [{ code: "new" }], updates: change("b") })).error.message, /duplicate key/);
+    assert.equal((await save({ rows: [{ code: "new" }], updates: change("q", { code: "older" }) })).error.name, "EditConflict");
+    assert.match((await save({ rows: [{ code: "new" }], updates: change("q"), deletes: [{ ...p, code: "older" }], asLoaded: true })).error.message, /^Not deleted/);
+    assert.equal(await exact(), three, "nothing is saved");
+    const b = await raw.findOne({ code: "b" });
+    const all = (await save({ rows: [{ code: "new" }], updates: change("q"), deletes: [{ _id: String(b._id) }] })).result;
+    assert.deepEqual([all.inserted[0].code, all.updated[0].code, all.affected], ["new", "q", 1]);
+    assert.deepEqual((await raw.find({}, { sort: { code: 1 } }).toArray()).map((d) => d.code), ["new", "q"]);
+
     const ok = await insert(["k1", "k2"]);
     assert.deepEqual(ok.result.rows.map((r) => r.code), ["k1", "k2"]);
     assert.ok(ObjectId.isValid(ok.result.rows[0]._id));

@@ -26,7 +26,7 @@ import { logStudioOperation } from "./insights";
 import { relativeDate, relativeDay } from "./relative-date";
 import { EjsonLib, fromExtendedJson, toExtendedJson } from "./extended-json";
 import { BsonFactory, parseShell, parseShellValue, ShellCommand, ShellParseError, shellCollection, shellStringify } from "./mongo-shell";
-import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable, TableStructure, RowEstimates, ColumnStats } from "./types";
+import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable, TableStructure, RowEstimates, ColumnStats, SaveDetails } from "./types";
 
 /* Minimal structural types for the parts of the `mongodb` driver Studio uses. */
 type Doc = Record<string, unknown>;
@@ -39,6 +39,8 @@ interface Cursor<T = Doc> {
   toArray(): Promise<T[]>;
   close(): Promise<void>;
 }
+/** Runs one document's save, so that it can be put back if a later one fails. */
+type Write = <R>(id: unknown, save: () => Promise<R>, saved?: () => unknown) => Promise<R>;
 interface Collection {
   find(filter: Doc, options?: Doc): Cursor;
   findOne(filter: Doc, options?: Doc): Promise<Doc | null>;
@@ -707,7 +709,7 @@ export class MongoStudioAdapter {
    * them, so when one document can't be saved, those written before it are put back as they were, except
    * where someone else has changed them since.
    */
-  private async allOrNone<T>(m: EntityMetadata, work: (write: <R>(id: unknown, save: () => Promise<R>, saved?: () => unknown) => Promise<R>) => Promise<T>): Promise<T> {
+  private async allOrNone<T>(m: EntityMetadata, work: (write: Write) => Promise<T>): Promise<T> {
     const text = (d: Doc | null) => d && JSON.stringify(this.lib.BSON.EJSON.serialize(d, { relaxed: false }));
     const same = (a: Doc | null, b: Doc | null) => text(a) === text(b);
     const written: { id: unknown; before: Doc | null; after?: Doc | null }[] = [];
@@ -744,9 +746,31 @@ export class MongoStudioAdapter {
   }
 
   async insert(table: string, rows: Record<string, unknown>[], existing?: "update") {
+    return { rows: (await this.save(table, { rows, existing })).inserted };
+  }
+
+  async update(table: string, updates: NonNullable<SaveDetails["updates"]>) {
+    return { rows: (await this.save(table, { updates })).updated };
+  }
+
+  async delete(table: string, rows: Record<string, unknown>[], asLoaded = false) {
+    return { affected: (await this.save(table, { deletes: rows, asLoaded })).affected };
+  }
+
+  /** New documents, edits and deletions: all of them are stored, or none. Everything that can be is checked before the first write. */
+  async save(table: string, { existing, asLoaded, ...given }: SaveDetails) {
+    const rows = given.rows ?? [], updates = given.updates ?? [], deletes = given.deletes ?? [];
     const m = this.meta(table);
     this.assertWritable(m);
     assertSaved(m.columns, rows, "insert", (c) => c.databasePath);
+    assertSaved(m.columns, updates.map((u) => u.changes), "update", (c) => c.databasePath);
+    const insert = await this.insertDocs(m, rows, existing);
+    const update = await this.updateDocs(m, updates);
+    const remove = await this.deleteDocs(m, deletes, asLoaded === true);
+    return this.allOrNone(m, async (write) => ({ inserted: await insert(write), updated: await update(write), affected: await remove() }));
+  }
+
+  private async insertDocs(m: EntityMetadata, rows: Record<string, unknown>[], existing?: "update") {
     const repo = this.dataSource.getMongoRepository(m.target);
     const pk = m.primaryColumns[0];
     const out: Record<string, unknown>[] = [];
@@ -764,7 +788,7 @@ export class MongoStudioAdapter {
       const taken = keys.filter((_, i) => seen.has(String(ids[i])) || !seen.add(String(ids[i])));
       if (taken.length) throw new RowExists(m.name, taken.map((r) => ({ [pk.databasePath]: r[pk.databasePath] })));
     }
-    return this.allOrNone(m, async (write) => {
+    return async (write: Write) => {
       for (const clean of given) {
         const entity = this.apply(m, repo.create(), clean);
         const saved = await write(
@@ -774,14 +798,11 @@ export class MongoStudioAdapter {
         );
         out.push(await this.reload(m, pk.getEntityValue(saved)));
       }
-      return { rows: out };
-    });
+      return out;
+    };
   }
 
-  async update(table: string, updates: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[]) {
-    const m = this.meta(table);
-    this.assertWritable(m);
-    assertSaved(m.columns, updates.map((u) => u.changes), "update", (c) => c.databasePath);
+  private async updateDocs(m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>) {
     const repo = this.dataSource.getMongoRepository(m.target);
     const pk = m.primaryColumns[0];
     if (updates.some((u) => pk.databasePath in u.changes)) throw new StudioError(`${pk.databasePath} can't be changed on MongoDB documents`);
@@ -801,7 +822,7 @@ export class MongoStudioAdapter {
       );
     }
     const ids: unknown[] = [];
-    return this.allOrNone(m, async (write) => {
+    return async (write: Write) => {
       for (const u of updates) {
         const id = this.pkValue(m, u.row);
         ids.push(id);
@@ -815,8 +836,8 @@ export class MongoStudioAdapter {
           await repo.save(this.apply(m, entity, u.changes));
         }));
       }
-      return { rows: await this.readBack(m, ids) };
-    });
+      return this.readBack(m, ids);
+    };
   }
 
   /** The documents just saved, as they are now, in the order of `ids`. */
@@ -837,9 +858,7 @@ export class MongoStudioAdapter {
     return rows;
   }
 
-  async delete(table: string, rows: Record<string, unknown>[], asLoaded = false) {
-    const m = this.meta(table);
-    this.assertWritable(m);
+  private async deleteDocs(m: EntityMetadata, rows: Record<string, unknown>[], asLoaded: boolean) {
     const pk = m.primaryColumns[0];
     const conflicts: string[] = [];
     for (const row of asLoaded ? rows : []) {
@@ -848,8 +867,11 @@ export class MongoStudioAdapter {
     }
     if (conflicts.length) throw notDeleted(m.name, conflicts);
     const filter = { [pk.databasePath]: { $in: rows.map((r) => this.pkValue(m, r)) } };
-    const res = await this.track(`${shellCollection(m.tableName)}.deleteMany(${shellStringify(filter)})`, () => this.collection(m).deleteMany(filter));
-    return { affected: res.deletedCount };
+    return async () => {
+      if (!rows.length) return 0;
+      const res = await this.track(`${shellCollection(m.tableName)}.deleteMany(${shellStringify(filter)})`, () => this.collection(m).deleteMany(filter));
+      return res.deletedCount;
+    };
   }
 
   /* ---------- query console (mongosh subset) ---------- */
