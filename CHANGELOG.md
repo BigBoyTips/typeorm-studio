@@ -466,6 +466,8 @@ All notable changes to this project are listed here. The format follows
 - **"TypeORM find() code" is right for more columns.** Filters on PostgreSQL arrays gave code that failed ("malformed
   array literal"), and so did list columns on SQL Server. A day carries its time zone (`2026-01-05T00:00:00+07:00`), so
   the code finds the same rows on a server in another zone.
+- **An import keeps every row of the file.** A row with nothing but its id (all its other columns NULL) was left out
+  without a word: "Import 8 rows" added 7.
 
 ## [2.2.2] - 2026-12-20
 

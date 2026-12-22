@@ -2631,6 +2631,26 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.locator("#grid tbody tr.new").count() === 0, "discarded");
   });
 
+  await step("an import counts the rows it adds, and keeps one that has only its id", async () => {
+    await go("#table=tag&view=table");
+    const load = async (name, body) => {
+      await page.setInputFiles("#import-file", { name, mimeType: "text/plain", buffer: Buffer.from(body) });
+      await page.waitForSelector("#popover.import:not(.hidden)");
+      return page.textContent("#popover");
+    };
+    const text = await load("tags.csv", "id,label,note\n1,one,\n2,,\n,,only a remark\n");
+    assert(/Import 2 rows into tag/.test(text) && /1 empty row in the file is left out/.test(text) && /Add 2 draft rows/.test(text), text);
+    await page.click("#import-confirm");
+    assert(await page.locator("#grid tbody tr.new").count() === 2, "two drafts");
+    await page.click("#discard-btn");
+    const json = await load("tags.json", '[{"id":7},{"label":null},{}]');
+    assert(/Import 2 rows into tag/.test(json) && /1 empty row/.test(json), json);
+    await page.keyboard.press("Escape");
+    await page.setInputFiles("#import-file", { name: "none.csv", mimeType: "text/csv", buffer: Buffer.from("label,note\n,x\n,y\n") });
+    await page.waitForSelector(".toast:has-text('Every row in none.csv is empty')");
+    await page.evaluate(() => document.querySelectorAll("#toast .toast").forEach((t) => t.remove()));
+  });
+
   await step("a new row whose key is in the table asks before changing the row there", async () => {
     await go("#table=tag&view=table&sort=id:asc");
     const label = await colIndex("label"), id = await colIndex("id");

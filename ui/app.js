@@ -3834,20 +3834,23 @@
     const keep = el("input", { type: "checkbox" });
     const pop = $("#popover");
     closeFloating();
+    // a line of empty cells is no row; one whose only value is a key that the database fills in is
+    const filled = records.filter((rec) => headers.some((h) => !ignored.includes(h) && (json ? rec[h] !== undefined : (rec[h] ?? "") !== "" || wasQuoted(rec, h))));
+    const blank = records.length - filled.length;
+    if (!filled.length) { toast(`Every row in ${fileName} is empty`, true); return; }
     const add = () => {
       const keepAuto = keep.checked;
       const drafts = [];
-      for (const rec of records) {
+      for (const rec of filled) {
         const out = {};
         for (const { h, c } of matched) {
           if (!keepAuto && (c.isGenerated || c.isManaged)) continue;
           const v = importValue(c, rec[h], json, wasQuoted(rec, h));
           if (v !== undefined) out[c.name] = v;
         }
-        if (Object.keys(out).length) drafts.push(out);
+        drafts.push(out);
       }
       closeFloating();
-      if (!drafts.length) { toast("Every row in the file was empty", true); return; }
       checkpoint();
       S.newRows = [...drafts, ...S.newRows];
       S.focus = { r: 0, c: 0 };
@@ -3859,19 +3862,20 @@
     };
     pop.replaceChildren(el("div", { onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); closeFloating(); } } },
       el("div", { class: "pv-body" },
-        el("div", { class: "imp-head", text: `Import ${plural(records.length, "row")} into ${t.tableName}` }),
+        el("div", { class: "imp-head", text: `Import ${plural(filled.length, "row")} into ${t.tableName}` }),
         el("div", { class: "note", text: `From ${fileName}. ${matched.length} of ${headers.length} columns match:` }),
         el("div", { class: "imp-cols", text: matched.map((m) => m.c.name).join(", ") }),
         legacy ? el("div", { class: "imp-warn", text: "The file isn't UTF-8, so it was read as Western European (Windows-1252). If letters come out wrong, save it as “CSV UTF-8” and import that." }) : null,
         ignored.length ? el("div", { class: "imp-warn", text: `Ignored (no such column): ${ignored.join(", ")}` }) : null,
         unset.length ? el("div", { class: "imp-warn", text: `Left out (a new row can't set ${unset.length === 1 ? "it" : "them"}): ${unset.join(", ")}` }) : null,
+        blank ? el("div", { class: "note", text: `${plural(blank, "empty row")} in the file ${blank === 1 ? "is" : "are"} left out.` }) : null,
         missing.length ? el("div", { class: "imp-warn", text: `Required but not in the file: ${missing.map((c) => c.name).join(", ")}. Fill them in before saving.` }) : null,
         auto.length ? el("label", { class: "check" }, keep, `Keep file values for ${auto.map((m) => m.c.name).join(", ")}`) : null,
         auto.length ? el("div", { class: "note", text: "Off: the database fills these in. On: Studio asks before it changes a row whose primary key is already in the table." }) : null,
         el("div", { class: "note", text: json ? "Rows are added as drafts. Nothing is written until you save." : "Empty cells use the column's default; NULL sets a nullable column to NULL. Rows are added as drafts. Nothing is written until you save." })),
       el("div", { class: "pv-foot" },
         el("button", { type: "button", class: "btn", onclick: () => closeFloating() }, "Cancel"),
-        el("button", { type: "button", class: "btn primary", id: "import-confirm", onclick: add }, `Add ${plural(records.length, "draft row")}`))));
+        el("button", { type: "button", class: "btn primary", id: "import-confirm", onclick: add }, `Add ${plural(filled.length, "draft row")}`))));
     pop.classList.add("import");
     floatingOnClose = null;
     place(pop, $("#import-btn"), { width: 400 });
