@@ -1347,6 +1347,10 @@
     } else note.replaceChildren(el("div", { text: "No rows" }));
   }
 
+  // ObjectIds and UUIDs made close together share their start (time, machine) and differ at the end:
+  // a narrow column cuts them in the middle, so both ends stay readable. The text itself is whole (copy, search).
+  const ID_LIKE = /^(?:[0-9a-f]{24}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+  const idText = (v) => el("span", { class: "mid" }, el("span", { class: "mid-a", text: v.slice(0, -8) }), el("span", { class: "mid-b", text: v.slice(-8) }));
   function dataCell(dr, r, gc, ci, range, pinCls, pinSt) {
     const focused = S.focus && S.focus.r === r && S.focus.c === ci;
     const inRange = range && !focused && r >= range.r1 && r <= range.r2 && ci >= range.c1 && ci <= range.c2;
@@ -1369,6 +1373,7 @@
     let content;
     if (gc.joined && dr.kind === "new") content = "";
     else if (dr.kind === "new" && !set) content = unsetText(c);
+    else if (typeof v === "string" && ID_LIKE.test(v) && !(S.search && v.toLowerCase().includes(S.search.toLowerCase()))) content = idText(v);
     else content = format(c, v);
     if (c.fk && v !== null && v !== undefined && dr.kind === "row") {
       td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("a", { class: "go fk-go", "data-act": "fk", href: fkLink(c, v), title: `Open ${c.fk.entity} where ${c.fk.column} = ${v} (Ctrl/Cmd+click: new tab) (${MOD_KEY}+Enter)`, "aria-label": `Open referenced ${c.fk.entity}` }, ico("arrow"))));

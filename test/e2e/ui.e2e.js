@@ -842,6 +842,22 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await go("#table=post&view=table");
   });
 
+  await step("ids are cut in the middle so their distinct end shows; the cell keeps the whole value", async () => {
+    await go("#table=post&view=table");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
+    const idc = cell(0, await colIndex("id"));
+    const full = (await idc.textContent()).trim();
+    assert(/^[0-9a-f-]{36}$/.test(full), "whole uuid in the cell: " + full);
+    assert((await idc.locator(".mid-b").textContent()) === full.slice(-8), "the end is its own part");
+    const box = await idc.boundingBox(), end = await idc.locator(".mid-b").boundingBox();
+    assert(end.x + end.width <= box.x + box.width + 1, "the end is inside the cell");
+    // a search that matches the id highlights it as usual
+    await go(`#table=post&view=table&search=${full.slice(0, 8)}`);
+    await page.waitForSelector("#grid tbody td mark");
+    assert(!(await cell(0, await colIndex("id")).locator(".mid").count()), "plain text while highlighted");
+    await go("#table=post&view=table");
+  });
+
   await step("pagination: next/last/first, page input, page size, infinite scroll", async () => {
     await go("#table=post&view=table");
     await page.click("#pg-next"); await settle(400);
