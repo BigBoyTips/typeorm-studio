@@ -345,7 +345,16 @@ export type StudioRequest =
   | ({ procedure: "query" } & QueryDetails)
   | ({ procedure: "view-sql" } & QueryDetails)
   | ({ procedure: "export"; limit?: number } & Omit<QueryDetails, "pageIndex" | "pageSize">)
-  | { procedure: "insert"; table: string; rows: Record<string, unknown>[] }
+  | {
+      procedure: "insert";
+      table: string;
+      rows: Record<string, unknown>[];
+      /**
+       * What to do with a row whose primary key is already in the table. Without this, nothing is
+       * saved and the error (name "RowExists") says which rows they are; "update" changes them.
+       */
+      existing?: "update";
+    }
   | {
       procedure: "update";
       table: string;

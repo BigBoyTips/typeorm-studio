@@ -3523,6 +3523,7 @@
     const t = T();
     const matched = [];
     const ignored = [];
+    const unset = [];
     for (const h of headers) {
       const c = importColumn(t, h);
       if (c && !matched.some((m) => m.c === c)) matched.push({ h, c });
@@ -3530,7 +3531,7 @@
     }
     if (!matched.length) { toast(`None of the columns in ${fileName} match ${t.tableName}. Use the column names as headers.`, true); return; }
     // values a new row can't have are left out: exports of the table hold them
-    for (const m of matched.filter((x) => x.c.isInsertable === false)) { ignored.push(m.h); matched.splice(matched.indexOf(m), 1); }
+    for (const m of matched.filter((x) => x.c.isInsertable === false)) { unset.push(m.h); matched.splice(matched.indexOf(m), 1); }
     const auto = matched.filter((m) => m.c.isGenerated || m.c.isManaged);
     const missing = t.columns.filter((c) => isRequired(c) && c.group !== "string" && !matched.some((m) => m.c === c));
     const keep = el("input", { type: "checkbox" });
@@ -3565,9 +3566,10 @@
         el("div", { class: "note", text: `From ${fileName}. ${matched.length} of ${headers.length} columns match:` }),
         el("div", { class: "imp-cols", text: matched.map((m) => m.c.name).join(", ") }),
         ignored.length ? el("div", { class: "imp-warn", text: `Ignored (no such column): ${ignored.join(", ")}` }) : null,
+        unset.length ? el("div", { class: "imp-warn", text: `Left out (a new row can't set ${unset.length === 1 ? "it" : "them"}): ${unset.join(", ")}` }) : null,
         missing.length ? el("div", { class: "imp-warn", text: `Required but not in the file: ${missing.map((c) => c.name).join(", ")}. Fill them in before saving.` }) : null,
         auto.length ? el("label", { class: "check" }, keep, `Keep file values for ${auto.map((m) => m.c.name).join(", ")}`) : null,
-        auto.length ? el("div", { class: "note", text: "Off: the database fills these in. On: a row whose primary key already exists is updated instead of inserted." }) : null,
+        auto.length ? el("div", { class: "note", text: "Off: the database fills these in. On: Studio asks before it changes a row whose primary key is already in the table." }) : null,
         el("div", { class: "note", text: json ? "Rows are added as drafts. Nothing is written until you save." : "Empty cells use the column's default; NULL sets a nullable column to NULL. Rows are added as drafts. Nothing is written until you save." })),
       el("div", { class: "pv-foot" },
         el("button", { type: "button", class: "btn", onclick: () => closeFloating() }, "Cancel"),
@@ -3739,7 +3741,18 @@
           return out;
         });
         const n = rows.length;
-        const r = await call("insert", { table: t.id, rows });
+        let r;
+        try {
+          r = await call("insert", { table: t.id, rows });
+        } catch (e) {
+          if (e.name !== "RowExists") throw e;
+          if (!confirm(`${e.message}\n\nChange the rows in the table to the values of your new rows? This can't be undone. Cancel keeps your new rows unsaved, so that you can give them another key.`)) {
+            toast(e.message, true);
+            return;
+          }
+          r = await call("insert", { table: t.id, rows, existing: "update" });
+          undoable = false; // undoing an insert deletes the row, and these were there before
+        }
         // saved: if the edits below fail, saving again must not insert these a second time
         S.newRows = [];
         S.savedDrafts = (S.savedDrafts || 0) + n;

@@ -348,6 +348,20 @@ test("shell parser: literals, helpers and errors (no server needed)", () => {
   assert.throws(() => parseShell("db.x.find({ a: 'x })", bson), /Unterminated string/);
 });
 
+test("a new document never overwrites the one that has its _id", { skip }, async () => {
+  const { rows: [made] } = await call({ procedure: "insert", table: "Book", rows: [{ title: "first" }] });
+  const _id = String(made._id);
+  try {
+    const refused = async (rows) => { const r = await createStudioDispatcher(ds)({ procedure: "insert", table: "Book", rows }); assert.equal(r.ok, false); assert.equal(r.error.name, "RowExists"); assert.ok(r.error.message.endsWith(`_id ${_id}`), r.error.message); };
+    await refused([{ title: "not saved" }, { _id, title: "second" }]);
+    assert.equal((await q({ filter: g([f("title", "in", ["not saved", "second"])]) })).rows.length, 0);
+    const { rows: [now] } = await call({ procedure: "insert", table: "Book", rows: [{ _id, title: "second" }], existing: "update" });
+    assert.deepEqual([String(now._id), now.title], [_id, "second"]);
+  } finally {
+    await call({ procedure: "delete", table: "Book", rows: [{ _id }] });
+  }
+});
+
 test("!= leaves out documents without a value, as on the SQL databases", { skip }, async () => {
   const { rows: made } = await call({ procedure: "insert", table: "Book", rows: [{ title: "no pages", pages: null }] });
   // createDate fills it in: take it out, as in a document written by something else

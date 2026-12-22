@@ -609,7 +609,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `query` | `table, pageIndex, pageSize, sortOrder?, filter?, search?, joins?, count?` | `{ rows, filteredRowCount, sql, durationMs }` |
 | `export` | `table, sortOrder?, filter?, search?, joins?, limit?` | `{ columns, rows, total, truncated }` (at most 100,000 rows) |
 | `view-sql` | same as `query` | `{ sql }`: the page's SELECT with its values written in; nothing is run (SQL databases) |
-| `insert` | `table, rows[]` | `{ rows }` |
+| `insert` | `table, rows[], existing?` | `{ rows }`. Fails with `RowExists` if a primary key is already in the table, unless `existing` is `"update"` |
 | `update` | `table, updates[{ row (pk), changes, original? }]` | `{ rows }`. With `original` (the changed columns' values as loaded), a row that changed since fails the whole save with an `EditConflict` error. |
 | `delete` | `table, rows[] (pk)` | `{ affected }` |
 | `rows-sql` | `table, rows[] (pk)` | `{ sql, rows }`: `INSERT` statements in the database's dialect (SQL databases only, at most 1,000 rows) |

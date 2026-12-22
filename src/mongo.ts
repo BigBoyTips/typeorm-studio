@@ -16,6 +16,7 @@ import {
   typeName,
   wholeDay,
   assertSaved,
+  RowExists,
 } from "./adapter";
 import { EntityIds } from "./entity-id";
 import { logStudioOperation } from "./insights";
@@ -692,19 +693,29 @@ export class MongoStudioAdapter {
     return entity;
   }
 
-  async insert(table: string, rows: Record<string, unknown>[]) {
+  async insert(table: string, rows: Record<string, unknown>[], existing?: "update") {
     const m = this.meta(table);
     this.assertWritable(m);
     assertSaved(m.columns, rows, "insert", (c) => c.databasePath);
     const repo = this.dataSource.getMongoRepository(m.target);
     const pk = m.primaryColumns[0];
     const out: Record<string, unknown>[] = [];
-    // MongoDB transactions need a replica set and TypeORM does not drive them, so rows are saved one by one.
-    for (const row of rows) {
+    const given = rows.map((row) => {
       const clean = Object.fromEntries(
         Object.entries(row).filter(([k, v]) => v !== undefined && (v !== "" || this.group(this.column(m, k)) === "string")),
       );
       if (pk.isObjectId && clean[pk.databasePath] === "") delete clean[pk.databasePath];
+      return clean;
+    });
+    if (existing !== "update") {
+      const keys = given.filter((r) => (r[pk.databasePath] ?? null) !== null);
+      const ids = keys.map((r) => this.pkValue(m, r));
+      const seen = new Set((await this.collection(m).find({ [pk.databasePath]: { $in: ids } } as never, { projection: { [pk.databasePath]: 1 } }).toArray()).map((d) => String((d as Record<string, unknown>)[pk.databasePath])));
+      const taken = keys.filter((_, i) => seen.has(String(ids[i])) || !seen.add(String(ids[i])));
+      if (taken.length) throw new RowExists(m.name, taken.map((r) => ({ [pk.databasePath]: r[pk.databasePath] })));
+    }
+    // MongoDB transactions need a replica set and TypeORM does not drive them, so rows are saved one by one.
+    for (const clean of given) {
       const entity = this.apply(m, repo.create(), clean);
       const saved = await this.track(`${shellCollection(m.tableName)}.insertOne(${shellStringify(this.typed(m, clean))})`, () => repo.save(entity));
       out.push(await this.reload(m, pk.getEntityValue(saved)));

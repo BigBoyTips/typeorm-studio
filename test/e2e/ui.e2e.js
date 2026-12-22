@@ -1995,6 +1995,27 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.locator("#grid tbody tr.new").count() === 0, "discarded");
   });
 
+  await step("a new row whose key is in the table asks before changing the row there", async () => {
+    await go("#table=tag&view=table&sort=id:asc");
+    const label = await colIndex("label"), id = await colIndex("id");
+    const key = (await cell(0, id).textContent()).trim(), was = (await cell(0, label).textContent()).trim();
+    await page.setInputFiles("#import-file", { name: "tags.csv", mimeType: "text/csv", buffer: Buffer.from(`id,label\n${key},taken\n`) });
+    await page.waitForSelector("#popover.import:not(.hidden)");
+    await page.locator("#popover input[type=checkbox]").check();
+    await page.click("#import-confirm");
+    await page.evaluate(() => { window.asked = []; window.ownConfirm = window.confirm; window.confirm = (m) => { window.asked.push(m); return false; }; });
+    await page.click("#save-btn");
+    await settle(500);
+    const asked = await page.evaluate(() => { window.confirm = window.ownConfirm; return window.asked; });
+    assert(asked.length === 1 && asked[0].includes(`with this key exists already: id ${key}`), asked.join(" | "));
+    assert(await page.locator("#grid tbody tr.new").count() === 1, "Cancel keeps the draft");
+    await page.click("#save-btn");
+    await settle(700);
+    assert((await cell(0, label).textContent()).trim() === "taken", "changed once confirmed");
+    assert((await page.locator(".toast.with-action").count()) === 0, "no Undo, which would delete the row");
+    await page.evaluate(([k, l]) => fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure: "update", table: "Tag", updates: [{ row: { id: k }, changes: { label: l } }] }) }), [key, was]);
+  });
+
   await step("a failing query shows the error in the grid and flags the filter", async () => {
     await go("#table=post&view=table");
     await page.click("#filter-btn");
