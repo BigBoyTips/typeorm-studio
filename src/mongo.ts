@@ -3,6 +3,7 @@ import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
 import {
   FILTER_OPERATORS,
   MAX_PAGE_SIZE,
+  parseBoolean,
   SEARCH_TIMEOUT_MESSAGE,
   SEARCH_TIMEOUT_MS,
   StudioError,
@@ -243,7 +244,7 @@ export class MongoStudioAdapter {
         if (v.trim() === "" || Number.isNaN(n)) throw new StudioError(`"${v}" is not a number (${c.databasePath})`);
         return n;
       }
-      if (g === "boolean") return v === "true" || v === "1";
+      if (g === "boolean") return parseBoolean(v, c.databasePath);
       if (g === "datetime") {
         const d = new Date(v);
         if (Number.isNaN(d.getTime())) throw new StudioError(`"${v}" is not a valid date (${c.databasePath})`);

@@ -76,6 +76,16 @@ All notable changes to this project are listed here. The format follows
   includes it. On SQL databases and MongoDB. Full timestamps and `date` columns
   work as before.
 
+### Fixed
+
+- Boolean values written as `TRUE`/`FALSE` (as Excel and Google Sheets export
+  them), `True`, `yes`/`no`, `on`/`off` or `t`/`f` were all saved as **false**
+  when imported, pasted, sent to the API or used in a filter. Any letter case of
+  true/t/1/yes/y/on and false/f/0/no/n/off is now understood, on SQL databases
+  and MongoDB. Other text is an error ("maybe" is not true or false) instead of
+  a silent false. The grid also shows staged values like these correctly before
+  saving, and Space flips them.
+
 ## [2.2.2] - 2026-12-20
 
 ### Fixed

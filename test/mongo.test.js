@@ -124,6 +124,12 @@ test("a date on a date field means that whole local day", { skip }, async () => 
   assert.equal(await count("=", local(new Date(created.getFullYear(), created.getMonth(), created.getDate() - 1))), 0);
 });
 
+test("boolean text in any spelling; anything else is an error", { skip }, async () => {
+  assert.equal((await q({ filter: g([f("published", "=", "TRUE")]) })).filteredRowCount, 15);
+  assert.equal((await q({ filter: g([f("published", "=", "No")]) })).filteredRowCount, 15);
+  await assert.rejects(q({ filter: g([f("published", "=", "maybe")]) }), /not true or false/);
+});
+
 test("in / is null / ObjectId equality", { skip }, async () => {
   assert.equal((await q({ filter: g([f("pages", "in", "10, 20, 30")]) })).filteredRowCount, 3);
   assert.equal((await q({ filter: g([f("meta", "is null")]) })).filteredRowCount, 29);
