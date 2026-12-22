@@ -2817,6 +2817,8 @@
     $("#sql-run").disabled = true;
     $("#sql-results").classList.add("hidden");
     $("#sql-grid").classList.remove("hidden");
+    $("#sql-plan").classList.add("hidden");
+    $("#sql-grid").classList.remove("hidden");
     try {
       const r = await call("raw", { sql });
       const remember = () => {
@@ -2888,6 +2890,53 @@
     $("#sql-status").textContent = `${plural(r.results.length, r.results[0].statement === null ? "result" : "statement")} · ${r.durationMs} ms${failedAt >= 0 ? ` · stopped at statement ${failedAt + 1}` : ""}${selection ? " · selection" : ""}`;
     $("#sql-export").disabled = !lastResult;
     $("#sql-export").title = lastResult ? "Exports the last result with rows" : "No statement returned rows";
+  }
+  /** Explain: each statement's plan in place of the results. Analyze runs them, in a transaction that is rolled back. */
+  async function explainSql(analyze) {
+    if (!editor) return;
+    const sel = editor.getSelection();
+    const sql = (sel && sel.trim()) || editor.getValue().trim();
+    if (!sql) return;
+    if (analyze && !confirm("Analyze runs each statement to measure it, in a transaction that is rolled back afterwards. Functions it calls can still have effects outside the transaction, such as sequence values. Analyze it?")) return;
+    store.set(draftKey(), editor.getValue());
+    const buttons = ["#sql-explain", "#sql-analyze", "#sql-run"].map((id) => $(id));
+    buttons.forEach((b) => (b.disabled = true));
+    $("#sql-status").textContent = analyze ? "Analyzing…" : "Explaining…";
+    const box = $("#sql-plan");
+    try {
+      const { plans } = await call("sql-explain", { sql, analyze });
+      lastResult = null;
+      $("#sql-export").disabled = true;
+      $("#sql-export").title = "Explain has no rows to export";
+      $("#sql-grid").replaceChildren();
+      $("#sql-grid").classList.add("hidden");
+      $("#sql-empty").classList.add("hidden");
+      const firstLine = (s) => { const t = s.replace(/\s+/g, " ").trim(); return t.length > 160 ? t.slice(0, 160) + "…" : t; };
+      box.replaceChildren(...plans.map((p, i) => el("section", { class: "sql-plan-item" },
+        el("div", { class: "sql-plan-head" }, plans.length > 1 ? el("span", { class: "muted", text: `${i + 1}.` }) : null, el("code", { text: firstLine(p.statement), title: p.statement })),
+        p.error ? el("p", { class: "err sql-plan-err", text: p.error }) : null,
+        p.note ? el("p", { class: "note", text: p.note }) : null,
+        p.text !== null ? el("pre", { class: "sql-plan-text", text: p.text }) : null,
+        p.rows ? (() => {
+          const cols = [...new Set(p.rows.flatMap((x) => Object.keys(x)))];
+          return el("div", { class: "sql-plan-rows" }, el("table", { class: "plain-grid" },
+            el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c })))),
+            el("tbody", {}, p.rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c]))))))));
+        })() : null)));
+      box.classList.remove("hidden");
+      const failed = plans.filter((p) => p.error).length;
+      $("#sql-status").textContent = `${analyze ? "Analyzed" : "Plan of"} ${plural(plans.length, "statement")}${analyze ? ", then rolled back" : ""}${failed ? ` · ${failed} without a plan` : ""}${sel && sel.trim() ? " · selection" : ""}`;
+    } catch (e) {
+      $("#sql-status").textContent = "";
+      box.classList.add("hidden");
+      $("#sql-grid").replaceChildren();
+      const empty = $("#sql-empty");
+      empty.classList.remove("hidden");
+      empty.classList.add("error");
+      empty.replaceChildren(el("div", { class: "err-title" }, ico("err"), "Explain failed"), el("pre", { class: "err-msg", text: e.message }));
+    } finally {
+      buttons.forEach((b) => (b.disabled = false));
+    }
   }
   function exportCsv() {
     if (!lastResult || !lastResult.length) return;
@@ -3623,6 +3672,8 @@
     $("#grid-wrap").addEventListener("scroll", followAnchor, { passive: true });
 
     $("#sql-run").onclick = runSql;
+    $("#sql-explain").onclick = () => explainSql(false);
+    $("#sql-analyze").onclick = () => explainSql(true);
     $("#sql-export").onclick = exportCsv;
     $("#sql-history").onclick = openHistoryMenu;
 
@@ -3675,6 +3726,8 @@
     $("#conn").title = $("#conn").textContent;
     $("#q-reset").classList.toggle("hidden", !!S.meta.readOnly);
     $("#drift-btn").classList.toggle("hidden", S.caps.schemaDiff === false);
+    $("#sql-explain").classList.toggle("hidden", !S.caps.sqlExplain);
+    $("#sql-analyze").classList.toggle("hidden", !S.caps.sqlExplainAnalyze);
     if (isMongo()) {
       $("#sql-empty").replaceChildren("Run a command to see its results here. ", el("kbd", {}, "Ctrl/Cmd"), " + ", el("kbd", {}, "Enter"), " runs it.");
       $("#sql-run").replaceChildren(ico("play"), " Run");

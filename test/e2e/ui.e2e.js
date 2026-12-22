@@ -380,6 +380,26 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(!(await page.locator("#sql-editor .cm-search").count()), "Escape closes the panel");
   });
 
+  await step("SQL view: Explain shows each statement's plan without running it", async () => {
+    assert(await page.isVisible("#sql-explain") && await page.isHidden("#sql-analyze"), "Explain, and no Analyze on SQLite");
+    await page.locator("#sql-editor .cm-content").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type('select title from post where views > 500;\ndelete from "user" where id = 1;\ndrop table tag;');
+    await page.click("#sql-explain");
+    await page.waitForSelector("#sql-plan:not(.hidden) .sql-plan-item");
+    assert((await page.locator(".sql-plan-text").count()) === 2, "two plans");
+    assert(/SCAN|SEARCH/.test(await page.textContent(".sql-plan-text")), await page.textContent(".sql-plan-text"));
+    assert(/Only SELECT/.test(await page.textContent(".sql-plan-err")), "DROP has no plan");
+    assert(/^Plan of 3 statements · 1 without a plan$/.test(await page.textContent("#sql-status")), await page.textContent("#sql-status"));
+    await page.locator("#sql-editor .cm-content").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type('select count(*) as n from "user" where id = 1');
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await settle(600);
+    const n = await page.textContent("#sql-grid tbody td").catch(() => null);
+    assert(await page.isHidden("#sql-plan") && n === "1", `the DELETE didn't run, and results replace the plan: ${n} · ${await page.textContent("#sql-status")}`);
+  });
+
   await step("Queries view shows grouped statements", async () => {
     await openView("queries");
     await settle(800);

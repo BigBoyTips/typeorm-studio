@@ -297,6 +297,12 @@ export type StudioRequest =
   | { procedure: "raw"; sql: string }
   | { procedure: "sql-schema" }
   | { procedure: "sql-lint"; sql: string }
+  | {
+      /** The plan of each statement, never running it, unless `analyze` runs it in a rolled-back transaction. */
+      procedure: "sql-explain";
+      sql: string;
+      analyze?: boolean;
+    }
   | { procedure: "insights"; since?: number; limit?: number; includeStudio?: boolean; reset?: boolean }
   | { procedure: "schema-diff" }
   | { procedure: "migrations" }
@@ -367,4 +373,17 @@ export interface RawResult {
   error: string | null;
   /** Something Studio did after the script, such as rolling back a transaction it left open. */
   note: string | null;
+}
+
+/** One statement's plan from `sql-explain`: as text, as rows (MariaDB), or why there is none. */
+export interface SqlPlan {
+  statement: string;
+  /** Where the statement starts and ends in the text that was sent. */
+  from: number;
+  to: number;
+  text: string | null;
+  rows: Record<string, unknown>[] | null;
+  /** Something to know about the plan, such as why it is estimated though analyzing was asked for. */
+  note: string | null;
+  error: string | null;
 }
