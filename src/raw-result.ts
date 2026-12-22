@@ -224,7 +224,8 @@ export function mssqlTable(set: MssqlRecordset, ds: DataSource): RawTable {
   const time: Read = (v) => {
     if (!(v instanceof Date)) return v;
     const [h, m, s, ms] = utc ? [v.getUTCHours(), v.getUTCMinutes(), v.getUTCSeconds(), v.getUTCMilliseconds()] : [v.getHours(), v.getMinutes(), v.getSeconds(), v.getMilliseconds()];
-    return `${pad(h)}:${pad(m)}:${pad(s)}${ms ? "." + pad(ms, 3) : ""}`;
+    const fraction = (pad(ms, 3) + pad(Math.round(((v as { nanosecondsDelta?: number }).nanosecondsDelta ?? 0) * 1e7), 4)).replace(/0+$/, "");
+    return `${pad(h)}:${pad(m)}:${pad(s)}${fraction && `.${fraction}`}`;
   };
   const reads = set.columns.map(({ type }) => {
     const name = (type as { declaration?: string } | undefined)?.declaration;

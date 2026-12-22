@@ -3750,3 +3750,38 @@ test("a date column takes the day as it is written, and nothing that isn't a who
     await own.destroy();
   }
 });
+
+test("a time with AM or PM, and SQL Server's times with every digit", async () => {
+  for (const options of DB === "mssql" ? [{}, { options: { ...CONNECTIONS.mssql.options, useUTC: true } }] : [{}]) {
+    const own = await new DataSource({ ...CONNECTIONS[DB], ...options, entities: [new EntitySchema({ name: "StudioClock", tableName: "studio_clock", columns: { id: { type: Number, primary: true }, at: { type: "time" } } })], synchronize: true }).initialize();
+    try {
+      const run = createStudioDispatcher(own);
+      const go = async (request) => run({ table: "StudioClock", ...request });
+      const save = async (at) => { const r = await go({ procedure: "insert", rows: [{ id: 1, at }], existing: "update" }); return r.ok ? r.result.rows[0].at.padEnd(8, ":00") : r.error.message; };
+      const find = async (value) => (await go({ procedure: "query", pageIndex: 0, pageSize: 9, sortOrder: [], filter: g([f("at", "=", value)]) })).result.rows.length;
+      for (const [text, want] of [["1:30 PM", "13:30:00"], ["12:15 am", "00:15:00"], ["12:00 p.m.", "12:00:00"], ["11 PM", "23:00:00"], ["9:05:07 AM", "09:05:07"], ["13:30:15", "13:30:15"]]) {
+        assert.equal(await save(text), want, text);
+        assert.equal(await find(text), 1, text);
+      }
+      if (DB !== "mssql") continue;
+      for (const text of ["13:30:15.1234567", "13:30:15.12", "13:30:15.0000001", "23:59:59.9999999"]) {
+        assert.equal(await save(text), text);
+        assert.equal((await own.query("SELECT CONVERT(varchar(16), at, 114) AS t FROM studio_clock"))[0].t, text.padEnd(16, "0"));
+        assert.equal(await find(text), 1, text);
+        const page = { pageIndex: 0, pageSize: 9, sortOrder: [], filter: g([f("at", "=", text)]) };
+        assert.equal((await own.query((await go({ procedure: "view-sql", ...page })).result.sql)).length, 1, text);
+        const raw = (await go({ procedure: "raw", sql: "SELECT at FROM studio_clock" })).result;
+        assert.equal((raw.results?.[0] ?? raw).rows[0].at, text);
+        const { sql } = (await go({ procedure: "rows-sql", rows: [{ id: 1 }] })).result;
+        assert.ok(sql.includes(`N'${text}'`), sql);
+        await own.query("DELETE FROM studio_clock");
+        await own.query(sql);
+        assert.equal(await find(text), 1, text);
+      }
+      for (const text of ["13.30", "25:00", "noon", "13", "-01:00"]) assert.match(await save(text), /is not a valid time \(at\)/);
+    } finally {
+      await own.query("DROP TABLE studio_clock");
+      await own.destroy();
+    }
+  }
+});

@@ -531,6 +531,9 @@ All notable changes to this project are listed here. The format follows
   SQLite: only the first ten characters were kept. The day is now taken as it is written, in any spelling. 05.03.2026
   is March 5, not May 3, and what has no year ("March 5", "1.5", 45000) is refused; it was stored as a day in 2001 or
   in the year 45000.
+- **"1:30 PM" in a `time` column of SQL Server was stored as 01:30**, with the seconds of the moment it was saved, and
+  "13.30" as 13:53. Times with AM and PM are now read on every database, and what isn't a time is refused. SQL Server's
+  times are shown, filtered, saved and copied with every digit: 13:30:15.1234567 was shown as 13:30:15.
 
 ## [2.2.2] - 2026-12-20
 

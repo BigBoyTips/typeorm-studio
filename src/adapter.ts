@@ -332,7 +332,21 @@ function arrayElement(c: ColumnMetadata, text: string): unknown {
 }
 
 /** The moment at which a clock in UTC shows what the server's own clock shows at `d`. */
-const sameClockInUtc = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000);
+const sameClockInUtc = (d: Date) => Object.assign(new Date(d.getTime() - d.getTimezoneOffset() * 60_000), { nanosecondDelta: (d as MssqlTime).nanosecondDelta });
+
+/** SQL Server's driver adds this many seconds to a time: a Date holds no more than milliseconds. */
+type MssqlTime = Date & { nanosecondDelta?: number };
+
+/** A time as text (13:30, 13:30:15.1234567) as SQL Server's driver takes it. */
+function mssqlTime(text: string): MssqlTime | undefined {
+  const m = /^\s*(?:\d{4}-\d{2}-\d{2}[ T])?(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?\s*$/.exec(text);
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59 || Number(m[3] ?? 0) > 59) return undefined;
+  const part = (m[4] ?? "").padEnd(7, "0");
+  return Object.assign(new Date(1970, 0, 1, Number(m[1]), Number(m[2]), Number(m[3] ?? 0), Number(part.slice(0, 3))), { nanosecondDelta: Number(part.slice(3, 7)) / 1e7 });
+}
+
+/** 13:30:15.1200000 as 13:30:15.12, and 13:30:00.0000000 as 13:30:00 */
+const shortTime = (text: string) => text.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
 
 /** Whether a JavaScript number holds this decimal as it is written, 0.10 included. */
 function fitsNumber(text: string): boolean {
@@ -1083,6 +1097,7 @@ export class TypeormStudioAdapter {
     if (this.jsonText(c)) return columnType(c).name === "simple-json" ? ref : this.textCast(ref);
     if (this.exactDecimal(c)) return this.decimalText(c, ref);
     if (columnType(c).name === "hierarchyid" && this.dataSource.options.type === "mssql") return `${ref}.ToString()`;
+    if (columnType(c).name === "time" && this.dataSource.options.type === "mssql") return `CONVERT(VARCHAR(16), ${ref}, 114)`; // with every digit
     const spatial = this.spatial(c);
     if (!spatial) return this.exactInteger(c, ref);
     if (spatial === "wkt") return this.dataSource.options.type === "mssql" ? `${ref}.ToString()` : `ST_AsText(${ref})`;
@@ -1213,7 +1228,7 @@ export class TypeormStudioAdapter {
       if (type === "datetimeoffset") return quote(v.toISOString());
       if (t === "oracle") return `TIMESTAMP '${v.toISOString().replace("T", " ").replace("Z", " +00:00")}'`;
       const at = this.wallClock(v);
-      if (type === "time") return quote(at.slice(at.indexOf("T") + 1));
+      if (type === "time") return quote(shortTime(at.slice(at.indexOf("T") + 1) + String(Math.round(((v as MssqlTime).nanosecondDelta ?? 0) * 1e7)).padStart(4, "0")));
       if (!/postgres|cockroach/.test(t)) return quote(at);
       // with the offset, right for columns with and without a time zone
       const zone = -v.getTimezoneOffset(), two = (n: number) => String(n).padStart(2, "0");
@@ -1466,6 +1481,7 @@ export class TypeormStudioAdapter {
     if (typeof v === "string" && (this.exactDecimal(c) || this.bigInteger(c)) && fitsNumber(v)) v = Number(v);
     if (typeof v === "string" && /^(datetime|timestamp)$/.test(columnType(c).name) && /mysql|mariadb/.test(this.dataSource.options.type)) v = this.mysqlMoment(v);
     if (typeof v === "string" && this.nativeArray(c)) return parsePgArray(v, (x) => arrayElement(c, x), columnType(c).name === "box" ? ";" : ",") ?? v;
+    if (typeof v === "string" && columnType(c).name === "time" && this.dataSource.options.type === "mssql") v = shortTime(v);
     // TypeORM takes the day of a date, and the hour of a time, by the server's clock, whichever the driver used
     if (v instanceof Date && !Number.isNaN(v.getTime()) && this.dataSource.options.type !== "oracle") {
       const { name } = columnType(c);
@@ -1674,9 +1690,13 @@ export class TypeormStudioAdapter {
       }
       // Given text, TypeORM's SQL Server driver adds the current milliseconds to it: 12:34:56 is stored
       // as 12:34:56.203 and never found again. Given a date, it uses its time as it is.
-      if (g === "time" && this.dataSource.options.type === "mssql") {
-        const m = /^\s*(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?\s*$/.exec(v);
-        if (m) return new Date(1970, 0, 1, Number(m[1]), Number(m[2]), Number(m[3] ?? 0), Number((m[4] ?? "").padEnd(3, "0").slice(0, 3)));
+      if (g === "time") {
+        const half = /^\s*(0?[1-9]|1[0-2])((?::\d{2}){0,2}(?:\.\d+)?)\s*([ap])\.?m\.?\s*$/i.exec(v); // 1:30 PM, which not every database reads
+        if (half) v = `${String((Number(half[1]) % 12) + (/p/i.test(half[3]) ? 12 : 0)).padStart(2, "0")}${half[2] || ":00"}`;
+        if (this.dataSource.options.type !== "mssql") return v;
+        const at = mssqlTime(v as string);
+        if (!at) throw new StudioError(`"${v as string}" is not a valid time (${c.databaseName})`);
+        return at;
       }
       // PostgreSQL's point and circle are read as {x, y}, and shown and edited as that
       if (/^(point|circle)$/.test(t) && v.trim().startsWith("{")) {
@@ -2118,9 +2138,9 @@ export class TypeormStudioAdapter {
       const entity = this.toEntity(as, clean, true);
       const exact = this.exactlySaved(as, clean);
       const rounded = exact.some((e) => e.column.isPrimary) || m.primaryColumns.some((c) => (this.exactDecimal(c) || this.bigInteger(c)) && !fitsNumber(String(clean[c.databaseName])));
-      const misread = as.columns.some((c) => c.databaseName in clean && columnType(c).name === "date" && (c.utc || this.driverOffset() !== null));
+      const misread = as.columns.some((c) => c.databaseName in clean && ((columnType(c).name === "date" && (c.utc || this.driverOffset() !== null)) || (columnType(c).name === "time" && this.dataSource.options.type === "mssql")));
       if (existing === "update" && (rounded || misread) && (await this.keyTaken(em, m, clean))) {
-        // save() would look for the rounded key, or compare with another day than the row has
+        // save() would look for the rounded key, or compare with another day than the row has, or leave out a time's fraction
         const key = this.pkOnly(m, clean);
         await this.updateRows(em, m, [{ row: key, changes: Object.fromEntries(Object.entries(clean).filter(([k]) => !(k in key))) }]);
         out.push(key);
@@ -2301,6 +2321,7 @@ export class TypeormStudioAdapter {
       if (t === "oracle") return `TO_CHAR(${/local/.test(name) ? `CAST(${ref} AS TIMESTAMP(9) WITH TIME ZONE)` : ref}, 'YYYY-MM-DD HH24:MI:SS.FF9${/zone/.test(name) ? " TZH:TZM" : ""}')`;
     }
     if (/^jsonb?$/.test(name) && /postgres|cockroach|mysql|mariadb/.test(t)) return this.textCast(ref);
+    if (t === "mssql" && name === "time") return this.readAs(c, ref);
     if (t === "oracle" && name === "date") return `TO_CHAR(${ref}, 'YYYY-MM-DD HH24:MI:SS')`;
     if (t === "oracle" && name === "json") return `JSON_SERIALIZE(${ref} RETURNING CLOB)`;
     if ((t === "mssql" && DECIMAL.test(name)) || (t !== "mssql" && this.exactDecimal(c))) return this.decimalText(c, ref);
@@ -2358,6 +2379,7 @@ export class TypeormStudioAdapter {
       const [srid, wkt] = String(v).split(/;(.*)/s); // see exactText
       return ms ? `${columnType(c).name}::STGeomFromText(${str(wkt)}, ${srid})` : `ST_GeomFromText(${str(wkt)}${srid === "0" ? "" : `, ${srid}`})`;
     }
+    if (ms && typeof v === "string" && columnType(c).name === "time") return str(shortTime(v));
     if (typeof v === "boolean") return pg ? (v ? "TRUE" : "FALSE") : v ? "1" : "0";
     if (typeof v === "number") return Number.isFinite(v) ? String(v) : str(String(v));
     if (typeof v === "bigint") return String(v);

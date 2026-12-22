@@ -3522,8 +3522,8 @@
         const list = s.startsWith("[") ? jsonValue(s) : null;
         return JSON.stringify(Array.isArray(list) ? list.join(",") : s); // as it is stored
       }
-      const clock = c.group === "time" && /mssql/.test(drv) && /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(s);
-      if (clock) return `new Date(1970, 0, 1, ${clock.slice(1).map((x) => Number(x || 0)).join(", ")})`; // SQL Server's driver refuses text
+      const clock = c.group === "time" && /mssql/.test(drv) && /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?$/.exec(s);
+      if (clock) return `new Date(1970, 0, 1, ${clock.slice(1, clock[4] ? 5 : 4).map((x, i) => Number(i === 3 ? x.padEnd(3, "0") : x || 0)).join(", ")})`; // SQL Server's driver refuses text
       return JSON.stringify(String(v));
     };
     const use = (op, inner) => { ops.add(op); return `${op}(${inner})`; };
