@@ -2115,6 +2115,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
       assert(!(await page.locator("#popover").isVisible()), "Download does not open the editor");
       await page.click('#rp-head [aria-label="Next row"]');
       await settle(300);
+      assert(/0x0001020304/.test(await body.textContent()), "short values as hex: " + (await body.textContent()));
       assert(/<binary 5 bytes>/.test(await body.textContent()) && (await body.locator("img").count()) === 0, "not an image: " + (await page.textContent("#rp-head")) + " " + (await body.textContent()));
       const [dl2] = await Promise.all([page.waitForEvent("download"), body.locator(".rp-download").click()]);
       assert(dl2.suggestedFilename() === "post-body.bin", dl2.suggestedFilename());

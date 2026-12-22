@@ -413,8 +413,17 @@
   const isRequired = (c) => !c.nullable && !hasDefault(c);
 
   /* ---------- value display ---------- */
+  /** Whether a value is binary data, as the server sends it. */
+  const isBinary = (v) => !!v && typeof v === "object" && typeof v.$binary === "string";
+  /** Binary data as text that can be typed, pasted and filtered with: hex for keys and other short values. */
+  function binaryText(v) {
+    const bytes = atob(v.$binary);
+    if (bytes.length > 64 || v.subType) return JSON.stringify(v);
+    return "0x" + [...bytes].map((ch) => ch.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+  }
   function asText(v, c) {
     if (v === null || v === undefined) return "";
+    if (isBinary(v) && !(c && c.group === "json")) return binaryText(v);
     if (typeof v === "object") return JSON.stringify(v, null, c && c.group === "json" ? 2 : 0);
     return String(v);
   }
@@ -481,7 +490,10 @@
     if (v === null || v === undefined) return el("span", { class: "null", text: "NULL" });
     const d = asDate(c, v);
     if (d) return el("span", {}, highlight(localStamp(d)));
-    if (v && typeof v === "object" && typeof v.$binary === "string") return el("span", { class: "null", text: `<binary ${atob(v.$binary).length} bytes>` });
+    if (isBinary(v)) {
+      const size = atob(v.$binary).length;
+      return size && size <= 32 && !v.subType ? el("span", {}, highlight(binaryText(v))) : el("span", { class: "null", text: `<binary ${plural(size, "byte")}>` });
+    }
     if ((c && c.group === "boolean") || typeof v === "boolean") return String(isTrue(v));
     const text = typeof v === "object" ? JSON.stringify(v) : String(v);
     return el("span", {}, highlight(text));
@@ -501,7 +513,7 @@
   const jsonValue = (v) => { if (typeof v !== "string") return v; try { return JSON.parse(v); } catch { return v; } };
   function tsvEscape(s) { return /[\t\n"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
   /** One value as spreadsheet text: NULL is empty, objects are JSON. */
-  const cellText = (v) => (v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
+  const cellText = (v) => (v === null || v === undefined ? "" : isBinary(v) ? binaryText(v) : typeof v === "object" ? JSON.stringify(v) : String(v));
   const csvEscape = (s) => (/[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
   /**
    * Spreadsheets run a cell that starts with = + - @ (or a tab / carriage return) as a formula,
@@ -1624,8 +1636,8 @@
   }
 
   /* ---------- cell menu (right-click, Shift+F10 or the menu key) ---------- */
-  /** Values a cell can be filtered on with = and ≠: not dates (precision), JSON, binary or arrays. */
-  const filterableValue = (c, v) => v !== null && v !== undefined && typeof v !== "object" && !c.isArray && !["datetime", "json", "binary"].includes(c.group);
+  /** Values a cell can be filtered on with = and ≠: not dates (precision), JSON, long binary data or arrays. */
+  const filterableValue = (c, v) => isBinary(v) ? c.group === "binary" && binaryText(v).startsWith("0x") : v !== null && v !== undefined && typeof v !== "object" && !c.isArray && !["datetime", "json", "binary"].includes(c.group);
   const filterText = (v) => (v === "" ? "(empty string)" : v.length > 40 ? v.slice(0, 40) + "…" : v);
   function addCellFilter(column, operator, value) {
     if (!confirmDiscard()) return;
@@ -1646,7 +1658,7 @@
         items.push(item("filter", `Only rows where ${c.name} is null`, () => addCellFilter(c.name, "is null")));
         items.push(item("filter", `Only rows where ${c.name} is not null`, () => addCellFilter(c.name, "is not null")));
       } else if (filterableValue(c, v)) {
-        const text = String(v);
+        const text = asText(v, c);
         items.push(item("filter", `Only rows where ${c.name} = ${maskedText(c, v, filterText(text))}`, () => addCellFilter(c.name, "=", text), { "data-act": "filter-eq" }));
         items.push(item("filter", `Exclude ${c.name} = ${maskedText(c, v, filterText(text))}`, () => addCellFilter(c.name, "!=", text), { "data-act": "filter-ne", title: "Rows where it is NULL are left out too" }));
       } else {
@@ -1880,14 +1892,14 @@
     return null;
   }
   /** Binary data in the row preview: its size, a picture when it is an image, and a download. */
-  function binaryValue(c, b64) {
+  function binaryValue(c, b64, short) {
     const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
     const kind = imageType(bytes);
     const size = bytes.length < 1024 ? plural(bytes.length, "byte") : `${(bytes.length / 1024).toFixed(bytes.length < 10240 ? 1 : 0)} KB`;
     const label = el("span", { class: "null", text: `<binary ${size}${kind ? ", " + kind.toUpperCase() + " image" : ""}>` });
     const name = `${T() ? T().tableName + "-" : ""}${c.name}.${kind === "jpeg" ? "jpg" : kind || "bin"}`;
     const save = el("button", { type: "button", class: "btn sm rp-download", onclick: (e) => { e.stopPropagation(); download(name, bytes, kind ? `image/${kind}` : "application/octet-stream"); } }, ico("download"), "Download");
-    if (!kind) return el("span", { class: "v rp-binary" }, label, save);
+    if (!kind) return el("span", { class: "v rp-binary" }, short.classList.contains("null") ? "" : short, label, save);
     const img = el("img", { class: "rp-img", alt: `${c.name} (${kind.toUpperCase()} image)`, src: `data:image/${kind};base64,${b64}` });
     img.addEventListener("load", () => { label.textContent = `<binary ${size}, ${kind.toUpperCase()} ${img.naturalWidth}×${img.naturalHeight}>`; }, { once: true });
     return el("span", { class: "v rp-binary" }, img, label, save);
@@ -1897,7 +1909,7 @@
     const c = gc.col;
     const note = (text) => el("span", { class: "v null", text });
     if (dr.kind === "new" && !(c.name in dr.data)) return note(gc.joined ? "(after saving)" : unsetText(c));
-    if (v && typeof v === "object" && typeof v.$binary === "string") return binaryValue(c, v.$binary);
+    if (isBinary(v)) return binaryValue(c, v.$binary, format(c, v));
     if (masked(c, v)) return maskNote();
     if (v === "") return note("(empty string)");
     const d = asDate(c, v);
@@ -1907,7 +1919,7 @@
       const made = new Date(parseInt(v.slice(0, 8), 16) * 1000);
       return el("span", { class: "v" }, highlight(v), el("span", { class: "null rp-utc", title: "The time in the ObjectId: when it was made", text: `made ${localStamp(made)} (${made.toISOString()})` }));
     }
-    const isJson = v !== null && v !== undefined && !(typeof v === "object" && typeof v.$binary === "string") && (typeof v === "object" || c.group === "json");
+    const isJson = v !== null && v !== undefined && !isBinary(v) && (typeof v === "object" || c.group === "json");
     if (isJson) return el("pre", { class: "v json" }, highlight(typeof v === "string" ? prettyJson(v) : JSON.stringify(v, null, 2)));
     if (c.fk && dr.kind === "row" && v !== null && v !== undefined) {
       const line = el("span", { class: "null rp-utc rp-fk" });
@@ -2769,7 +2781,7 @@
   /** Selected rows become draft rows. Keys, generated and managed columns are left to the database. */
   function duplicateSelected() {
     if (isReadOnly() || !S.selected.size) return;
-    const skip = (c) => c.isPrimary || c.isGenerated || c.isManaged || c.group === "binary";
+    const skip = (c) => c.isPrimary || c.isGenerated || c.isManaged;
     const cols = T().columns.filter((c) => !skip(c));
     const drafts = [...S.selected].sort((a, b) => a - b).map((ri) => {
       const dr = { kind: "row", ri, data: S.rows[ri] };
@@ -3677,8 +3689,6 @@
     const btn = $("#save-btn");
     btn.disabled = true;
     const undo = { table: t.id, revert: [], inserted: [] };
-    // binary values don't round-trip through JSON, so those saves can't be undone
-    const binary = new Set(t.columns.filter((c) => c.group === "binary").map((c) => c.name));
     let undoable = t.primaryKeys.length > 0;
     try {
       if (S.newRows.length) {
@@ -3707,7 +3717,6 @@
           original: Object.fromEntries(Object.keys(changes).map((k) => [k, (json.has(k) ? jsonValue(S.rows[ri][k]) : S.rows[ri][k]) ?? null])),
         }));
         for (const [ri, changes] of S.edits) {
-          if (Object.keys(changes).some((k) => binary.has(k))) undoable = false;
           const old = S.rows[ri];
           undo.revert.push({
             row: Object.fromEntries(t.primaryKeys.map((k) => [k, k in changes ? changes[k] : old[k]])),
@@ -3860,7 +3869,7 @@
   function copyRowLink(dr) {
     navigator.clipboard.writeText(rowLink(dr)).then(() => toast("Copied a link to this row"), () => toast("Clipboard is not available here", true));
   }
-  const eqFilter = (pairs) => ({ kind: "FilterGroup", id: "root", after: "and", filters: pairs.map(([column, value]) => ({ kind: "ColumnFilter", id: uid(), column, operator: "=", value, after: "and" })) });
+  const eqFilter = (pairs) => ({ kind: "FilterGroup", id: "root", after: "and", filters: pairs.map(([column, value]) => ({ kind: "ColumnFilter", id: uid(), column, operator: "=", value: isBinary(value) ? binaryText(value) : value, after: "and" })) });
   const followFk = (c, value) => openTable(c.fk.entity, { filter: eqFilter([[c.fk.column, value]]) });
   /** The table and filter that list a row's related rows. */
   const relationTarget = (r, row) => r.junction

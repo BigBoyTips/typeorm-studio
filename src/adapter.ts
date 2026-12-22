@@ -52,9 +52,12 @@ export function jsonReplacer(_key: string, value: unknown) {
 
 /**
  * The bytes of a binary value as replies send it, `{"$binary": "<base64>"}`, or as its text, which
- * is what an exported file holds. Undefined for anything else.
+ * is what an exported file holds, or as hex digits after `0x`, as short values are shown. Undefined
+ * for anything else.
  */
 export function sentBinary(v: unknown): { data: Buffer; subType: number } | undefined {
+  const hex = typeof v === "string" && /^\s*(?:0x|\\x)((?:[0-9a-f]{2})*)\s*$/i.exec(v);
+  if (hex) return { data: Buffer.from(hex[1], "hex"), subType: 0 };
   if (typeof v === "string" && /^\s*\{\s*"\$binary"/.test(v)) {
     try {
       v = JSON.parse(v);
@@ -1075,6 +1078,8 @@ export class TypeormStudioAdapter {
   private coerceValue(c: ColumnMetadata, v: unknown): unknown {
     if (v === null || v === undefined) return v;
     const { name: t, group: g } = columnType(c);
+    // before anything else: TypeORM takes an object for a foreign key as the related entity, and stores NULL
+    if (g === "binary") return sentBinary(v)?.data ?? v;
     if (typeof v === "string") {
       if (g === "numeric") {
         if (/bigint|int8|decimal|numeric|money/.test(t)) return v.trim();
@@ -1289,7 +1294,7 @@ export class TypeormStudioAdapter {
     const head = `INSERT INTO ${target} (${cols.map((c) => this.esc(c.databaseName)).join(", ")}) VALUES`;
     if (!m.primaryColumns.length) throw new StudioError(`${m.name} has no primary key`);
     for (const row of rows) for (const c of m.primaryColumns) if (!(c.databaseName in row)) throw new StudioError(`Row is missing primary key ${c.databaseName}`);
-    const keyOf = (r: Record<string, unknown>) => JSON.stringify(m.primaryColumns.map((c) => { const v = r[c.databaseName]; return v instanceof Date ? v.toISOString() : String(v); }));
+    const keyOf = (r: Record<string, unknown>) => JSON.stringify(m.primaryColumns.map((c) => { const v = r[c.databaseName]; return v instanceof Date ? v.toISOString() : String((Buffer.isBuffer(v) ? v : sentBinary(v)?.data)?.toString("hex") ?? v); }));
     // One query for a single-column key; a composite key reads row by row.
     const found = new Map<string, Record<string, unknown>>();
     const batches = m.primaryColumns.length === 1 ? [rows] : rows.map((r) => [r]);
