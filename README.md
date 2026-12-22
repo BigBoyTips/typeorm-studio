@@ -116,7 +116,9 @@ was made (the time it carries in its first 4 bytes).
   - text: Enter saves, Shift+Enter adds a new line;
   - number: a single-line field that says as you type when the value isn't a
     number (or isn't a whole number, for integer columns);
-  - JSON: checked as you type;
+  - JSON: checked as you type; **Format** (Shift+Alt+F) indents it without
+    rewriting numbers or escapes, and a save that fails puts the caret where
+    the JSON goes wrong;
   - true/false and enum: a pick list;
   - dates: a picker that edits in local time (or UTC, see below), with **Now**;
   - foreign keys: the rows of the referenced table, each with its key and name
