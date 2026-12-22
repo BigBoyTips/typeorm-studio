@@ -58,8 +58,11 @@ was made (the time it carries in its first 4 bytes).
   views of the open table and common actions (insert row, refresh, fit
   columns, table info, dark theme). The closest name comes first.
 - **Sidebar**: a schema picker (each schema with its number of tables) and a
-  searchable table list with each table's row count. The pin next to a table keeps it at the top of the
-  list (remembered per database in this browser). You can collapse and resize it. The **⋯** button at the top switches between the Studio views
+  searchable table list with each table's row count (in the search box **Enter**
+  opens the first match and **↓** moves into the list; arrows, Home and End move
+  between tables). The pin next to a table keeps it at the top of the list
+  (remembered per database in this browser). You can collapse and resize it. The
+  **⋯** button at the top switches between the Studio views
   (Tables, Visualizer, Objects, Console, SQL, Queries). The sun or moon button at the
   bottom switches between the light and dark theme, and **Compact rows** in the
   **⋯** menu makes the grid's rows shorter (30 px instead of 40) to fit more on screen.
