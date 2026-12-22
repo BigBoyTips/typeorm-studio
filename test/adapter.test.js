@@ -3222,3 +3222,12 @@ test("long text is read in one pass", async () => {
   await call({ procedure: "sql-lint", sql: "create ".repeat(n / 10) }).catch(() => {});
   assert.ok(Date.now() - began < 8000, `took ${Date.now() - began} ms`);
 });
+
+test("sql-lint marks the name that is wrong, not the whole statement", async () => {
+  const marked = async (sql) => (await call({ procedure: "sql-lint", sql })).diagnostics.map((d) => sql.slice(d.from, d.to));
+  assert.deepEqual(await marked("SELECT title, nope FROM book"), ["nope"]);
+  assert.deepEqual(await marked("SELECT 1 AS x;\nSELECT 'nope' AS a, 2 AS nopes, b.nope FROM book b -- nope"), [DB === "mssql" ? "nope" : "b.nope"], "not in a string, a comment or a longer name");
+  const [table] = await marked("SELECT * FROM no_such_table WHERE 1 = 1");
+  assert.equal(table, "no_such_table");
+  if (DB !== "postgres") assert.deepEqual(await marked("SELECT 1 AS a, no_such_function(1) AS b"), ["no_such_function"]);
+});

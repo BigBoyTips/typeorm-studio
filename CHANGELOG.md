@@ -478,6 +478,8 @@ All notable changes to this project are listed here. The format follows
 - **CockroachDB was checked and fixed.** `bytes` columns are binary, and no longer saved as the text shown. Geometry is
   GeoJSON that can be edited and filtered, "is one of" works on lists, the sidebar has its row counts, and "Explain
   analyze" runs.
+- The SQL view underlines the column, table or function that doesn't exist. On MySQL, MariaDB and SQLite it underlined
+  the whole statement.
 
 ## [2.2.2] - 2026-12-20
 

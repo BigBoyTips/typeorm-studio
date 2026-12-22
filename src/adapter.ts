@@ -2341,7 +2341,7 @@ export class TypeormStudioAdapter {
         } catch (e) {
           // Postgres can't type a placeholder with nothing around it (SELECT :a): not the person's mistake
           if (params.length && /could not determine data type of (parameter|placeholder)/i.test((e as Error).message)) continue;
-          diagnostics.push(lintDiagnostic(sql, stmt, e));
+          diagnostics.push(lintDiagnostic(sql, stmt, e, t));
         }
       }
     } finally {
@@ -2543,10 +2543,23 @@ function definesRoutine(sql: string, driver: string): boolean {
   });
 }
 
+/** Where `word` first stands by itself between two offsets, quoted or not, but not in a string or comment; or -1. */
+function wordAt(sql: string, word: string, from: number, to: number, driver: string): number {
+  const isWord = (at: number) => sql.slice(at, at + word.length).toLowerCase() === word.toLowerCase();
+  const inName = (ch: string | undefined) => ch !== undefined && /[\w$]/.test(ch);
+  for (let i = from; i < to; ) {
+    if (isWord(i) && !inName(sql[i - 1]) && !inName(sql[i + word.length])) return i;
+    const closing = { '"': '"', "`": "`", "[": "]" }[sql[i]];
+    if (closing && isWord(i + 1) && sql[i + 1 + word.length] === closing) return i + 1;
+    i = Math.max(skipToken(sql, i, driver), i + 1);
+  }
+  return -1;
+}
+
 /** Map a database error to an editor range: by character position, line number, or the token it names. */
-function lintDiagnostic(sql: string, stmt: { text: string; from: number; to: number; leading: number }, e: unknown) {
+function lintDiagnostic(sql: string, stmt: { text: string; from: number; to: number; leading: number }, e: unknown, driver: string) {
   const err = e as Error & { position?: string; lineNumber?: number; driverError?: { position?: string; lineNumber?: number } };
-  const message = err.message.replace(/^SQLITE_ERROR: /, "");
+  const message = err.message.replace(/^(SQLITE_ERROR|SqliteError): /, "");
   const start = stmt.from + stmt.leading;
   let from = stmt.from;
   let to = stmt.to;
@@ -2572,11 +2585,24 @@ function lintDiagnostic(sql: string, stmt: { text: string; from: number; to: num
   const near = /near "([^"]+)"|near '([^']+)|object name '([^']+)'|column name '([^']+)'/.exec(message);
   const token = near?.[1] ?? near?.[2] ?? near?.[3] ?? near?.[4];
   if (token) {
-    const at = sql.indexOf(token.split("\n")[0], searchFrom);
+    const first = token.split("\n")[0];
+    const word = wordAt(sql, first, searchFrom, stmt.to, driver);
+    const at = word >= 0 ? word : sql.indexOf(first, searchFrom);
     if (at >= 0 && at < stmt.to) {
       from = at;
       to = at + Math.max(1, Math.min(token.length, 40));
     }
+    return { from, to, message, severity: "error" as const };
+  }
+  // the others name what they don't know: a column, a table (MySQL adds its database) or a function
+  const unknown = [
+    /^no such (?:column|table|function): "?([^"\s]+)/, /^Unknown column '([^']+)'/, /^Table '(?:[^'.]+\.)?([^']+)' doesn't exist/,
+    /^FUNCTION (?:[^\s.]+\.)?(\S+) does not exist/, /^'([^']+)' is not a recognized/, /^(?:column|relation) "([^"]+)" does not exist/, /^unknown function: ([^\s()]+)/,
+  ].map((re) => re.exec(message)?.[1]).find(Boolean);
+  if (unknown) {
+    // as a word of its own, outside strings and comments: "id" isn't in "valid"
+    const at = wordAt(sql, unknown, from, to, driver);
+    if (at >= 0) return { from: at, to: at + unknown.length, message, severity: "error" as const };
   }
   return { from, to, message, severity: "error" as const };
 }
