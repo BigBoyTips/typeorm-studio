@@ -1024,7 +1024,7 @@ export class TypeormStudioAdapter {
     });
     if (this.dataSource.options.type !== "mssql") return [...lists, ...documents];
     return m.columns.flatMap((c, i) => {
-      if (!(c.databaseName in values) || !this.exactDecimal(c) || c.isPrimary) return [];
+      if (!(c.databaseName in values) || !this.exactDecimal(c)) return [];
       const v = this.persist(c, this.coerce(c, values[c.databaseName]));
       const text = typeof v === "number" || typeof v === "string" ? String(v).trim() : "";
       if (!/^[-+]?(\d+(\.\d*)?|\.\d+)$/.test(text)) return [];
@@ -1863,7 +1863,7 @@ export class TypeormStudioAdapter {
       const v = this.coerce(c, row[c.databaseName]);
       const span = this.millisecond(c, v);
       params[`pk${i}`] = this.persist(c, span ? span.start : v);
-      if (!span) return this.dataSource.options.type === "oracle" ? this.comparison({ col: c, ref: ref(c) }, "=", `pk${i}`) : `${ref(c)} = :pk${i}`;
+      if (!span) return this.dataSource.options.type === "oracle" || this.singleFloat(c) ? this.comparison({ col: c, ref: ref(c) }, "=", `pk${i}`) : `${ref(c)} = :pk${i}`;
       params[`pk${i}end`] = this.persist(c, span.end);
       return `${ref(c)} >= :pk${i} AND ${ref(c)} < :pk${i}end`;
     });
@@ -2002,19 +2002,27 @@ export class TypeormStudioAdapter {
       }
       const entity = this.toEntity(as, clean, true);
       const exact = this.exactlySaved(as, clean);
-      for (const e of exact) this.setValue(entity, e.column, e.near);
+      if (existing === "update" && exact.some((e) => e.column.isPrimary) && (await this.keyTaken(em, m, clean))) {
+        // save() would look for the rounded key
+        const key = this.pkOnly(m, clean);
+        await this.updateRows(em, m, [{ row: key, changes: Object.fromEntries(Object.entries(clean).filter(([k]) => !(k in key))) }]);
+        out.push(key);
+        continue;
+      }
+      const params: ObjectLiteral = Object.assign({}, ...exact.map((e) => e.params));
+      const junction = m.tableType === "junction";
+      for (const e of exact) this.setValue(entity, e.column, junction ? () => e.sql : e.near);
       // A many-to-many junction's columns are virtual relation columns, which repo.create()
       // drops, so the row would be inserted as NULLs; insert its values as they are.
-      const saved = m.tableType === "junction" ? (await em.createQueryBuilder().insert().into(m.target).values(entity).execute(), entity) : await repo.save(repo.create(entity));
+      const saved = junction ? (await em.createQueryBuilder().insert().into(m.target).values(entity).setParameters(params).execute(), entity) : await repo.save(repo.create(entity));
       const pkRow: Record<string, unknown> = {};
       for (const c of m.primaryColumns) {
         const v = c.getEntityValue(saved);
         pkRow[c.databaseName] = v;
       }
       // by table name, so that this isn't one more version of the row
-      if (exact.length) {
-        await this.writeColumns(em, m, pkRow, exact.map((e) => ({ column: e.column, sql: e.sql })), Object.assign({}, ...exact.map((e) => e.params)));
-      }
+      if (exact.length && !junction) await this.writeColumns(em, m, pkRow, exact.map((e) => ({ column: e.column, sql: e.sql })), params);
+      for (const { column: c } of exact) if (c.isPrimary) pkRow[c.databaseName] = clean[c.databaseName];
       out.push(pkRow);
     }
     if (taken.length) throw new RowExists(m.name, taken);
@@ -2124,8 +2132,8 @@ export class TypeormStudioAdapter {
     if (!m.primaryColumns.length) throw new StudioError(`${m.name} has no primary key`);
     for (const row of rows) for (const c of m.primaryColumns) if (!(c.databaseName in row)) throw new StudioError(`Row is missing primary key ${c.databaseName}`);
     const keyOf = (r: Record<string, unknown>) => JSON.stringify(m.primaryColumns.map((c) => { const v = r[c.databaseName]; return v instanceof Date ? v.toISOString() : String((v instanceof Uint8Array ? Buffer.from(v) : sentBinary(v)?.data)?.toString("hex") ?? v); }));
-    // One query for a single-column key; a composite key, or one with a moment in it, reads row by row.
-    const single = m.primaryColumns.length === 1 && columnType(m.primaryColumns[0]).group !== "datetime";
+    // One query for a single-column key; a composite key, or one with a moment or a FLOAT in it, reads row by row.
+    const single = m.primaryColumns.length === 1 && columnType(m.primaryColumns[0]).group !== "datetime" && !this.singleFloat(m.primaryColumns[0]);
     const found = new Map<string, Record<string, unknown>>();
     const batches = single ? [rows] : rows.map((r) => [r]);
     for (const batch of batches) {

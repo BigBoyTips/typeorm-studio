@@ -502,6 +502,8 @@ All notable changes to this project are listed here. The format follows
   own, such as a `tenantId` that several keys share, was emptied when the rest of the key was saved with it.
 - Foreign keys of several columns: opening the referenced row, its name on hover and the list to pick from go by the
   whole key, picking a row fills in each column, sample rows take them from one row, and the diagram has one line.
+- SQL Server: a new row whose key is a `decimal` of more than 15 digits, or a key changed to one, was stored with the
+  last digits rounded. MySQL and MariaDB: rows with a `float` key can be edited.
 
 ## [2.2.2] - 2026-12-20
 

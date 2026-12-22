@@ -3467,3 +3467,40 @@ test("keys that share a column (a tenant) are saved whole, alone and together", 
     await own.destroy();
   }
 });
+
+test("a decimal key of more digits than a number holds is stored as typed, also in junction tables", { skip: DB === "sqlite" && "SQLite has no such type" }, async () => {
+  const Tag = new EntitySchema({ name: "StudioBigTag", tableName: "studio_big_tag", columns: { id: { type: Number, primary: true } } });
+  const Doc = new EntitySchema({
+    name: "StudioBig",
+    tableName: "studio_big",
+    columns: { nr: { type: "decimal", precision: 18, scale: 0, primary: true }, qty: { type: Number, nullable: true } },
+    relations: { tags: { type: "many-to-many", target: "StudioBigTag", joinTable: { name: "studio_big_tags" } } },
+  });
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [Tag, Doc], synchronize: true });
+  await own.initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const rows = async (request) => {
+      const r = await run(request);
+      assert.equal(r.ok, true, r.error?.message);
+      return r.result.rows;
+    };
+    const all = (table) => rows({ procedure: "query", table, pageIndex: 0, pageSize: 9, sortOrder: [] });
+    const [a, b, c] = ["123456789012345678", "123456789012345679", "123456789012345671"];
+    assert.deepEqual(await rows({ procedure: "insert", table: "StudioBig", rows: [{ nr: a, qty: "1" }, { nr: b, qty: "2" }] }), [{ nr: a, qty: 1 }, { nr: b, qty: 2 }]);
+    const taken = await run({ procedure: "insert", table: "StudioBig", rows: [{ nr: a }] });
+    assert.match(taken.error.message, /exists already/);
+    assert.deepEqual(await rows({ procedure: "insert", table: "StudioBig", rows: [{ nr: a, qty: "5" }], existing: "update" }), [{ nr: a, qty: 5 }]);
+    assert.deepEqual(await rows({ procedure: "update", table: "StudioBig", updates: [{ row: { nr: b }, changes: { nr: c } }] }), [{ nr: c, qty: 2 }]);
+    assert.deepEqual(await all("StudioBig"), [{ nr: c, qty: 2 }, { nr: a, qty: 5 }]);
+    await own.getRepository("StudioBigTag").insert({ id: 1 });
+    const { tables } = (await run({ procedure: "introspect" })).result;
+    const junction = tables.find((t) => t.kind === "junction");
+    const link = Object.fromEntries(junction.columns.map((x) => [x.name, x.fk.entity === "StudioBig" ? a : 1]));
+    assert.deepEqual(await rows({ procedure: "insert", table: junction.id, rows: [link] }), [link]);
+    assert.deepEqual(await all(junction.id), [link]);
+  } finally {
+    for (const t of ["studio_big_tags", "studio_big", "studio_big_tag"]) await own.query(`DROP TABLE ${t}`);
+    await own.destroy();
+  }
+});
