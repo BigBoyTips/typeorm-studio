@@ -21,7 +21,8 @@ import type {
   StudioTable,
 } from "./types";
 import { logStudioOperation } from "./insights";
-import { codeOnly, hasCode, skipToken, splitStatements } from "./sql-text";
+import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
+import { endSession, mssqlSession } from "./session";
 import { mssqlTable, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
@@ -1477,8 +1478,8 @@ export class TypeormStudioAdapter {
     // a missing value is reported before anything runs, not halfway through a script
     if (params) bindNamedParameters(sql, params, t);
     if (t === "mssql") return this.mssqlRaw(sql, params);
-    // A MySQL routine's body holds statements of its own: such text goes as written.
-    const parts = /mysql|mariadb/.test(t) && definesRoutine(sql, t) ? [] : splitStatements(sql, t).filter((s) => hasCode(s.text, t));
+    // A MySQL routine's body holds statements of its own: without DELIMITER lines, such text goes as written.
+    const parts = /mysql|mariadb/.test(t) && !hasDelimiter(sql) && definesRoutine(sql, t) ? [] : splitStatements(sql, t).filter((s) => hasCode(s.text, t));
     const statements = parts.length ? parts : [{ text: sql, from: 0, to: sql.length, leading: 0 }];
     const runner = this.dataSource.createQueryRunner();
     const results: RawStatementResult[] = [];
@@ -1502,6 +1503,7 @@ export class TypeormStudioAdapter {
       }
     } finally {
       note = await this.endOpenTransaction(runner, sql).catch(() => null);
+      await endSession(this.dataSource, runner);
       await runner.release().catch(() => undefined);
     }
     const last = results[results.length - 1];
@@ -1517,32 +1519,51 @@ export class TypeormStudioAdapter {
     };
   }
 
-  /** SQL Server: the text as one batch, with every result set. TypeORM's query() returns only the first. */
+  /**
+   * SQL Server: the script's batches (`GO` lines end them), each with every result set. TypeORM's
+   * query() returns only the first, and its pool may give each batch another connection.
+   */
   private async mssqlRaw(sql: string, params?: Record<string, unknown>): Promise<RawResult> {
-    type Result = { recordsets?: MssqlRecordset[]; rowsAffected?: number[] };
-    const driver = this.dataSource.driver as unknown as { mssql: { Request: new (pool: unknown) => { arrayRowMode?: boolean; input(name: string, value: unknown): unknown; query(sql: string): Promise<Result> } }; master: unknown };
     const started = Date.now();
-    let r: Result;
+    const found = splitBatches(sql);
+    const batches = found.length ? found : [{ text: sql, from: 0, to: sql.length, leading: 0, times: 1 }];
+    const runs = batches.reduce((n, b) => n + b.times, 0);
+    if (runs > MAX_BATCH_RUNS) throw new StudioError(`This script runs ${runs} batches, counting GO with a number. Studio runs at most ${MAX_BATCH_RUNS}.`);
+    if (!runs) throw new StudioError("Nothing to run: every batch ends with GO 0");
+    const session = await mssqlSession<{ recordsets?: MssqlRecordset[]; rowsAffected?: number[] }>(this.dataSource);
+    const results: RawStatementResult[] = [];
+    let note: string | null = null;
     try {
-      const request = new driver.mssql.Request(driver.master);
-      request.arrayRowMode = true; // rows by position: two columns can have one name
-      const [text, values] = params ? bindNamedParameters(sql, params, "mssql") : [sql, []];
-      values.forEach((v, i) => request.input(String(i), v)); // @0, @1, …
-      r = await request.query(text);
-      logStudioOperation(sql, Date.now() - started, null);
-    } catch (e) {
-      logStudioOperation(sql, Date.now() - started, (e as Error).message);
-      throw new StudioError((e as Error).message, sql);
+      for (const b of batches.flatMap((x) => Array.from({ length: x.times }, () => x))) {
+        // one batch is the script: its results aren't of one statement
+        const base = runs === 1 ? { statement: null, from: null, to: null } : { statement: b.text, from: b.from + b.leading, to: b.to };
+        const t0 = Date.now();
+        try {
+          const request = session.request();
+          request.arrayRowMode = true; // rows by position: two columns can have one name
+          const [text, values] = params ? bindNamedParameters(b.text, params, "mssql") : [b.text, []];
+          values.forEach((v, i) => request.input(String(i), v)); // @0, @1, …
+          const r = await (values.length ? request.query(text) : request.batch(text));
+          const durationMs = Date.now() - t0;
+          logStudioOperation(b.text, durationMs, null);
+          const sets = r.recordsets ?? [];
+          if (sets.length) for (const set of sets) results.push({ ...base, ...mssqlTable(set, this.dataSource), durationMs, error: null });
+          else results.push({ ...base, columns: [], rows: [], rowCount: (r.rowsAffected ?? []).reduce((n, x) => n + x, 0), durationMs, error: null });
+        } catch (e) {
+          const message = mssqlMessage(e);
+          logStudioOperation(b.text, Date.now() - t0, message);
+          if (runs === 1) throw new StudioError(message, sql);
+          results.push({ ...base, columns: [], rows: [], rowCount: 0, durationMs: Date.now() - t0, error: message });
+          break;
+        }
+      }
+      const open = (await session.request().batch("SELECT @@TRANCOUNT AS n").catch(() => null))?.recordsets?.[0]?.[0] as { n?: number } | undefined;
+      if (open?.n) note = LEFT_OPEN; // it ends with the session
+    } finally {
+      await session.close();
     }
-    const durationMs = Date.now() - started;
-    const affected = (r.rowsAffected ?? []).reduce((n, x) => n + x, 0);
-    const sets = r.recordsets ?? [];
-    const blank = { statement: null, from: null, to: null, durationMs, error: null };
-    const results: RawStatementResult[] = sets.length
-      ? sets.map((set) => ({ ...blank, ...mssqlTable(set, this.dataSource) }))
-      : [{ ...blank, columns: [], rows: [], rowCount: affected }];
     const last = results[results.length - 1];
-    return { columns: last.columns, rows: last.rows, rowCount: last.rowCount, durationMs, results, error: null, note: null };
+    return { columns: last.columns, rows: last.rows, rowCount: last.rowCount, durationMs: Date.now() - started, results, error: last.error, note };
   }
 
   /**
@@ -1552,7 +1573,6 @@ export class TypeormStudioAdapter {
    */
   private async endOpenTransaction(runner: QueryRunner, sql: string): Promise<string | null> {
     const t = this.dataSource.options.type;
-    const said = "The script left a transaction open, so Studio rolled it back.";
     if (/postgres|cockroach/.test(t)) {
       // inside a transaction block now() is when it began; on its own a statement is its own transaction
       const open = await runner.query("SELECT now() <> statement_timestamp() AS open").then(
@@ -1561,14 +1581,14 @@ export class TypeormStudioAdapter {
       );
       if (!open) return null;
       await runner.query("ROLLBACK");
-      return said;
+      return LEFT_OPEN;
     }
     if (/sqlite|sqljs/.test(t)) {
       // one connection, kept by the driver
       const conn = (this.dataSource.driver as unknown as { databaseConnection?: { inTransaction?: boolean } }).databaseConnection;
       if (!conn?.inTransaction || runner.isTransactionActive) return null;
       await runner.query("ROLLBACK");
-      return said;
+      return LEFT_OPEN;
     }
     if (/mysql|mariadb/.test(t)) {
       if (!/\b(begin|start\s+transaction|autocommit|xa)\b/i.test(sql)) return null;
@@ -1576,8 +1596,7 @@ export class TypeormStudioAdapter {
       const ok = (await runner.query("DO 0").catch(() => null)) as { serverStatus?: number } | null;
       const open = typeof ok?.serverStatus === "number" ? (ok.serverStatus & 1) === 1 : true;
       await runner.query("ROLLBACK");
-      await runner.query("SET autocommit = 1");
-      return open ? said : null;
+      return open ? LEFT_OPEN : null;
     }
     return null;
   }
@@ -1830,25 +1849,17 @@ export class TypeormStudioAdapter {
    * transaction that is rolled back, as a second safeguard.
    */
   private async mssqlPlanner() {
-    type MssqlRequest = { batch(sql: string): Promise<{ recordsets?: Record<string, unknown>[][] }> };
-    type MssqlLib = {
-      ConnectionPool: new (config: object) => { connect(): Promise<unknown>; close(): Promise<unknown> };
-      Transaction: new (pool: unknown) => { begin(): Promise<unknown>; rollback(): Promise<unknown> };
-      Request: new (tx: unknown) => MssqlRequest;
-    };
-    const driver = this.dataSource.driver as unknown as { mssql: MssqlLib; master: { config: object } };
-    const pool = new driver.mssql.ConnectionPool({ ...driver.master.config, pool: { min: 0, max: 1 } });
-    await pool.connect();
+    const session = await mssqlSession<{ recordsets?: Record<string, unknown>[][] }>(this.dataSource);
     return {
       plan: async (text: string) => {
-        const tx = new driver.mssql.Transaction(pool);
+        const tx = session.transaction();
         await tx.begin();
         try {
-          await new driver.mssql.Request(tx).batch("SET SHOWPLAN_XML ON");
+          await session.request(tx).batch("SET SHOWPLAN_XML ON");
           try {
-            await new driver.mssql.Request(tx).batch(text);
+            await session.request(tx).batch(text);
           } finally {
-            await new driver.mssql.Request(tx).batch("SET SHOWPLAN_XML OFF").catch(() => undefined);
+            await session.request(tx).batch("SET SHOWPLAN_XML OFF").catch(() => undefined);
           }
         } finally {
           await tx.rollback().catch(() => undefined);
@@ -1856,25 +1867,36 @@ export class TypeormStudioAdapter {
       },
       /** The estimated plan as text (SHOWPLAN_TEXT): one line per operator, indented by depth. */
       showPlan: async (text: string) => {
-        const tx = new driver.mssql.Transaction(pool);
+        const tx = session.transaction();
         await tx.begin();
         try {
-          await new driver.mssql.Request(tx).batch("SET SHOWPLAN_TEXT ON");
+          await session.request(tx).batch("SET SHOWPLAN_TEXT ON");
           try {
-            const r = await new driver.mssql.Request(tx).batch(text);
+            const r = await session.request(tx).batch(text);
             // the first set repeats the statement, the others hold its plan
             const sets = (r.recordsets ?? []).slice(1);
             return sets.flatMap((set) => set.map((row) => String(row.StmtText ?? "").replace(/\s+$/, ""))).join("\n");
           } finally {
-            await new driver.mssql.Request(tx).batch("SET SHOWPLAN_TEXT OFF").catch(() => undefined);
+            await session.request(tx).batch("SET SHOWPLAN_TEXT OFF").catch(() => undefined);
           }
         } finally {
           await tx.rollback().catch(() => undefined);
         }
       },
-      close: () => pool.close().catch(() => undefined),
+      close: session.close,
     };
   }
+}
+
+const LEFT_OPEN = "The script left a transaction open, so Studio rolled it back.";
+
+/** Most batches one SQL Server script runs. */
+const MAX_BATCH_RUNS = 1000;
+
+/** SQL Server often says what is wrong in an error before the last one ("See previous errors."). */
+function mssqlMessage(e: unknown): string {
+  const err = e as Error & { precedingErrors?: Error[] };
+  return [...new Set([...(err.precedingErrors ?? []), err].map((x) => x.message))].join("\n");
 }
 
 /** Most statements one Explain takes. */

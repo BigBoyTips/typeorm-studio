@@ -5205,34 +5205,52 @@
     }
     return out;
   }
-  /** Whether a semicolon after this text belongs to the statement: in an SQLite trigger or a PostgreSQL BEGIN ATOMIC body. */
-  function insideBody(text) {
-    if (!/^\s*(?:create|--|\/\*)/i.test(text)) return false;
-    const code = sqlCode(text);
-    const body = /sqlite|sqljs/.test(S.meta.driver) ? /^\s*create\s+(temp(orary)?\s+)?trigger\b/i.test(code) && /\bbegin\b/i.test(code)
-      : /postgres|cockroach/.test(S.meta.driver) && /^\s*create\b[\s\S]*\bbegin\s+atomic\b/i.test(code);
+  /** Whether a semicolon after this text belongs to the statement: it is in the body of a routine or trigger. */
+  function insideSqlBody(text) {
+    if (!/^\s*(create|alter|--|\/\*)/i.test(text)) return false;
+    const code = sqlCode(text), driver = S.meta.driver;
+    if (driver === "mssql") return /^\s*(create|alter)\s+(or\s+alter\s+)?(proc|procedure|function|trigger)\b/i.test(code);
+    const body = /sqlite|sqljs/.test(driver) ? /^\s*create\s+(temp(orary)?\s+)?trigger\b/i.test(code) && /\bbegin\b/i.test(code)
+      : /postgres|cockroach/.test(driver) && /^\s*create\b[\s\S]*\bbegin\s+atomic\b/i.test(code);
     return body && !/(;|\batomic|\bbegin)\s*end\s*$/i.test(code);
   }
   /**
-   * The statement around offset `at`: the text between the semicolons on either side, skipping
-   * those inside quotes, quoted names, comments and Postgres $tag$ bodies. A cursor after the last
+   * The statements of a script as { from, to }, split like the server does (splitStatements): at
+   * semicolons, GO lines on SQL Server, and what a DELIMITER line says on MySQL.
+   */
+  function sqlPieces(sql) {
+    const ms = S.meta.driver === "mssql", my = /mysql|mariadb/.test(S.meta.driver);
+    const out = [];
+    let start = 0, delimiter = ";";
+    const push = (end, next) => { out.push({ from: start, to: end }); start = next; };
+    for (let i = 0; i < sql.length;) {
+      if (i === 0 || sql[i - 1] === "\n") {
+        const line = sql.slice(i, i + 200);
+        const go = ms && /^[ \t]*go(?:[ \t]+(\d+))?[ \t]*;?[ \t]*(?:--[^\n]*)?(?:\r?\n|$)/i.exec(line);
+        const change = my && /^[ \t]*delimiter[ \t]+(\S+)[^\n]*(?:\n|$)/i.exec(line);
+        if (go) push(i, i + go[0].length);
+        else if (change && !sqlCode(sql.slice(start, i)).trim()) { delimiter = change[1]; start = i + change[0].length; }
+        if (start > i) { i = start; continue; }
+      }
+      if (delimiter !== ";" && sql.startsWith(delimiter, i)) { push(i, i + delimiter.length); i = start; continue; }
+      const end = skipSqlToken(sql, i);
+      if (end === i && sql[i] === ";" && delimiter === ";" && !insideSqlBody(sql.slice(start, i))) push(i, i + 1);
+      i = Math.max(end, i + 1);
+    }
+    push(sql.length, sql.length);
+    return out;
+  }
+  /**
+   * The statement around offset `at`. A cursor after the last
    * semicolon (on a blank line or a comment) means the statement before it.
    * Returns { from, to } trimmed to the statement, or null.
    */
   function statementAt(text, at) {
-    const cuts = [];
-    for (let i = 0; i < text.length;) {
-      const end = skipSqlToken(text, i);
-      if (end === i && text[i] === ";" && !insideBody(text.slice(cuts.length ? cuts[cuts.length - 1] + 1 : 0, i))) cuts.push(i);
-      i = Math.max(end, i + 1);
-    }
-    const bounds = [-1, ...cuts, text.length];
-    const pieces = [];
-    for (let k = 0; k + 1 < bounds.length; k++) pieces.push({ from: bounds[k] + 1, to: bounds[k + 1] });
+    const pieces = sqlPieces(text);
     const meaningful = (p) => sqlCode(text.slice(p.from, p.to)).trim() !== "";
     // the piece holding the cursor; a cursor right after a semicolon, with nothing more on its
     // line, belongs to the statement that semicolon ends
-    let k = pieces.findIndex((p) => at >= p.from && at <= p.to);
+    let k = pieces.findIndex((p) => at <= p.to); // on a GO or DELIMITER line: the next one
     if (k > 0 && at === pieces[k].from && /^[ \t]*(\r?\n|$)/.test(text.slice(at))) k--;
     while (k > 0 && !meaningful(pieces[k])) k--;
     if (k < 0 || !meaningful(pieces[k])) return null;
