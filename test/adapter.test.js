@@ -181,6 +181,17 @@ test("junction tables of many-to-many relations take inserts and deletes", async
   await ds.getRepository("Genre").delete(genres.map((x) => x.id));
 });
 
+test("simple-json columns sort and compare (ntext on SQL Server)", async () => {
+  await ds.getRepository("Author").update({ id: 2 }, { meta: { z: 1 } });
+  const sorted = await call({ procedure: "query", table: "Author", pageIndex: 0, pageSize: 50, sortOrder: [{ column: "meta", direction: "desc" }] });
+  assert.ok(sorted.rows.length >= 2);
+  const eq = await call({ procedure: "query", table: "Author", pageIndex: 0, pageSize: 50, filter: g([f("meta", "=", '{"z":1}')]) });
+  assert.deepEqual(eq.rows.map((r) => r.id), [2]);
+  const inList = await call({ procedure: "query", table: "Author", pageIndex: 0, pageSize: 50, filter: g([f("meta", "in", ['{"z":1}'])]) });
+  assert.deepEqual(inList.rows.map((r) => r.id), [2]);
+  await ds.getRepository("Author").update({ id: 2 }, { meta: null });
+});
+
 test("read-only mode blocks writes and raw SQL", async () => {
   const ro = createStudioDispatcher(ds, { readOnly: true });
   assert.equal((await ro({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 1 })).ok, true);
