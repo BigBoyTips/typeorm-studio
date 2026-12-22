@@ -419,6 +419,8 @@ All notable changes to this project are listed here. The format follows
   for a request body that the parser had read already. It uses the parsed body now, and says so if there is none.
 - When the app or a proxy in front of Studio answers in its place (a login page, "too large", a 502),
   the message says that, and no longer "Unexpected token <".
+- Embedded at `/admin/studio`, Studio opened as an empty page without the slash at the end. It adds it now.
+- Embedded with a `token`, the link with `?token=…` led to the start page of the app instead of Studio.
 
 ## [2.2.2] - 2026-12-20
 

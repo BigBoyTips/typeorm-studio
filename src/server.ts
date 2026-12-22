@@ -360,6 +360,20 @@ function readBody(req: http.IncomingMessage): Promise<string> {
   });
 }
 
+/** What follows the last "/" of the address as the client sent it. Express leaves the mount path out of `req.url`. */
+function lastPart(req: http.IncomingMessage): string {
+  const sent = ((req as { originalUrl?: unknown }).originalUrl ?? req.url ?? "/") as string;
+  return /[^/\\]*$/.exec(sent.split(/[?#]/)[0])![0];
+}
+
+const needsSlash = (last: string) => last !== "" && !last.endsWith(".html");
+
+/** The address of the page, to redirect to. Relative, so that it holds under any mount path and behind a proxy that rewrites it. */
+function here(req: http.IncomingMessage, search: string): string {
+  const last = lastPart(req);
+  return `./${last}${needsSlash(last) ? "/" : ""}${search}`;
+}
+
 /** The request's JSON, also when a body parser of the app (`express.json()`) has read it already. */
 async function readRequest(req: http.IncomingMessage): Promise<unknown> {
   // nothing more comes from a stream that has ended: waiting for it would leave the request unanswered
@@ -407,7 +421,7 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
       }
       url.searchParams.delete("token");
       res.writeHead(303, {
-        location: pathname + url.search,
+        location: here(req, url.search),
         "set-cookie": `${cookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`,
         "cache-control": "no-store",
       });
@@ -461,6 +475,11 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
       if (file === "index.html" && !authorized) {
         res.writeHead(401, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...NOSNIFF });
         res.end(req.method === "HEAD" ? undefined : LOCKED_PAGE);
+        return;
+      }
+      // opened at /studio, without the slash, the page would look for its files in /
+      if (file === "index.html" && needsSlash(lastPart(req))) {
+        res.writeHead(302, { location: here(req, url.search), "cache-control": "no-store" }).end();
         return;
       }
       const full = path.join(UI_DIR, file);
