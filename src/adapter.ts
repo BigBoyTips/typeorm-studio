@@ -691,7 +691,18 @@ export class TypeormStudioAdapter {
           throw new StudioError(`Invalid JSON for ${c.databaseName}`);
         }
       }
-      if (t === "simple-array") return v.split(",");
+      if (t === "simple-array") {
+        // shown as ["a","b"] in the cell editor; typed as a,b too
+        if (/^\s*\[/.test(v)) {
+          try {
+            const list: unknown = JSON.parse(v);
+            if (Array.isArray(list)) return list.map(String);
+          } catch {
+            // not a list: the text itself
+          }
+        }
+        return v.split(",");
+      }
     }
     return v;
   }
