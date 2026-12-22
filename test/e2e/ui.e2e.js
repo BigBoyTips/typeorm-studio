@@ -2444,6 +2444,19 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await stored(0)) === before, "back to the start");
   });
 
+  await step("damaged links: a filter that can't be read is left out and said so; an unknown sort can be cleared", async () => {
+    for (const bad of ["{}", "null", '{"kind":"FilterGroup","filters":[null]}', '{"kind":"Filter']) {
+      await page.goto("about:blank");
+      await go("#table=user&view=table&filter=" + encodeURIComponent(bad));
+      await page.waitForSelector("#grid tbody tr[data-r]");
+      assert(/filter in this link is damaged/.test(await page.textContent("#toast")), `${bad}: ${await page.textContent("#toast")}`);
+    }
+    await go("#table=user&view=table&sort=renamed:desc");
+    await page.locator(".err-card button", { hasText: "Clear sorting" }).click();
+    await page.waitForSelector("#grid tbody tr[data-r]");
+    assert(!/sort=/.test(page.url()), page.url());
+  });
+
   await step("menus, field lists and scroll areas have valid roles", async () => {
     await go("#table=post&view=table");
     if (!(await page.isVisible("#row-panel"))) await page.click("#preview-btn");

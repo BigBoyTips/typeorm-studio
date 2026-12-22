@@ -5,6 +5,7 @@ import * as path from "path";
 import * as zlib from "zlib";
 import type { DataSource } from "typeorm";
 import { jsonReplacer, MAX_PAGE_SIZE, StudioError, TypeormStudioAdapter } from "./adapter";
+import { checkRequest } from "./check-request";
 import { CapturedQuery, INSIGHT_SORTS, QueryInsights, studioContext } from "./insights";
 import { MongoStudioAdapter } from "./mongo";
 import { callDbObject, describeDbObject, dropDbObject, listDbObjects, runDbObject, saveDbObject, supportsDbObjects } from "./objects";
@@ -162,6 +163,7 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
   }
 
   async function handle(req: StudioRequest): Promise<unknown> {
+    checkRequest(req);
     if (options.readOnly && !READ_ONLY_PROCEDURES.has(req.procedure)) {
       throw new StudioError("Studio is running in read-only mode");
     }

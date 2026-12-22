@@ -152,11 +152,24 @@
       const [column, direction] = s.split(":");
       return { column, direction: direction === "desc" ? "desc" : "asc" };
     });
-    try { S.filter = p.get("filter") ? JSON.parse(p.get("filter")) : emptyGroup(); } catch { S.filter = emptyGroup(); }
+    S.filter = p.get("filter") ? linkedFilter(p.get("filter")) : emptyGroup();
+    if (!S.filter) {
+      S.filter = emptyGroup();
+      S.damagedLink = true;
+    }
     // a row link (Copy link in the row preview) opens its row in the preview once it loads
     S.openRow = S.view === "table" && p.get("row") === "1";
     // a shared link brings its joined columns along
     if (S.table && p.has("join")) storeJoins(S.table, p.get("join").split(",").filter(Boolean));
+  }
+  /** The filter in a link, or null when it isn't one (cut off by a chat app, edited by hand…). */
+  function linkedFilter(text) {
+    const ok = (f) => !!f && typeof f === "object" && (f.kind === "FilterGroup" ? Array.isArray(f.filters) && f.filters.every(ok)
+      : f.kind === "SqlFilter" ? typeof f.sql === "string" : f.kind === "ColumnFilter" && typeof f.column === "string" && typeof f.operator === "string");
+    try {
+      const f = JSON.parse(text);
+      return f && f.kind === "FilterGroup" && ok(f) ? f : null;
+    } catch { return null; }
   }
   /** The table last opened in the table view, per database: where a bare link opens next time. */
   const lastTableKey = () => `last-table:${S.meta.driver}:${S.meta.database || ""}`;
@@ -875,6 +888,11 @@
       });
       if (id !== S.reqId) return;
       if (append) appendFrom = rowCount();
+      if (S.damagedLink) {
+        // said out loud, once the rows are there: they are not the ones the link was made for
+        S.damagedLink = false;
+        toast("The filter in this link is damaged, so it was left out: every row is shown", true);
+      }
       jsonAsText(T(), r.rows);
       S.rows = append ? S.rows.concat(r.rows) : r.rows;
       if (r.filteredRowCount >= 0) {
@@ -1380,6 +1398,8 @@
         el("div", { class: "err-actions" },
           hasSqlFilter(S.filter) ? el("button", { class: "btn", onclick: () => { S.pills = S.pills.filter((p) => p.kind !== "SqlFilter"); applyPills(); } }, isMongo() ? "Remove query filters" : "Remove SQL filters") : null,
           filtered ? el("button", { class: "btn", onclick: clearAll }, "Clear filters and search") : null,
+          // a link or a saved view may sort by a column that has been renamed since
+          S.sort.length ? el("button", { class: "btn", onclick: () => { S.sort = []; S.page = 0; writeHash(true); load(); } }, "Clear sorting") : null,
           el("button", { class: "btn primary", onclick: () => load() }, "Retry"))));
     } else if (filtered) {
       note.replaceChildren(el("div", { text: "No rows match the current filters." }), el("button", { class: "btn", onclick: clearAll }, "Clear filters and search"));
