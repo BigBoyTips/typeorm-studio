@@ -71,6 +71,11 @@ All notable changes to this project are listed here. The format follows
 - **Is not one of** (`not in`) filter operator, next to *is one of*. Like
   *does not contain*, it keeps rows where the column is NULL, which SQL's
   `NOT IN` alone would drop. On MongoDB it is `$nin`.
+- **Entity and column comments** (`@Entity({ comment })`, `@Column({ comment })`)
+  are shown in Table info, in the row panel under the field name, and in the
+  column header's and sidebar's tooltips. Commented column names get a dotted
+  underline. `introspect` returns `comment` (or `null`) for each table and column.
+  The example's `post` table, `post.views` and `user.active` have comments.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.

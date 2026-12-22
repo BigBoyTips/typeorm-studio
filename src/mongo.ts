@@ -169,6 +169,7 @@ export class MongoStudioAdapter {
       schema: m.database ?? null,
       kind: view ? "view" : "entity",
       readOnly: view || m.primaryColumns.length === 0,
+      comment: m.comment || null,
       primaryKeys: m.primaryColumns.map((c) => c.databasePath),
       columns: m.columns.map((c) => this.describeColumn(c)),
       // TypeORM's MongoDB driver has no relations (embedded documents are columns).
@@ -204,6 +205,7 @@ export class MongoStudioAdapter {
       defaultValue: stringifyDefault(c.default),
       enumValues: (c.enum ?? []).map(String),
       length: c.length ? String(c.length) : null,
+      comment: c.comment || null,
       fk: null,
     };
   }
