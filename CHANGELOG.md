@@ -497,6 +497,9 @@ All notable changes to this project are listed here. The format follows
 - The SQL editor's autocomplete puts names like `user`, `order` and `group` in quotes, so the statement runs.
 - Relations inside embedded entities: their foreign keys can be set to NULL, and their columns can be joined, sorted and
   filtered. The code of a view that joins several relations of one entity names that entity once.
+- A foreign key to an entity whose primary key is embedded was saved as NULL, without an error; new rows had the same.
+  Emptying one column of a key of two emptied the other as well. A column that is part of a key and a property of its
+  own, such as a `tenantId` that several keys share, was emptied when the rest of the key was saved with it.
 
 ## [2.2.2] - 2026-12-20
 

@@ -1671,16 +1671,71 @@ export class TypeormStudioAdapter {
     return at;
   }
 
-  /** Build an entity-shaped partial from a db-column keyed record. */
-  private toEntity(m: EntityMetadata, values: Record<string, unknown>): ObjectLiteral {
+  /** As the column's setEntityValue(), which leaves out that the other entity's key may itself be embedded (`unit.key.code`). */
+  private setValue(entity: ObjectLiteral, c: ColumnMetadata, v: unknown): void {
+    const rel = c.isVirtual && !c.entityMetadata.isJunction && c.referencedColumn ? c.relationMetadata : undefined;
+    if (!rel) return c.setEntityValue(entity, v);
+    const at = this.holder(entity, rel);
+    this.setValue((at[rel.propertyName] ??= {}), c.referencedColumn!, v);
+  }
+
+  /**
+   * TypeORM's update() finds the columns of a key by the related entity's properties. That needs all of them, none
+   * empty or 0, where the key is embedded there, is a foreign key itself, or shares a column with this entity's own;
+   * and emptying one column of a key empties the others. In these cases each column of the key is given, those not
+   * changed as they are, and as expressions, which count as given whatever they hold.
+   */
+  private wholeKeys(m: EntityMetadata, set: ObjectLiteral, changes: Record<string, unknown>): ObjectLiteral {
+    const params: ObjectLiteral = {};
+    if (m.isJunction) return params;
+    for (const rel of m.relations) {
+      // for a column that two keys share, TypeORM gives the second a copy, which would set it twice
+      const cols = rel.joinColumns.filter((c) => m.columns.includes(c));
+      const given = cols.filter((c) => c.databaseName in changes);
+      if (!given.some((c) => c.isVirtual)) continue;
+      if (cols.length < rel.joinColumns.length) {
+        const part = (this.holder(set, rel)[rel.propertyName] = {});
+        for (const c of given) this.setValue(part, c.referencedColumn!, this.coerce(c, changes[c.databaseName]) ?? null);
+        continue;
+      }
+      const values = given.map((c) => this.coerce(c, changes[c.databaseName]) ?? null);
+      const none = values.every((v) => v === null);
+      if (given.length === cols.length && (none || values.every(Boolean))) continue;
+      if (!values.includes(null) && cols.every((c) => c.isVirtual && !c.referencedColumn!.embeddedMetadata && !c.referencedColumn!.isVirtual)) continue;
+      const key: ObjectLiteral = {};
+      for (const c of cols) {
+        const name = `key${Object.keys(params).length}`;
+        const changed = c.databaseName in changes;
+        if (changed) params[name] = this.persist(c, this.coerce(c, changes[c.databaseName]));
+        this.setValue(key, c.referencedColumn!, () => (changed ? `:${name}` : this.esc(c.databaseName)));
+      }
+      this.holder(set, rel)[rel.propertyName] = key;
+    }
+    return params;
+  }
+
+  /** Build an entity-shaped partial from a db-column keyed record. `isRow`: a new row, not some values of one. */
+  private toEntity(m: EntityMetadata, values: Record<string, unknown>, isRow = false): ObjectLiteral {
     const entity: ObjectLiteral = {};
+    const keys = new Set<RelationMetadata>();
     for (const [name, raw] of Object.entries(values)) {
       const c = this.column(m, name);
       const v = this.coerce(c, raw);
-      if (v === null && c.isVirtual && c.relationMetadata) {
-        this.holder(entity, c.relationMetadata)[c.relationMetadata.propertyName] = null;
+      const rel = c.isVirtual && !m.isJunction ? c.relationMetadata : undefined;
+      if (rel && rel.joinColumns.every((j) => (this.coerce(j, values[j.databaseName]) ?? null) === null)) {
+        this.holder(entity, rel)[rel.propertyName] = null;
       } else {
-        c.setEntityValue(entity, v);
+        this.setValue(entity, c, v);
+        if (rel) keys.add(rel);
+      }
+    }
+    // TypeORM takes every column of a key from the related entity, also one that is a property of its own (a tenant
+    // that several keys share), and none of the key where a part is left out
+    for (const rel of keys) {
+      const to = this.holder(entity, rel)[rel.propertyName] as ObjectLiteral;
+      for (const j of rel.joinColumns) {
+        const given = j.databaseName in values;
+        if (given ? !j.isVirtual : isRow && typeof j.default !== "function") this.setValue(to, j.referencedColumn!, (given ? this.coerce(j, values[j.databaseName]) : j.default) ?? null);
       }
     }
     // A tree is kept up to date from the parent entity, so it is given even where the entity
@@ -1942,9 +1997,9 @@ export class TypeormStudioAdapter {
         taken.push(this.pkOnly(m, clean));
         continue;
       }
-      const entity = this.toEntity(as, clean);
+      const entity = this.toEntity(as, clean, true);
       const exact = this.exactlySaved(as, clean);
-      for (const e of exact) e.column.setEntityValue(entity, e.near);
+      for (const e of exact) this.setValue(entity, e.column, e.near);
       // A many-to-many junction's columns are virtual relation columns, which repo.create()
       // drops, so the row would be inserted as NULLs; insert its values as they are.
       const saved = m.tableType === "junction" ? (await em.createQueryBuilder().insert().into(m.target).values(entity).execute(), entity) : await repo.save(repo.create(entity));
@@ -2012,9 +2067,10 @@ export class TypeormStudioAdapter {
       const set = this.toEntity(m, u.changes);
       // the parent's key as a column of its own is enough: together they would set it twice
       if (place && joins.every((c) => !c.isVirtual)) delete set[m.treeParentRelation!.propertyName];
+      const keys = this.wholeKeys(m, set, u.changes);
       const exact = this.exactlySaved(m, u.changes);
-      for (const e of exact) e.column.setEntityValue(set, () => e.sql);
-      const res = await em.createQueryBuilder().update(m.target).set(set).setParameters(Object.assign({}, ...exact.map((e) => e.params))).where(...this.keyCondition(m, u.row, (c) => this.esc(c.databaseName))).execute();
+      for (const e of exact) this.setValue(set, e.column, () => e.sql);
+      const res = await em.createQueryBuilder().update(m.target).set(set).setParameters(Object.assign(keys, ...exact.map((e) => e.params))).where(...this.keyCondition(m, u.row, (c) => this.esc(c.databaseName))).execute();
       // MySQL reports 0 affected rows for no-op updates, so confirm before failing.
       if (res.affected === 0 && !(await this.lockedRow(em, m, u.row))) {
         throw new StudioError(`Row no longer exists in ${m.name}`);

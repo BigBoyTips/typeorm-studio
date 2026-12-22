@@ -3381,3 +3381,87 @@ test("a relation of an embedded entity can be joined, sorted by and set to NULL"
     await own.destroy();
   }
 });
+
+for (const embedded of [true, false]) {
+  test(`a foreign key of two columns${embedded ? ", embedded where it points to," : ""} is saved as typed`, async () => {
+    const parts = { org: { type: Number, primary: true, name: "k_org" }, code: { type: String, length: 20, primary: true, name: "k_code" } };
+    const Key = new EntitySchema({ name: "StudioUnitKey", columns: parts });
+    const Unit = new EntitySchema({ name: "StudioUnit", tableName: "studio_unit", columns: { ...(embedded ? {} : parts), title: { type: String, nullable: true } }, ...(embedded ? { embeddeds: { key: { schema: Key, prefix: "" } } } : {}) });
+    const Item = new EntitySchema({
+      name: "StudioItem",
+      tableName: "studio_item",
+      columns: { id: { type: Number, primary: true }, qty: { type: Number, nullable: true } },
+      relations: { unit: { type: "many-to-one", target: "StudioUnit", nullable: true, createForeignKeyConstraints: false } },
+    });
+    const own = new DataSource({ ...CONNECTIONS[DB], entities: [Unit, Item], synchronize: true });
+    await own.initialize();
+    try {
+      const run = createStudioDispatcher(own);
+      const ok = async (request) => {
+        const r = await run(request);
+        assert.equal(r.ok, true, r.error?.message);
+        return r.result.rows;
+      };
+      const { tables } = (await run({ procedure: "introspect" })).result;
+      const key = tables.find((t) => t.id === "StudioItem").columns.filter((c) => c.fk).sort((a, b) => (a.fk.column < b.fk.column ? 1 : -1)).map((c) => c.name); // k_org, k_code
+      assert.equal(key.length, 2);
+      const of = (row) => key.map((k) => row[k]);
+      const give = (values) => Object.fromEntries(key.map((k, i) => [k, values[i]]).filter(([, v]) => v !== undefined));
+      const [added, none] = await ok({ procedure: "insert", table: "StudioItem", rows: [{ id: "1", ...give(["1", "a"]) }, { id: "2", ...give([null, null]) }] });
+      assert.deepEqual([of(added), of(none)], [[1, "a"], [null, null]]);
+      const change = async (values, more = {}) => of((await ok({ procedure: "update", table: "StudioItem", updates: [{ row: { id: 2 }, changes: { ...give(values), ...more } }] }))[0]);
+      assert.deepEqual(await change(["1", "a"]), [1, "a"]);
+      assert.deepEqual(await change([undefined, "b"], { qty: "4" }), [1, "b"]);
+      assert.deepEqual(await change(["0", undefined]), [0, "b"]);
+      assert.deepEqual(await change([undefined, null]), [0, null], "the other half stays");
+      assert.deepEqual(await change([null, null]), [null, null]);
+      const [after] = await ok({ procedure: "query", table: "StudioItem", pageIndex: 0, pageSize: 9, sortOrder: [{ column: "id", direction: "desc" }] });
+      assert.equal(after.qty, 4);
+    } finally {
+      await own.query("DROP TABLE studio_item");
+      await own.query("DROP TABLE studio_unit");
+      await own.destroy();
+    }
+  });
+}
+
+test("keys that share a column (a tenant) are saved whole, alone and together", async () => {
+  const key = (part) => ({ tenant: { type: Number, primary: true }, [part]: { type: Number, primary: true } });
+  const Room = new EntitySchema({ name: "StudioRoom", tableName: "studio_room", columns: key("no") });
+  const Guest = new EntitySchema({ name: "StudioGuest", tableName: "studio_guest", columns: key("nr") });
+  const to = (target, part, name) => ({
+    type: "many-to-one",
+    target,
+    nullable: true,
+    createForeignKeyConstraints: false,
+    joinColumn: [{ name: "tenantId", referencedColumnName: "tenant" }, { name, referencedColumnName: part }],
+  });
+  const Stay = new EntitySchema({
+    name: "StudioStay",
+    tableName: "studio_stay",
+    columns: { id: { type: Number, primary: true }, tenantId: { type: Number } },
+    relations: { room: to("StudioRoom", "no", "room_no"), guest: to("StudioGuest", "nr", "guest_nr") },
+  });
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [Room, Guest, Stay], synchronize: true });
+  await own.initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const row = async (request) => {
+      const r = await run({ table: "StudioStay", ...request });
+      assert.equal(r.ok, true, r.error?.message);
+      const { tenantId, room_no, guest_nr } = r.result.rows[0];
+      return [tenantId, room_no, guest_nr];
+    };
+    const change = (changes) => row({ procedure: "update", updates: [{ row: { id: 1 }, changes }] });
+    assert.deepEqual(await row({ procedure: "insert", rows: [{ id: "1", tenantId: "5", room_no: "1" }] }), [5, 1, null]);
+    assert.deepEqual(await change({ guest_nr: "7" }), [5, 1, 7]);
+    assert.deepEqual(await change({ tenantId: "6", room_no: "2" }), [6, 2, 7]);
+    assert.deepEqual(await change({ tenantId: "8", room_no: "3", guest_nr: "4" }), [8, 3, 4]);
+    assert.deepEqual(await change({ room_no: null }), [8, null, 4]);
+    assert.deepEqual(await change({ room_no: "0", guest_nr: null }), [8, 0, null]);
+    assert.deepEqual(await change({ tenantId: "0", guest_nr: "1" }), [0, 0, 1]);
+  } finally {
+    for (const t of ["studio_stay", "studio_guest", "studio_room"]) await own.query(`DROP TABLE ${t}`);
+    await own.destroy();
+  }
+});
