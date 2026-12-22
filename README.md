@@ -485,6 +485,10 @@ Options: `readOnly`, `insights` (default `true`), `dbObjects` (default
 `true`, the Objects view), `runTimeoutMs` (default: no limit), `allowedHosts`,
 `token`, `authenticated`.
 
+Studio uses your data source's own connection pool. Its reads take half of the
+pool at most, so that a slow query or a locked table can't leave your app
+without a connection.
+
 Put your app's own authentication in front of the handler, or pass a `token`
 (for example from `createStudioToken()`). With a token, open the page once as
 `/admin/studio/?token=<token>`; Studio keeps it in an HttpOnly cookie. API
