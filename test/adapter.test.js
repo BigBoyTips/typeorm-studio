@@ -2874,3 +2874,59 @@ test("a column typed by the property (`@Column() at: Date`) keeps its time, and 
     await own.destroy();
   }
 });
+
+test("filters find the rows that show a value, whatever the column's type", async () => {
+  const types = {
+    sqlite: { real: ["386.56", "-0.1", "1e20"], "simple-json": ['{"a":1}', '{"a":2}'] },
+    postgres: {
+      real: ["386.56", "-0.1", "1e20"], json: ['{"a":1}', '{"a":2}'], xml: ["<a/>", "<b/>"], point: ["(1,2)", "(3,4)"], circle: ["<(0,0),2>", "<(9,9),2>"],
+      box: ["(2,2),(0,0)", "(7,7),(5,5)"], path: ["[(0,0),(1,1)]", "[(5,5),(8,8)]"], polygon: ["((0,0),(1,0),(1,1))", "((0,0),(2,0),(2,2))"], line: ["{1,-1,0}", "{1,-1,5}"], lseg: ["[(0,0),(1,1)]", "[(0,0),(2,2)]"],
+    },
+    mysql: { float: ["386.56", "-0.1", "1234570", "1e20"], json: ['{"a":1}', '{"a":2}'], point: ["POINT(1 2)", "POINT(3 4)"] },
+    mssql: { real: ["386.56", "-0.1", "1e20"], xml: ["<a/>", "<b/>"], ntext: ["one", "two"], hierarchyid: ["/1/2/", "/1/10/"] },
+  };
+  types.mariadb = types.mysql;
+  const own = new DataSource({ ...CONNECTIONS[DB], ...(DB === "mysql" ? { legacySpatialSupport: false } : {}), entities: [new EntitySchema({
+    name: "StudioTypes", tableName: "studio_types",
+    columns: { id: { type: Number, primary: true }, ...Object.fromEntries(Object.keys(types[DB]).map((type) => [`c_${type.replace("-", "_")}`, { type, nullable: true }])) },
+  })] });
+  await own.initialize();
+  try {
+    await own.query("DROP TABLE IF EXISTS studio_types");
+    await own.synchronize();
+    const run = async (req) => {
+      const r = await createStudioDispatcher(own)(req);
+      if (!r.ok) throw new Error(`${JSON.stringify(req).slice(0, 200)}: ${r.error.message}`);
+      return JSON.parse(JSON.stringify(r.result));
+    };
+    const query = async (filter, column = "id") => (await run({ procedure: "query", table: "StudioTypes", pageIndex: 0, pageSize: 50, sortOrder: [{ column, direction: "asc" }], filter })).rows;
+    const n = Math.max(...Object.values(types[DB]).map((v) => v.length));
+    await run({ procedure: "insert", table: "StudioTypes", rows: [...Array(n + 1).keys()].map((i) => ({ id: i + 1, ...Object.fromEntries(Object.entries(types[DB]).map(([type, v]) => [`c_${type.replace("-", "_")}`, v[i] ?? null])) })) });
+    const all = await query();
+    const text = (v) => (v !== null && typeof v === "object" ? v.$json ?? JSON.stringify(v) : String(v));
+    for (const type of Object.keys(types[DB])) {
+      const c = `c_${type.replace("-", "_")}`;
+      const having = (want) => all.filter(want).map((r) => r.id);
+      const ids = async (operator, value) => (await query(g([f(c, operator, value)]))).map((r) => r.id);
+      assert.equal((await query(undefined, c)).length, all.length, `${type}: sorts`);
+      for (const v of all.filter((r) => r[c] !== null).map((r) => text(r[c]))) {
+        const same = (r) => r[c] !== null && text(r[c]) === v;
+        assert.deepEqual(await ids("=", v), having(same), `${type} = ${v}`);
+        assert.deepEqual(await ids("!=", v), having((r) => r[c] !== null && !same(r)), `${type} != ${v}`);
+        assert.deepEqual(await ids("in", [v]), having(same), `${type} in ${v}`);
+        assert.deepEqual(await ids("not in", [v]), having((r) => !same(r)), `${type} not in ${v}`);
+        if (/real|float/.test(type)) {
+          assert.deepEqual(await ids(">=", v), having((r) => r[c] !== null && Number(r[c]) >= Number(v)), `${type} >= ${v}`);
+          assert.deepEqual(await ids("<", v), having((r) => r[c] !== null && Number(r[c]) < Number(v)), `${type} < ${v}`);
+        }
+      }
+      // as shown, a value can be saved back
+      const row = all[0];
+      await run({ procedure: "update", table: "StudioTypes", updates: [{ row: { id: row.id }, changes: { [c]: text(row[c]) }, original: { [c]: row[c] } }] });
+      assert.deepEqual((await query(g([f("id", "=", row.id)])))[0], row, type);
+    }
+  } finally {
+    await own.query("DROP TABLE IF EXISTS studio_types");
+    await own.destroy();
+  }
+});

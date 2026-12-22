@@ -3580,10 +3580,13 @@
     };
     const conj = dnf(S.filter).map((list) => list.map((f) => {
       const p = pathOf(f.column);
-      // Studio casts what the database can't compare, which find() can't: PostgreSQL has no ILIKE for
-      // anything but text, and SQL Server compares nothing with text, ntext and xml
-      const uncast = p && (/postgres|cockroach/.test(drv) ? /contains|with$|^like$/.test(f.operator) && !isText(p.col)
-        : /mssql/.test(drv) && /^(text|ntext|xml)$/.test(p.col.type) && !/null$/.test(f.operator));
+      // Studio casts what the database can't compare, which find() can't: PostgreSQL has no ILIKE for anything
+      // but text and no = for json, xml and most shapes, SQL Server compares nothing with text, ntext and xml,
+      // and in MySQL no FLOAT equals 386.56 and no JSON equals text
+      const uncast = p && !/null$/.test(f.operator) && (/postgres|cockroach/.test(drv)
+        ? (/contains|with$|^like$/.test(f.operator) && !isText(p.col)) || (!/empty$/.test(f.operator) && /^(json|xml|point|line|lseg|box|path|polygon|circle)$/.test(p.col.type))
+        : /mssql/.test(drv) ? /^(text|ntext|xml)$/.test(p.col.type)
+        : /mysql|mariadb/.test(drv) && /^(float|json)$/.test(p.col.type) && /=|in$|^between$/.test(f.operator));
       const expr = p && !uncast ? operand(f, p.col) : null;
       if (expr === null) { notes.push(`Filter on ${f.column} not included`); return null; }
       return [p.path, expr];

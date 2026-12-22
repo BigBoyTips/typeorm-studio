@@ -549,6 +549,7 @@ export class TypeormStudioAdapter {
   private comparable({ col, ref }: ColumnRef): string {
     // as it is read: a geometry's own bytes also hold its SRID, and SQL Server's can't be compared
     if (this.spatial(col)) return this.spatial(col) === "geojson" ? `CAST(${this.readAs(col, ref)} AS jsonb)` : this.readAs(col, ref);
+    if (this.byText(col)) return this.textCast(ref);
     // PostgreSQL can't compare or sort json, only jsonb
     if (/postgres|cockroach/.test(this.dataSource.options.type) && columnType(col).name === "json" && !col.isArray) return `CAST(${ref} AS jsonb)`;
     if (this.dataSource.options.type !== "mssql") return ref;
@@ -755,7 +756,7 @@ export class TypeormStudioAdapter {
       // text: NULL or ''. Other types have no empty value, so it's the same as IS NULL.
       case "is empty":
       case "is not empty": {
-        const empty = columnType(col).group === "string" ? this.emptyText(col, ref) : null;
+        const empty = columnType(col).group === "string" || this.nativeArray(col) ? this.emptyText(col, ref) : null;
         if (f.operator === "is empty") return [empty ? `${ref} IS NULL OR ${empty}` : `${ref} IS NULL`, {}];
         return [empty ? `${ref} IS NOT NULL AND NOT (${empty})` : `${ref} IS NOT NULL`, {}];
       }
@@ -776,10 +777,11 @@ export class TypeormStudioAdapter {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         const not = f.operator === "not in";
         if (!list.length) return [not ? "1 = 1" : "1 = 0", {}];
-        if (this.spatial(col) === "wkt") {
-          const params = Object.fromEntries(list.map((v, i) => [`${p}i${i}`, this.persist(col, this.coerce(col, v))]));
-          const all = Object.keys(params).map((k) => this.wktParameter(col, k)).join(", ");
-          return [not ? `${ref} IS NULL OR ${this.comparable(cr)} NOT IN (${all})` : `${this.comparable(cr)} IN (${all})`, params];
+        if (this.parameter(col, p) !== `:${p}` || this.singleFloat(col)) {
+          // MySQL has no IN for JSON
+          const params = Object.fromEntries(list.map((v, i) => [`${p}i${i}`, this.compared(col, v)]));
+          const any = Object.keys(params).map((k) => this.comparison(cr, "=", k)).join(" OR ");
+          return [not ? `${ref} IS NULL OR NOT (${any})` : any, params];
         }
         // as with "=": a date on a datetime column is that whole day, and a moment its millisecond
         const spans = list.map((v) => wholeDay(columnType(col), relativeDay(v) ?? v) ?? this.millisecond(col, this.coerce(col, this.relative(col, v))));
@@ -790,7 +792,7 @@ export class TypeormStudioAdapter {
           const any = spans.map((s, i) => (s ? `${ref} >= :${p}a${i} AND ${ref} < :${p}b${i}` : `${ref} = :${p}a${i}`)).join(" OR ");
           return [not ? `${ref} IS NULL OR NOT (${any})` : any, params];
         }
-        const params = { [p]: list.map((v) => this.persist(col, this.coerce(col, this.relative(col, v)))) };
+        const params = { [p]: list.map((v) => this.compared(col, v)) };
         // like "not contains", NULLs count as "not one of these" (SQL's NOT IN alone would drop them)
         return [not ? `${ref} IS NULL OR ${this.comparable(cr)} NOT IN (:...${p})` : `${this.comparable(cr)} IN (:...${p})`, params];
       }
@@ -823,10 +825,7 @@ export class TypeormStudioAdapter {
           }[f.operator];
           return [sql, params];
         }
-        const op = f.operator === "!=" ? "<>" : f.operator;
-        // MySQL compares a JSON column with text as a JSON string, which never equals an object
-        const bound = this.dataSource.options.type === "mysql" && columnType(col).name === "json" ? `CAST(:${p} AS JSON)` : this.spatial(col) === "wkt" ? this.wktParameter(col, p) : `:${p}`;
-        return [`${this.comparable(cr)} ${op} ${bound}`, { [p]: this.persist(col, this.coerce(col, this.relative(col, value))) }];
+        return [this.comparison(cr, f.operator, p), { [p]: this.compared(col, value) }];
       }
       default:
         throw new StudioError(`Unsupported operator "${(f as ColumnFilter).operator}"`);
@@ -850,12 +849,58 @@ export class TypeormStudioAdapter {
     return t === "mysql" || t === "mariadb" || t === "aurora-mysql" ? "" : " ESCAPE '\\'";
   }
 
+  /** A filter's value as the parameter it is compared as. */
+  private compared(c: ColumnMetadata, value: unknown): unknown {
+    const v = this.persist(c, this.coerce(c, this.relative(c, value)));
+    // SQL Server's driver sends a whole number as a bigint, and refuses 1e20 as one
+    return this.dataSource.options.type === "mssql" && typeof v === "number" && Number.isInteger(v) && !Number.isSafeInteger(v) ? String(v) : v;
+  }
+
+  /** A column compared with the parameter `p`. */
+  private comparison(cr: ColumnRef, operator: "=" | "!=" | ">" | ">=" | "<" | "<=", p: string): string {
+    if (this.singleFloat(cr.col)) {
+      // 386.56 in a FLOAT is 386.55999755859375, which equals no 386.56: as MySQL writes it, it does
+      const same = `${this.textCast(cr.ref)} = ${this.textCast(`:${p} + 0e0`)}`;
+      if (operator === "=") return same;
+      if (operator === "!=") return `NOT (${same})`;
+      return operator.length === 2 ? `(${cr.ref} ${operator[0]} :${p} OR ${same})` : `(${cr.ref} ${operator} :${p} AND NOT (${same}))`;
+    }
+    return `${this.comparable(cr)} ${operator === "!=" ? "<>" : operator} ${this.parameter(cr.col, p)}`;
+  }
+
+  /** The parameter `p` as something to compare with `comparable()`. */
+  private parameter(c: ColumnMetadata, p: string): string {
+    const t = this.dataSource.options.type, { name } = columnType(c);
+    // MySQL compares a JSON column with text as a JSON string, which never equals an object
+    if (t === "mysql" && name === "json") return `CAST(:${p} AS JSON)`;
+    if (this.spatial(c) === "wkt") return this.wktParameter(c, p);
+    // written the way the database writes it: (1, 2) is (1,2)
+    if (this.byText(c)) return this.textCast(`CAST(:${p} AS ${name}${c.isArray ? "[]" : ""})`);
+    if (t === "mssql" && name === "hierarchyid") return `hierarchyid::Parse(:${p})`;
+    return `:${p}`;
+  }
+
+  /**
+   * PostgreSQL's types that have no `=`, `<` or ORDER BY, or whose `=` means something else: two boxes or
+   * circles of the same size are "equal", and so are two paths with as many points. They're compared as text.
+   */
+  private byText(c: ColumnMetadata): boolean {
+    const { name } = columnType(c);
+    return /postgres|cockroach/.test(this.dataSource.options.type) && (/^(xml|point|line|lseg|box|path|polygon|circle)$/.test(name) || (name === "json" && !!c.isArray));
+  }
+
+  /** MySQL's FLOAT keeps some 7 digits and shows 6. */
+  private singleFloat(c: ColumnMetadata): boolean {
+    return /mysql|mariadb/.test(this.dataSource.options.type) && columnType(c).name === "float" && !(Number(c.precision ?? 0) > 24);
+  }
+
   /**
    * `ref = ''`. Plain text types compare directly (so an index still helps); the other "string" types
    * (uuid, xml, inet, …) are cast first, since Postgres rejects '' for them, and so are all types on
    * SQL Server, whose legacy text/ntext can't be compared with =.
    */
   private emptyText(col: ColumnMetadata, ref: string): string {
+    if (this.nativeArray(col)) return `${ref} = '{}'`;
     const plain = this.dataSource.options.type !== "mssql" && /(char|text|string|clob|simple-array)/.test(columnType(col).name) && !/^(xml|uuid)$/.test(columnType(col).name);
     return `${plain ? ref : this.textCast(ref)} = ''`;
   }
@@ -927,6 +972,7 @@ export class TypeormStudioAdapter {
     if (this.nativeArray(c)) return `CAST(${ref} AS text)`;
     if (this.jsonText(c)) return columnType(c).name === "simple-json" ? ref : this.textCast(ref);
     if (this.exactDecimal(c)) return this.decimalText(c, ref);
+    if (columnType(c).name === "hierarchyid" && this.dataSource.options.type === "mssql") return `${ref}.ToString()`;
     const spatial = this.spatial(c);
     if (!spatial) return this.exactInteger(c, ref);
     if (spatial === "wkt") return this.dataSource.options.type === "mssql" ? `${ref}.ToString()` : `ST_AsText(${ref})`;

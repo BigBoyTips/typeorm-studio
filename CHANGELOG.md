@@ -438,6 +438,11 @@ All notable changes to this project are listed here. The format follows
 - **"TypeORM find() code" finds the rows the table shows.** A filter by day compared with one moment of it,
   `today` became an invalid date, and "doesn't contain" lost the rows without a value. "Is not one of", "is
   between", "is empty" and deleted rows are included now, instead of a comment or nothing.
+- **Filters and sorting work on every column type.** On PostgreSQL, filtering or sorting `xml`, `point`, `box`,
+  `path`, `polygon`, `line` and `circle` columns ended in an error, or found other shapes of the same size. On
+  MySQL and MariaDB no `float` equalled the number shown, and "is one of" found no JSON. On SQL Server,
+  `hierarchyid` is shown as text such as `/1/2/`, and `real` can be compared with numbers past 64 bits.
+- "Is empty" also finds empty PostgreSQL arrays; on a text array it was an error.
 
 ## [2.2.2] - 2026-12-20
 
