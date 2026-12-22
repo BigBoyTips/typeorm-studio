@@ -603,6 +603,9 @@ test("HTTP security: access token", async () => {
     assert.equal((await send({ method: "GET", path: "/", headers: { cookie: pair } })).status, 200);
     assert.equal(JSON.parse((await api({ cookie: `other=1; ${pair}` })).body).ok, true);
     assert.equal((await api({ cookie: pair.replace(/=.*/, "=nope") })).status, 401);
+    // a broken %-escape in the cookie is a wrong token, not a 500
+    assert.equal((await api({ cookie: pair.replace(/=.*/, "=%E0%A4%A") })).status, 401);
+    assert.equal((await send({ method: "GET", path: "/", headers: { cookie: pair.replace(/=.*/, "=%zz") } })).status, 401);
   } finally {
     server.close();
   }
