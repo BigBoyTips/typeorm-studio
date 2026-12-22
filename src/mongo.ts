@@ -761,7 +761,19 @@ export class MongoStudioAdapter {
         await repo.save(this.apply(m, entity, u.changes));
       });
     }
-    return { rows: await Promise.all(ids.map((id) => this.reload(m, id))) };
+    const name = (id: unknown) => `${typeof id} ${String(id)}`;
+    const found = new Map<string, Doc>();
+    for (let i = 0; i < ids.length; i += 500) {
+      const filter = { [pk.databasePath]: { $in: ids.slice(i, i + 500) } };
+      const docs = await this.track(`${shellCollection(m.tableName)}.find(${shellStringify(filter)})`, () => this.collection(m).find(filter).toArray());
+      for (const doc of docs) found.set(name(doc[pk.databasePath]), doc);
+    }
+    const rows: Record<string, unknown>[] = [];
+    for (const id of ids) {
+      const doc = found.get(name(id));
+      rows.push(doc ? this.hydrate(m, doc) : await this.reload(m, id));
+    }
+    return { rows };
   }
 
   async delete(table: string, rows: Record<string, unknown>[], asLoaded = false) {
