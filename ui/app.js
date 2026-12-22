@@ -112,12 +112,23 @@
   // Like Prisma Studio, the Console shows data operations; the background drift check is left out.
   const LOGGED = new Set(["introspect", "query", "export", "insert", "update", "delete", "save", "raw", "db-objects", "db-object", "db-object-save", "db-object-run", "db-object-drop"]);
   const WRITES = new Set(["insert", "update", "delete", "save", "raw", "db-object-save", "db-object-run", "db-object-drop"]);
+  /** What to say when the app or a proxy in front of Studio answered in its place: a login page, a 413, a 502… */
+  function notFromStudio(res, procedure) {
+    const status = `${res.status}${res.statusText ? ` ${res.statusText}` : ""}`;
+    let message;
+    if (res.status === 413) message = `The app or proxy in front of Studio refused this request because it is too large (${status}). Save fewer rows at a time, or raise the limit there`;
+    else if (res.redirected || res.ok || res.status === 401 || res.status === 403) message = `The app in front of Studio answered this request itself (${res.redirected ? `it went to ${new URL(res.url).pathname}` : status}). If you were signed out, sign in again in another tab and retry here: your unsaved edits are kept`;
+    else message = `The app or proxy in front of Studio answered ${status}${WRITES.has(procedure) ? ". Studio may have done this before that: refresh to see, before you try again" : ""}`;
+    return { name: "NotFromStudio", message };
+  }
   /** `quiet`: a lookup Studio makes on its own (a foreign key's label, a count), left out of the Console. */
   async function call(procedure, payload = {}, { quiet = false } = {}) {
     let body;
     try {
       const res = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure, ...payload }) });
-      body = await res.json();
+      const text = await res.text();
+      try { body = JSON.parse(text); } catch { /* not from Studio */ }
+      if (typeof body?.ok !== "boolean" || (!body.ok && typeof body.error?.message !== "string")) body = { ok: false, error: notFromStudio(res, procedure) };
     } catch (e) {
       body = { ok: false, error: { name: "NetworkError", message: "Studio server is not reachable: " + e.message + (WRITES.has(procedure) ? ". It may have done this before the connection was lost: refresh to see, before you try again" : "") } };
     }

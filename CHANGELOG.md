@@ -415,6 +415,10 @@ All notable changes to this project are listed here. The format follows
   could not be saved, the new rows were stored already. Now nothing is stored, and everything stays
   staged. The same for **Undo**, which put edited rows back and then deleted new ones in a second
   transaction. In the API this is the new `save` request; `insert`, `update` and `delete` stay as they are.
+- **Embedded in an app after `express.json()`, Studio's page opened but never loaded anything:** it waited
+  for a request body that the parser had read already. It uses the parsed body now, and says so if there is none.
+- When the app or a proxy in front of Studio answers in its place (a login page, "too large", a 502),
+  the message says that, and no longer "Unexpected token <".
 
 ## [2.2.2] - 2026-12-20
 
