@@ -976,8 +976,10 @@
    * itself (a COUNT(*) over the whole table), so moving between pages, resizing the page,
    * scrolling for more and re-sorting (`keepCount`) reuse the total counted for the same
    * table, filter and search. Every other load (refresh, edits, a new filter) counts again.
+   * `keep`: with infinite scroll, load as many rows as there are now ("more": and the next page),
+   * so that you stay where you are.
    */
-  async function load({ append = false, keepCount = false } = {}) {
+  async function load({ append = false, keepCount = false, keep = false } = {}) {
     const t = T();
     if (!t) return renderEmptyTable();
     if (!append) relCounts.clear(); // rows may have been added or removed since
@@ -986,6 +988,12 @@
     const reuseCount = (append || keepCount) && S.countKey === countKey;
     let appendFrom = -1;
     const page = append ? Math.floor(S.rows.length / S.size) : S.infinite ? 0 : S.page;
+    // the next page starts with the last row there is, to see that nothing moved in between
+    const last = append && t.primaryKeys.length ? S.rows[S.rows.length - 1] : null;
+    let moved = false, ended = false, miscounted = false;
+    const PAGE_MAX = 1000; // the server's
+    const want = keep && !append && S.infinite && t.primaryKeys.length ? Math.max(S.rows.length, S.size) + (keep === "more" ? S.size : 0) : 0;
+    if (want) S.loadingMore = true;
     $("#refresh-btn").disabled = true;
     if (!append && S.rowsOf !== S.table) {
       // another table's rows: deleting or editing one of them now would reach this table's row with that key
@@ -997,19 +1005,32 @@
       render();
     }
     try {
-      const r = await call("query", {
-        table: S.table, pageIndex: page, pageSize: S.size,
+      const query = {
+        table: S.table, pageIndex: page, pageSize: last ? S.size + 1 : Math.min(PAGE_MAX, want || S.size), offset: last ? S.rows.length - 1 : undefined,
         sortOrder: S.sort, filter: S.filter, search: S.search || undefined,
         joins: joinKeys().length ? joinKeys() : undefined,
         withDeleted: showsDeleted() || undefined,
         count: reuseCount ? false : undefined,
-      });
+      };
+      const r = await call("query", query);
+      for (let full = r.rows.length === PAGE_MAX; full && r.rows.length < want && id === S.reqId; ) {
+        const more = (await call("query", { ...query, offset: r.rows.length, count: false })).rows;
+        const have = new Set(r.rows.map(placeKey));
+        r.rows.push(...more.filter((row) => !have.has(placeKey(row))));
+        full = more.length === PAGE_MAX;
+      }
       if (id !== S.reqId) return;
       if (append) appendFrom = rowCount();
       if (S.damagedLink) {
         // said out loud, once the rows are there: they are not the ones the link was made for
         S.damagedLink = false;
         toast("The filter in this link is damaged, so it was left out: every row is shown", true);
+      }
+      if (last) {
+        const at = r.rows.findIndex((row) => placeKey(row) === placeKey(last));
+        moved = at < 0;
+        ended = !moved && r.rows.length <= S.size;
+        r.rows = moved ? [] : r.rows.slice(at + 1);
       }
       jsonAsText(T(), r.rows);
       if (append) S.rows = S.rows.concat(r.rows);
@@ -1019,6 +1040,8 @@
         S.countKey = countKey;
         if (!S.search && !S.filter.filters.length) noteExactRows(S.table, S.total);
       }
+      if (ended) S.total = S.rows.length; // whatever was counted before
+      miscounted = reuseCount && (S.infinite ? 0 : S.page * S.size) + S.rows.length > S.total;
       if (S.loadError) { S.loadError = null; renderFilterBar(); }
       if (!S.infinite && S.page > 0 && !r.rows.length && S.total > 0) {
         S.page = Math.max(0, Math.ceil(S.total / S.size) - 1);
@@ -1037,6 +1060,8 @@
     } finally {
       if (id === S.reqId) { $("#refresh-btn").disabled = false; S.loadingMore = false; S.loadingRows = false; }
     }
+    if (moved) return load({ keep: "more" }); // rows were added or removed above: these would be the wrong ones
+    if (miscounted) return load({ keep: true }); // the table has grown since: "25 of 4 rows", and no more to scroll to
     if (S.focus && S.focus.r >= rowCount()) S.focus = null;
     if (appendFrom >= 0) { renderToolbar(); appendGridRows(appendFrom); renderPager(); }
     else render();
@@ -3916,7 +3941,7 @@
       else toast(`Saved ${plural(n, "row")}`);
       if (later) toast("What you changed while it was saving is not saved yet");
       refreshRowSizes();
-      if (S.table === t.id && S.view === "table") await load();
+      if (S.table === t.id && S.view === "table") await load({ keep: true });
     } catch (e) {
       const kept = S.savedDrafts;
       S.savedDrafts = 0;
@@ -3948,7 +3973,7 @@
       if (u.inserted.length) await unlessChanged((check) => call("delete", { table: u.table, rows: check ? u.inserted : u.inserted.map(pkOf), asLoaded: check }));
       const n = u.revert.length + u.inserted.length;
       toast(`Undid the last save (${plural(n, "row")})`);
-      await load();
+      await load({ keep: true });
     } catch (e) {
       toast(`Could not undo: ${e.message}`, true);
     }
@@ -3962,7 +3987,7 @@
       toast(`Deleted ${plural(r.affected, "row")}`);
       refreshRowSizes();
       resetPending();
-      await load();
+      await load({ keep: true });
     } catch (e) {
       toast(e.message, true);
     }

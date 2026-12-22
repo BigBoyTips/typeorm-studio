@@ -387,6 +387,13 @@ All notable changes to this project are listed here. The format follows
 - **Switching tables on a slow connection** left the old table's rows on screen until the new ones
   came. Deleting or editing one then reached the new table's row with the same key. The old rows
   now go at once. In the SQL view, Ctrl+Enter no longer runs a query again while it is running.
+- **Infinite scroll and exports while others add or delete rows.** The next page was read by
+  position, so a few rows were left out or came twice. Infinite scroll now checks that nothing
+  moved, and loads the rows again if it did. A sorted export (or one of a table without a single
+  number or text key) reads all its rows with
+  one query, which is also much faster: 0.4 s instead of 10 s for 100,000 rows on PostgreSQL. The API's `query` takes an `offset`.
+- **Infinite scroll keeps your place** after a save, an undo or a delete; it went back to the first page.
+  Rows are counted again when there are more than were counted before ("25 of 4 rows").
 
 ## [2.2.2] - 2026-12-20
 

@@ -662,6 +662,51 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await api({ procedure: "update", table: "Tag", updates: [top, next].map((r) => ({ row: { id: r.id }, changes: { label: r.label } })) });
   });
 
+  await step("infinite scroll: no row twice or left out when others add and delete, and a save keeps your place", async () => {
+    await go("#table=tag&view=table&size=25&sort=id:desc");
+    const api = (body) => page.evaluate(async (b) => (await (await fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) })).json()).result, body);
+    const add = (n, label) => api({ procedure: "insert", table: "Tag", rows: Array.from({ length: n }, (_, i) => ({ label: `${label} ${i}` })) });
+    const like = { kind: "FilterGroup", id: "g", filters: [{ kind: "ColumnFilter", id: "f", column: "label", operator: "starts with", value: "steady ", after: "and" }] };
+    const mine = async () => (await api({ procedure: "query", table: "Tag", pageIndex: 0, pageSize: 1000, filter: like, sortOrder: [{ column: "id", direction: "desc" }] })).rows.map((r) => r.id);
+    await add(120, "steady");
+    const toggle = page.locator("label.toggle", { hasText: "infinite scroll" });
+    await toggle.click(); await settle(500);
+    const seen = [];
+    const look = async () => seen.push(...(await page.$$eval('#grid tbody tr[data-r] td[data-c="0"]', (t) => t.map((x) => Number(x.textContent)))));
+    const down = async () => { await page.locator("#grid-wrap").evaluate((w) => (w.scrollTop += 300)); await settle(80); await look(); };
+    const before = await mine();
+    await look();
+    await api({ procedure: "delete", table: "Tag", rows: before.slice(0, 5).map((id) => ({ id })) });
+    for (let i = 0; i < 25; i++) await down();
+    const left = await mine();
+    assert(left.every((id) => seen.includes(id)), `left out: ${left.filter((id) => !seen.includes(id))}`);
+    // rows of others above must not make the next page repeat rows
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]"); await settle(300);
+    await add(5, "steady");
+    const bottom = async () => { await page.locator("#grid-wrap").evaluate((w) => (w.scrollTop = w.scrollHeight)); await settle(300); };
+    await bottom(); await bottom(); await bottom();
+    const loaded = () => page.$$eval('#grid tbody tr[data-r]', (t) => t.map((x) => [Number(x.dataset.r), Number(x.querySelector('td[data-c="0"]').textContent)]));
+    const shown = (await loaded()).map(([, id]) => id);
+    const from = (await mine()).indexOf(shown[0]);
+    assert(from > 5 && shown.length > 20, `scrolled down: ${from}, ${shown.length} rows`);
+    assert((await mine()).slice(from, from + shown.length).every((id, i) => id === shown[i]), `a gap or a repeat: ${shown}`);
+    // a save loads as many rows as there were
+    const count = async () => Number((await counter()).match(/^([\d,]+) of/)[1].replace(",", ""));
+    const r = (await loaded()).at(-3)[0];
+    const c = await colIndex("label");
+    await page.locator(`#grid td[data-r="${r}"][data-c="${c}"]`).dblclick();
+    await page.fill("#popover textarea", "steady saved");
+    await page.keyboard.press("Enter");
+    await settle(300);
+    const [n, at] = [await count(), await page.locator("#grid-wrap").evaluate((w) => w.scrollTop)];
+    await page.keyboard.press("ControlOrMeta+s");
+    await settle(600);
+    assert((await count()) >= n && Math.abs((await page.locator("#grid-wrap").evaluate((w) => w.scrollTop)) - at) < 60, "the place is kept");
+    assert((await page.locator("#grid tbody tr[data-r]", { hasText: "steady saved" }).count()) === 1, "and the saved row is there");
+    await toggle.click(); await settle(300);
+    await api({ procedure: "delete", table: "Tag", rows: (await mine()).map((id) => ({ id })) });
+  });
+
   await step("a slow server: another table's rows go at once, and a running query isn't run again", async () => {
     await go("#table=post");
     let ran = 0;

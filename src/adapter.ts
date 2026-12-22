@@ -152,6 +152,23 @@ export function rangeBounds(value: unknown): [unknown, unknown] {
 }
 
 export const MAX_PAGE_SIZE = 1000;
+
+/** The rows a request asks for. `limit` is Studio's own, for reading more than a page at once. */
+export function pageOf(d: QueryDetails, limit?: number): { pageSize: number; offset: number } {
+  const pageSize = limit ?? Math.min(Math.max(1, Math.floor(d.pageSize) || 50), MAX_PAGE_SIZE);
+  const offset = Math.floor(Number(d.offset ?? Math.max(0, Math.floor(d.pageIndex) || 0) * pageSize));
+  return { pageSize, offset: offset > 0 ? Math.min(offset, Number.MAX_SAFE_INTEGER) : 0 };
+}
+
+/** Map many rows without keeping the application, which may share this process, waiting for all of them. */
+export async function inTurns<T, R>(rows: T[], f: (row: T) => R): Promise<R[]> {
+  const out: R[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    if (i && i % 2000 === 0) await new Promise((r) => setImmediate(r));
+    out.push(f(rows[i]));
+  }
+  return out;
+}
 /** Joined (related-row) columns one query may show, and how many relations a path may cross. */
 export const MAX_JOINED_COLUMNS = 24;
 export const MAX_JOIN_DEPTH = 3;
@@ -1006,10 +1023,9 @@ export class TypeormStudioAdapter {
     });
   }
 
-  async query(d: QueryDetails, { count = d.count !== false, plan: onPlan }: { count?: boolean; plan?: (qb: SelectQueryBuilder<ObjectLiteral>) => void } = {}): Promise<QueryResult> {
+  async query(d: QueryDetails, { count = d.count !== false, plan: onPlan, limit }: { count?: boolean; plan?: (qb: SelectQueryBuilder<ObjectLiteral>) => void; limit?: number } = {}): Promise<QueryResult> {
     const m = this.meta(d.table);
-    const pageSize = Math.min(Math.max(1, Math.floor(d.pageSize) || 50), MAX_PAGE_SIZE);
-    const pageIndex = Math.max(0, Math.floor(d.pageIndex) || 0);
+    const { pageSize, offset } = pageOf(d, limit);
     const joinKeys = [...new Set((d.joins ?? []).map(String))];
     if (joinKeys.length > MAX_JOINED_COLUMNS) throw new StudioError(`At most ${MAX_JOINED_COLUMNS} joined columns can be shown at once`);
     for (const k of joinKeys) {
@@ -1042,7 +1058,7 @@ export class TypeormStudioAdapter {
       qb = rows();
       where(qb, plan, []);
       for (const o of order(plan)) qb.addOrderBy(o.ref, o.dir);
-      qb = plan.apply(qb).offset(pageIndex * pageSize).limit(pageSize);
+      qb = plan.apply(qb).offset(offset).limit(pageSize);
     } else {
       // Page first, then join: an inner query picks the page (joining only what its filter,
       // search or sort needs) and the outer query joins the shown columns to those rows alone.
@@ -1058,7 +1074,7 @@ export class TypeormStudioAdapter {
         where(inner, plan, d.search ? joinKeys.map((k) => plan.resolve(k)) : []);
         terms = order(plan);
         terms.forEach((o, i) => inner.addSelect(o.ref, `sk${i}`).addOrderBy(o.ref, o.dir));
-        return plan.apply(inner).offset(pageIndex * pageSize).limit(pageSize);
+        return plan.apply(inner).offset(offset).limit(pageSize);
       }, R);
       m.columns.forEach((c, i) => {
         const sel = `${this.esc(R)}.${this.esc(c.databaseName)}`;
@@ -1103,7 +1119,7 @@ export class TypeormStudioAdapter {
       };
       const [rows, countRow] = d.search?.trim() ? await this.guarded(run) : await run();
       return {
-        rows: rows.map((r) => this.withJoined(this.hydrate(m, r), r, shown)),
+        rows: await inTurns(rows, (r) => this.withJoined(this.hydrate(m, r), r, shown)),
         filteredRowCount: countQb ? Number(countRow?.count ?? 0) : -1,
         sql: qb.getQuery(),
         durationMs: Date.now() - started,

@@ -279,14 +279,14 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
   }
 
   /**
-   * Every row matching the table view's filter, search and sort, read page by page through the
-   * same query path as the grid, and counted once.
+   * Every row matching the table view's filter, search and sort, read through the same query path
+   * as the grid, and counted once.
    * - In the default order (no sort, one primary key column) each page continues after the last
    *   key read (`id > last`), so every page costs the same however deep the export goes.
-   * - With a sort, pages use offsets, and the primary keys are added as tie-breakers so that
-   *   paging neither repeats nor skips rows when the sorted column has duplicate values.
+   * - Otherwise one query reads them all: pages by offset would skip rows, or repeat them, when
+   *   others delete or add some in the meantime.
    */
-  async function exportRows(req: Omit<QueryDetails, "pageIndex" | "pageSize"> & { limit?: number }): Promise<ExportResult> {
+  async function exportRows(req: Omit<QueryDetails, "pageIndex" | "pageSize" | "offset"> & { limit?: number }): Promise<ExportResult> {
     const table = adapter.introspect().tables.find((t) => t.id === req.table);
     if (!table) throw new StudioError(`Unknown entity "${req.table}"`);
     const limit = Math.min(Math.max(1, Math.floor(Number(req.limit)) || EXPORT_MAX_ROWS), EXPORT_MAX_ROWS);
@@ -306,16 +306,18 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         filter = { kind: "FilterGroup", id: "export", after: "and", filters: req.filter?.filters.length ? [{ ...req.filter, after: "and" }, next] : [next] };
       }
       const page = await adapter.query(
-        { table: req.table, filter, search: req.search, sortOrder: keyset ? [] : sortOrder, joins: req.joins, withDeleted: req.withDeleted, pageIndex: keyset ? 0 : pageIndex, pageSize: MAX_PAGE_SIZE },
-        { count: first },
+        { table: req.table, filter, search: req.search, sortOrder: keyset ? [] : sortOrder, joins: req.joins, withDeleted: req.withDeleted, pageIndex: 0, pageSize: MAX_PAGE_SIZE },
+        { count: first, limit: keyset ? undefined : limit },
       );
       if (first) total = page.filteredRowCount;
-      rows.push(...page.rows);
-      if (page.rows.length < MAX_PAGE_SIZE) break;
-      if (keyset) after = page.rows[page.rows.length - 1][keyset];
+      for (const row of page.rows) rows.push(row);
+      if (!keyset || page.rows.length < MAX_PAGE_SIZE) break;
+      after = page.rows[page.rows.length - 1][keyset];
     }
     if (rows.length > limit) rows.length = limit;
     const joined = [...new Set(req.joins ?? [])];
+    // the count is a query of its own: rows that went or came since don't make the export incomplete
+    if (rows.length < limit) total = rows.length;
     return { columns: [...table.columns.map((c) => c.name), ...joined], rows, total, truncated: total > rows.length };
   }
 
