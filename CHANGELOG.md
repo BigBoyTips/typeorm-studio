@@ -524,6 +524,9 @@ All notable changes to this project are listed here. The format follows
 - **An import that updates rows could leave a change out** when TypeORM's query cache is always on
   (`cache: { alwaysEnabled: true }`): the new values were compared with cached ones instead of the table's. Moving a row
   in a tree entity, and adding a row whose key was looked for shortly before, failed for the same reason.
+- **Dates could be shown and saved a day off** when the driver reads them in another time zone than the server's: with
+  `timezone` on MySQL and MariaDB (`"Z"` on a server west of UTC was enough), `useUTC: true` on SQL Server, and for columns
+  with `utc: true`. A row saved without touching its date moved it by a day.
 
 ## [2.2.2] - 2026-12-20
 

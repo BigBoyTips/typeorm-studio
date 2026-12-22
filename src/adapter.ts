@@ -26,7 +26,7 @@ import { logStudioOperation } from "./insights";
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
 import { EntityIds } from "./entity-id";
 import { endSession, oracleSession, mssqlSession } from "./session";
-import { intervalText, mssqlTable, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
+import { dateOnly, intervalText, mssqlTable, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
 import { readTransformed } from "./transformed";
@@ -330,6 +330,9 @@ function arrayElement(c: ColumnMetadata, text: string): unknown {
   }
   return (c.enum as unknown[] | undefined)?.includes(Number(text)) ? Number(text) : text;
 }
+
+/** The moment at which a clock in UTC shows what the server's own clock shows at `d`. */
+const sameClockInUtc = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000);
 
 /** Whether a JavaScript number holds this decimal as it is written, 0.10 included. */
 function fitsNumber(text: string): boolean {
@@ -1053,7 +1056,15 @@ export class TypeormStudioAdapter {
     });
     if (this.dataSource.options.type !== "mssql") return [...lists, ...documents];
     return m.columns.flatMap((c, i) => {
-      if (!(c.databaseName in values) || !this.exactDecimal(c)) return [];
+      if (!(c.databaseName in values)) return [];
+      if (c.transformer && this.otherClock(c)) {
+        const given = this.coerce(c, values[c.databaseName]);
+        const at = given === null || given === undefined ? given : this.driverDate(c, given);
+        if (!(at instanceof Date) || Number.isNaN(at.getTime())) return [];
+        const { name } = columnType(c), text = this.wallClock(at);
+        return [{ column: c, sql: `CAST(:clock${i} AS ${name})`, params: { [`clock${i}`]: name === "date" ? text.slice(0, 10) : text.slice(11) }, near: given }];
+      }
+      if (!this.exactDecimal(c)) return [];
       const v = this.persist(c, this.coerce(c, values[c.databaseName]));
       const text = typeof v === "number" || typeof v === "string" ? String(v).trim() : "";
       if (!/^[-+]?(\d+(\.\d*)?|\.\d+)$/.test(text)) return [];
@@ -1171,10 +1182,16 @@ export class TypeormStudioAdapter {
     return { sql };
   }
 
+  /** How many minutes the clock that the driver reads and writes dates by is ahead of UTC (its `timezone` or `useUTC` option), or null for the server's own. */
+  private driverOffset(): number | null {
+    const o = this.dataSource.options as { type: string; timezone?: unknown; options?: { useUTC?: boolean } };
+    return /mysql|mariadb/.test(o.type) ? mysqlOffset(o.timezone) : o.type === "mssql" && o.options?.useUTC === true ? 0 : null;
+  }
+
   /** A moment as the database driver writes it into a column without a time zone: 2026-01-05 13:30:00.000, in local time unless its options say otherwise. */
   private wallClock(d: Date): string {
-    const o = this.dataSource.options as { type: string; timezone?: unknown; options?: { useUTC?: boolean } };
-    const offset = /mysql|mariadb/.test(o.type) ? mysqlOffset(o.timezone) : o.type === "mssql" && o.options?.useUTC === true ? 0 : null;
+    const o = this.dataSource.options;
+    const offset = this.driverOffset();
     const at = new Date(d.getTime() + (offset ?? -d.getTimezoneOffset()) * 60_000).toISOString().replace("Z", "");
     return o.type === "mssql" ? at : at.replace("T", " "); // with the T, SQL Server reads it the same in every language
   }
@@ -1449,6 +1466,12 @@ export class TypeormStudioAdapter {
     if (typeof v === "string" && (this.exactDecimal(c) || this.bigInteger(c)) && fitsNumber(v)) v = Number(v);
     if (typeof v === "string" && /^(datetime|timestamp)$/.test(columnType(c).name) && /mysql|mariadb/.test(this.dataSource.options.type)) v = this.mysqlMoment(v);
     if (typeof v === "string" && this.nativeArray(c)) return parsePgArray(v, (x) => arrayElement(c, x), columnType(c).name === "box" ? ";" : ",") ?? v;
+    // TypeORM takes the day of a date, and the hour of a time, by the server's clock, whichever the driver used
+    if (v instanceof Date && !Number.isNaN(v.getTime()) && this.dataSource.options.type !== "oracle") {
+      const { name } = columnType(c);
+      if (name === "date") v = dateOnly(this.driverOffset())(v);
+      else if (name === "time" && this.driverOffset() === 0) v = v.toISOString().slice(11, 19);
+    }
     // for a property of type Number, TypeORM would cut the decimals off
     if (this.dataSource.options.type === "oracle" && this.exactDecimal(c) && !c.transformer) return v;
     const value: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
@@ -1459,7 +1482,7 @@ export class TypeormStudioAdapter {
   private mysqlMoment(text: string): Date | string {
     const m = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d(?:\.\d+)?)$/.exec(text);
     if (!m) return text;
-    const offset = mysqlOffset((this.dataSource.options as { timezone?: unknown }).timezone);
+    const offset = this.driverOffset();
     const at = offset === null ? new Date(`${m[1]}T${m[2]}`) : new Date(Date.parse(`${m[1]}T${m[2]}Z`) - offset * 60_000);
     return Number.isNaN(at.getTime()) ? text : at; // 0000-00-00
   }
@@ -1683,6 +1706,19 @@ export class TypeormStudioAdapter {
     return v;
   }
 
+  /** Whether TypeORM would store a day or a time by another clock than the one SQL Server's driver writes it by. */
+  private otherClock(c: ColumnMetadata): boolean {
+    if (this.dataSource.options.type !== "mssql") return false;
+    const { name } = columnType(c);
+    return (name === "date" && c.utc) || (/^(date|time)$/.test(name) && this.driverOffset() !== null);
+  }
+
+  /** The Date that SQL Server's driver writes as the given day or time. */
+  private driverDate(c: ColumnMetadata, v: unknown): unknown {
+    const at: unknown = this.dataSource.driver.preparePersistentValue(v, Object.create(c, { utc: { value: false } }) as ColumnMetadata);
+    return at instanceof Date && this.driverOffset() === 0 ? sameClockInUtc(at) : at;
+  }
+
   /** Entity-space value -> driver storage format (dates, booleans, transformers), for raw query parameters. */
   private persist(c: ColumnMetadata, v: unknown): unknown {
     if (v === null || v === undefined) return v;
@@ -1690,7 +1726,7 @@ export class TypeormStudioAdapter {
     if (v instanceof ExactJson) return v.text;
     if (Array.isArray(v) && this.nativeArray(c) && /^jsonb?$/.test(columnType(c).name)) return jsonArrayText(v);
     try {
-      out = this.dataSource.driver.preparePersistentValue(v, c);
+      out = this.otherClock(c) ? this.driverDate(c, v) : this.dataSource.driver.preparePersistentValue(v, c);
     } catch {
       return v;
     }
@@ -1762,7 +1798,12 @@ export class TypeormStudioAdapter {
     const keys = new Set<RelationMetadata>();
     for (const [name, raw] of Object.entries(values)) {
       const c = this.column(m, name);
-      const v = this.coerce(c, raw);
+      let v = this.coerce(c, raw);
+      // a transformer gets what was typed: see exactlySaved()
+      if (v !== null && v !== undefined && !c.transformer && this.otherClock(c)) {
+        v = this.driverDate(c, v);
+        if (c.utc && columnType(c).name === "date" && v instanceof Date) v = sameClockInUtc(v); // TypeORM takes its UTC day
+      }
       const rel = c.isVirtual && !m.isJunction ? c.relationMetadata : undefined;
       if (rel && rel.joinColumns.every((j) => (this.coerce(j, values[j.databaseName]) ?? null) === null)) {
         this.holder(entity, rel)[rel.propertyName] = null;
@@ -2077,8 +2118,9 @@ export class TypeormStudioAdapter {
       const entity = this.toEntity(as, clean, true);
       const exact = this.exactlySaved(as, clean);
       const rounded = exact.some((e) => e.column.isPrimary) || m.primaryColumns.some((c) => (this.exactDecimal(c) || this.bigInteger(c)) && !fitsNumber(String(clean[c.databaseName])));
-      if (existing === "update" && rounded && (await this.keyTaken(em, m, clean))) {
-        // save() would look for the rounded key
+      const misread = as.columns.some((c) => c.databaseName in clean && columnType(c).name === "date" && (c.utc || this.driverOffset() !== null));
+      if (existing === "update" && (rounded || misread) && (await this.keyTaken(em, m, clean))) {
+        // save() would look for the rounded key, or compare with another day than the row has
         const key = this.pkOnly(m, clean);
         await this.updateRows(em, m, [{ row: key, changes: Object.fromEntries(Object.entries(clean).filter(([k]) => !(k in key))) }]);
         out.push(key);
@@ -2092,8 +2134,7 @@ export class TypeormStudioAdapter {
       const saved = junction ? (await em.createQueryBuilder().insert().into(m.target).values(entity).setParameters(params).execute(), entity) : await repo.save(repo.create(entity));
       const pkRow: Record<string, unknown> = {};
       for (const c of m.primaryColumns) {
-        const v = c.getEntityValue(saved);
-        pkRow[c.databaseName] = v;
+        pkRow[c.databaseName] = this.otherClock(c) && c.databaseName in clean ? clean[c.databaseName] : c.getEntityValue(saved);
       }
       // by table name, so that this isn't one more version of the row
       if (exact.length && !junction) await this.writeColumns(em, m, pkRow, exact.map((e) => ({ column: e.column, sql: e.sql })), params);

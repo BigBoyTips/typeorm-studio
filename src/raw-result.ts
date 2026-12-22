@@ -42,7 +42,7 @@ function objectRows(records: unknown, affected: unknown): RawTable {
 const pad = (n: number, width = 2) => String(n).padStart(width, "0");
 
 /** A date without a time, which drivers return as midnight somewhere: `offset` minutes from UTC, or the server's own zone. */
-const dateOnly = (offset: number | null): Read => (v) => {
+export const dateOnly = (offset: number | null): Read => (v) => {
   if (!(v instanceof Date) || Number.isNaN(v.getTime())) return v;
   if (offset === null) return `${pad(v.getFullYear(), 4)}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`;
   const d = new Date(v.getTime() + offset * 60_000);

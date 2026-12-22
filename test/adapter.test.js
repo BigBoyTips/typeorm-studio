@@ -3671,3 +3671,53 @@ test("a save is compared with the row in the table, not with the one in TypeORM'
     await own.destroy();
   }
 });
+
+test("a day is the same day whatever zone the driver reads dates in", { skip: DB === "sqlite" && "SQLite keeps dates as text" }, async () => {
+  const zone = process.env.TZ;
+  const options = { postgres: {}, mssql: { options: { ...CONNECTIONS.mssql.options, useUTC: true } } }[DB] ?? { timezone: "Z" };
+  const shout = { to: (v) => v && String(v).replace("!", ""), from: (v) => v && `${v}!` };
+  const E = new EntitySchema({
+    name: "StudioDay",
+    tableName: "studio_day",
+    columns: { day: { type: "date", primary: true }, utc: { type: "date", utc: true }, loud: { type: "date", transformer: shout }, at: { type: "time" }, n: { type: Number } },
+  });
+  const own = await new DataSource({ ...CONNECTIONS[DB], ...options, entities: [E], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const go = async (request) => {
+      const r = await run({ table: "StudioDay", ...request });
+      assert.equal(r.ok, true, r.error?.message);
+      return JSON.parse(JSON.stringify(r.result));
+    };
+    const text = { mssql: (c) => `CONVERT(varchar(10), ${c}, 23)`, postgres: (c) => `CAST(${c} AS text)` }[DB] ?? ((c) => `CAST(${c} AS char)`);
+    const stored = async () => ({ ...(await own.query(`SELECT ${["day", "utc", "loud"].map((c) => `${text(c)} AS ${c}`).join(", ")}, n FROM studio_day`))[0] });
+    for (const tz of ["America/St_Johns", "Asia/Phnom_Penh"]) {
+      process.env.TZ = tz;
+      const day = "2026-03-01", row = { day, utc: day, loud: `${day}!`, at: "04:30:00", n: 1 };
+      const is = async (n, d = day) => assert.deepEqual(await stored(), { day: d, utc: d, loud: d, n }, tz);
+      assert.deepEqual((await go({ procedure: "insert", rows: [row] })).rows, [row], tz);
+      await is(1);
+      const page = { procedure: "query", pageIndex: 0, pageSize: 9, sortOrder: [] };
+      const [shown] = (await go(page)).rows;
+      assert.deepEqual(shown, row, tz);
+      for (const c of ["day", "utc", "loud", "at"]) assert.equal((await go({ ...page, filter: g([f(c, "=", shown[c])]) })).rows.length, 1, `${tz}: ${c}`);
+      await go({ procedure: "update", updates: [{ row: shown, changes: { ...shown, n: 2 }, original: shown }] });
+      await is(2);
+      await go({ procedure: "insert", rows: [{ ...row, n: 3 }], existing: "update" });
+      await is(3);
+      const { sql } = await go({ procedure: "rows-sql", rows: [shown] });
+      await own.query("DELETE FROM studio_day");
+      await own.query(sql);
+      await is(3);
+      const next = "2026-03-02";
+      await go({ procedure: "update", updates: [{ row: shown, changes: { day: next, utc: next, loud: `${next}!` } }] });
+      await is(3, next);
+      assert.equal((await go({ procedure: "delete", rows: [{ day: next }] })).affected, 1);
+    }
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+    await own.query("DROP TABLE studio_day");
+    await own.destroy();
+  }
+});
