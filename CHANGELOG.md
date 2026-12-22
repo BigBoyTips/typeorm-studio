@@ -408,6 +408,9 @@ All notable changes to this project are listed here. The format follows
 - **Studio could bring the application to a standstill.** Each click on a locked or very large table held
   two connections of the application's pool until its queries were done; a few clicks, and none was left.
   Studio's reads now share half of the pool at most. The rest wait, and say why after 15 seconds.
+- **MongoDB: a save that failed halfway left the documents before the failing one stored.** Saving again
+  then added new ones twice, or was refused because of Studio's own change. Studio now puts them back as
+  they were, with the exact types of their values, and names any that someone else has changed since.
 
 ## [2.2.2] - 2026-12-20
 

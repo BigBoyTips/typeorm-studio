@@ -138,6 +138,8 @@ was made (the time it carries in its first 4 bytes).
   so does the open table once its unfiltered page loads. They refresh after
   you save or delete rows.
 - **Edits are staged** (yellow) and saved together in one transaction.
+  MongoDB has none here: if one document can't be saved, Studio puts the others
+  of that save back as they were.
   After a save, **Undo** in the toast (or Ctrl/⌘+Z in the grid) puts the
   edited cells back to their earlier values and deletes the rows that save
   inserted. It covers the last save on the open table; deletes can't be undone.
