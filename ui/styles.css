@@ -401,6 +401,17 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
 
 /* ---------- pager ---------- */
 .pager-bar { display: flex; align-items: center; gap: 8px; padding: 10px 12px; flex-wrap: wrap; }
+/* with the row preview open the footer gets narrow: give up labels before anything wraps to a second line */
+.pager-bar { container: pager-bar / inline-size; }
+@container pager-bar (max-width: 820px) {
+  #info-btn { width: 36px; padding: 0; justify-content: center; }
+  #info-btn .tb-label { display: none; }
+  #pg-first, #pg-last { display: none; }
+}
+@container pager-bar (max-width: 600px) {
+  #row-count { display: none; }
+  .pg-size { padding: 0 8px; gap: 6px; }
+}
 .pager { display: inline-flex; align-items: center; border: 1px solid var(--border-2); border-radius: 8px; background: var(--bg); box-shadow: var(--shadow-xs); height: 36px; overflow: hidden; }
 .pager > * { display: inline-flex; align-items: center; height: 100%; border-right: 1px solid var(--border-2); }
 .pager > *:last-child { border-right: 0; }

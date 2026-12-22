@@ -697,6 +697,21 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.click("#preview-btn"); await settle(400);
   });
 
+  await step("footer stays on one line with the row preview open at 1280px", async () => {
+    await page.setViewportSize({ width: 1280, height: 760 });
+    await go("#table=user&view=table");
+    await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
+    if ((await page.getAttribute("#preview-btn", "aria-expanded")) !== "true") await page.click("#preview-btn");
+    await settle(400);
+    const y = async (sel) => Math.round((await page.locator(sel).boundingBox()).y);
+    assert(Math.abs((await y("#info-btn")) - (await y("#pager"))) <= 2, `info ${await y("#info-btn")} vs pager ${await y("#pager")}`);
+    assert((await page.getAttribute("#info-btn", "aria-label")) === "Table info", "named without its label");
+    await page.click("#preview-btn");
+    assert((await page.getAttribute("#preview-btn", "aria-expanded")) === "false", "preview closed again");
+    await page.setViewportSize({ width: 1440, height: 860 });
+    await settle(300);
+  });
+
   await step("the row under the pointer is highlighted, also when selected", async () => {
     await go("#table=post&view=table");
     const bg = (row) => page.locator(`#grid tbody tr[data-r="${row - 1}"] td`).evaluateAll((tds) => [...new Set(tds.map((td) => getComputedStyle(td).backgroundColor))]);
