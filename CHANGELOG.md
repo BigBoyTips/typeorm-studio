@@ -364,6 +364,9 @@ All notable changes to this project are listed here. The format follows
 - **Moving a row in a nested-set or materialized-path tree** could leave TypeORM's own tree
   queries with the wrong rows: after a move to a row above its parent, or in larger trees where
   one id ends like another (1 and 11). Studio now places the row and those below it itself.
+- **SQLite: two saves at the same moment**, from two tabs for example, both failed, and every
+  save after them did too, the application's own transactions included, until a restart. Studio's
+  writes now take turns, and wait for a transaction the application has open.
 
 ## [2.2.2] - 2026-12-20
 

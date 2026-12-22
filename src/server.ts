@@ -4,6 +4,7 @@ import * as http from "http";
 import * as path from "path";
 import * as zlib from "zlib";
 import type { DataSource } from "typeorm";
+import { inTurn } from "./turns";
 import { jsonReplacer, MAX_PAGE_SIZE, StudioError, TypeormStudioAdapter } from "./adapter";
 import { checkRequest } from "./check-request";
 import { CapturedQuery, INSIGHT_SORTS, QueryInsights, studioContext } from "./insights";
@@ -120,6 +121,9 @@ const LOCKED_PAGE = `<!doctype html><meta charset="utf-8"><title>TypeORM Studio<
 <h1 style="font-size:1.25rem">This Studio needs its access token</h1>
 <p>Open the link that <code>typeorm-studio</code> printed in your terminal. It ends with <code>?token=…</code>.</p>`;
 
+/** What writes, opens a transaction or changes the connection. See turns.ts. */
+const TAKES_TURNS = new Set<StudioRequest["procedure"]>(["insert", "update", "delete", "raw", "sql-explain", "schema-diff", "db-object-save", "db-object-run", "db-object-call", "db-object-drop"]);
+
 const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "table-ddl", "insights", "schema-diff", "migrations", "db-objects", "db-object", "table-structure", "row-estimates", "column-stats", "rows-sql"]);
 
 const formatSeconds = (ms: number) => `${Math.round(ms / 100) / 10} s`;
@@ -171,6 +175,10 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
     if (options.readOnly && "filter" in req && hasSqlFilter(req.filter)) {
       throw new StudioError("SQL filters are disabled in read-only mode");
     }
+    return TAKES_TURNS.has(req.procedure) ? inTurn(dataSource, () => perform(req)) : perform(req);
+  }
+
+  async function perform(req: StudioRequest): Promise<unknown> {
     switch (req.procedure) {
       case "introspect":
         return {
