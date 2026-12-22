@@ -90,6 +90,15 @@ export function sameSentValue(now: unknown, sent: unknown): boolean {
   return JSON.stringify(now ?? null, jsonReplacer) === JSON.stringify(sent ?? null);
 }
 
+/** New rows refused because their primary key is already in the table. TypeORM's save() would change the rows there. */
+export class RowExists extends StudioError {
+  constructor(entity: string, keys: Record<string, unknown>[]) {
+    const named = keys.slice(0, 5).map(describeKey).join("; ") + (keys.length > 5 ? ` and ${keys.length - 5} more` : "");
+    super(`Not added: ${keys.length === 1 ? "a row" : `${keys.length} rows`} of ${entity} with ${keys.length === 1 ? "this key exists" : "these keys exist"} already: ${named}`);
+    this.name = "RowExists";
+  }
+}
+
 /** TypeORM leaves these columns out of what it saves without a word, so the value would only seem saved. */
 export function assertSaved(columns: ColumnMetadata[], values: Record<string, unknown>[], action: "insert" | "update", name = (c: ColumnMetadata) => c.databaseName) {
   for (const c of columns) {
@@ -1374,6 +1383,33 @@ export class TypeormStudioAdapter {
     return this.hydrate(m, await qb.getRawOne());
   }
 
+  /** Whether the table has a row with this primary key, deleted or not. A key the database fills in is not taken. */
+  private async keyTaken(em: { createQueryBuilder(): SelectQueryBuilder<ObjectLiteral> }, m: EntityMetadata, row: Record<string, unknown>): Promise<boolean> {
+    if (!m.primaryColumns.length || m.primaryColumns.some((c) => row[c.databaseName] === null || row[c.databaseName] === undefined)) return false;
+    const qb = em.createQueryBuilder().select("1", "taken").from(m.target, ALIAS).withDeleted().cache(false);
+    m.primaryColumns.forEach((c, i) => qb.andWhere(`${this.ref(c.databaseName)} = :pk${i}`, { [`pk${i}`]: this.persist(c, this.coerce(c, row[c.databaseName])) }));
+    return (await qb.getRawOne()) !== undefined;
+  }
+
+  /**
+   * True when no row of a batch can meet another one: a quick look, so that a large import isn't slowed
+   * by one query per row. False only means that each row has to be checked.
+   */
+  private async keysFree(em: { createQueryBuilder(): SelectQueryBuilder<ObjectLiteral> }, m: EntityMetadata, rows: Record<string, unknown>[]): Promise<boolean> {
+    if (m.primaryColumns.length !== 1) return false;
+    const [c] = m.primaryColumns;
+    const keys = rows.map((r) => r[c.databaseName]).filter((v) => v !== null && v !== undefined && (v !== "" || columnType(c).group === "string")).map((v) => this.coerce(c, v));
+    // many databases take "é", "E" and "e " for one key
+    const alike = new Set(keys.map((k) => (k !== null && typeof k === "object" ? JSON.stringify(k) : String(k)).normalize("NFKD").replace(/[^\p{L}\p{N}\p{P}\p{S}]/gu, "").toLowerCase()));
+    if (alike.size < keys.length) return false;
+    for (let i = 0; i < keys.length; i += 500) {
+      const pks = keys.slice(i, i + 500).map((k) => this.persist(c, k));
+      const qb = em.createQueryBuilder().select("1", "taken").from(m.target, ALIAS).withDeleted().cache(false).where(`${this.ref(c.databaseName)} IN (:...pks)`, { pks }).limit(1);
+      if ((await qb.getRawOne()) !== undefined) return false;
+    }
+    return true;
+  }
+
   private async reload(m: EntityMetadata, pkRow: Record<string, unknown>) {
     const qb = this.baseSelect(m).withDeleted();
     m.primaryColumns.forEach((c, i) => {
@@ -1387,13 +1423,15 @@ export class TypeormStudioAdapter {
     if (m.tableType === "view") throw new StudioError(`${m.name} is a view and cannot be modified`);
   }
 
-  async insert(table: string, rows: Record<string, unknown>[]) {
+  async insert(table: string, rows: Record<string, unknown>[], existing?: "update") {
     const m = this.meta(table);
     this.assertWritable(m);
     assertSaved(m.columns, rows, "insert");
     const inserted = await this.dataSource.transaction(async (em) => {
       const out: Record<string, unknown>[] = [];
+      const taken: Record<string, unknown>[] = [];
       await this.assertGeometry(em, m, rows);
+      const check = existing !== "update" && !(await this.keysFree(em, m, rows));
       for (const given of rows) {
         const as = this.insertedAs(m, given);
         const repo = em.getRepository(as.target);
@@ -1407,6 +1445,11 @@ export class TypeormStudioAdapter {
         const clean = Object.fromEntries(
           Object.entries(row).filter(([k, v]) => v !== undefined && (v !== "" || columnType(this.column(m, k)).group === "string")),
         );
+        // also finds a key given twice in `rows`
+        if (check && (await this.keyTaken(em, m, clean))) {
+          taken.push(this.pkOnly(m, clean));
+          continue;
+        }
         const entity = this.toEntity(as, clean);
         // A many-to-many junction's columns are virtual relation columns, which repo.create()
         // drops, so the row would be inserted as NULLs; insert its values as they are.
@@ -1418,6 +1461,7 @@ export class TypeormStudioAdapter {
         }
         out.push(pkRow);
       }
+      if (taken.length) throw new RowExists(m.name, taken);
       return out;
     });
     return { rows: await Promise.all(inserted.map((pk) => this.reload(m, pk))) };

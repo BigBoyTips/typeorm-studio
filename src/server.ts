@@ -215,7 +215,7 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       case "export":
         return exportRows(req);
       case "insert":
-        return adapter.insert(req.table, req.rows);
+        return adapter.insert(req.table, req.rows, req.existing);
       case "update":
         return adapter.update(req.table, req.updates);
       case "delete":

@@ -45,6 +45,7 @@ export function checkRequest(req: StudioRequest): void {
   if (["insert", "delete", "rows-sql"].includes(String(r.procedure)) && !(Array.isArray(r.rows) && r.rows.every(isObject))) {
     throw new StudioError("`rows` must be a list of objects");
   }
+  if (r.procedure === "insert" && has("existing") && r.existing !== "update") throw new StudioError('`existing` can only be "update"');
   if (r.procedure === "update" && !(Array.isArray(r.updates) && r.updates.every((u) => isObject(u) && isObject(u.row) && isObject(u.changes)))) {
     throw new StudioError("`updates` must be a list of { row, changes }");
   }

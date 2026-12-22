@@ -1039,6 +1039,34 @@ test("reads skip TypeORM's cache and its replicas, and a search leaves the conne
   }
 });
 
+test("a new row never overwrites the row that has its key", async () => {
+  const T = new EntitySchema({ name: "StudioTaken", tableName: "studio_taken", columns: { id: { type: Number, primary: true }, name: { type: String, length: 50, nullable: true }, gone: { type: DB === "postgres" ? "timestamp" : "datetime", nullable: true, deleteDate: true } } });
+  const P = new EntitySchema({ name: "StudioTakenPair", tableName: "studio_taken_pair", columns: { a: { type: Number, primary: true }, b: { type: String, length: 20, primary: true }, name: { type: String, length: 50, nullable: true } } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [T, P], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const ok = async (req) => { const r = await run(req); assert.ok(r.ok, r.error?.message); return r.result; };
+    const table = "StudioTaken";
+    for (const t of ["studio_taken", "studio_taken_pair"]) await own.query(`DELETE FROM ${t}`);
+    await ok({ procedure: "insert", table, rows: [{ id: 1, name: "first" }, { id: 2, name: "deleted", gone: "2024-01-01T00:00:00Z" }] });
+    const names = async () => (await ok({ procedure: "query", table, pageIndex: 0, pageSize: 9, withDeleted: true })).rows.map((r) => `${r.id} ${r.name}`);
+    const refused = async (t, rows, message) => { const r = await run({ procedure: "insert", table: t, rows }); assert.equal(r.ok, false); assert.equal(r.error.name, "RowExists"); assert.match(r.error.message, message); };
+    await refused(table, [{ id: 1, name: "x" }], /with this key exists already: id 1$/);
+    await refused(table, [{ id: "1", name: "x" }, { id: 2 }, { id: 3, name: "new" }], /2 rows of StudioTaken .*: id 1; id 2$/);
+    await refused(table, [{ id: 4, name: "x" }, { id: 4, name: "y" }], /id 4$/);
+    await refused(table, [{ id: 4, name: "x" }, { id: "04", name: "y" }], /id 04$/);
+    assert.deepEqual(await names(), ["1 first", "2 deleted"], "nothing is saved");
+    await ok({ procedure: "insert", table: "StudioTakenPair", rows: [{ a: 1, b: "x", name: "first" }, { a: 1, b: "y" }] });
+    await refused("StudioTakenPair", [{ a: 1, b: "x" }], /a 1, b x$/);
+    await ok({ procedure: "insert", table, rows: [{ id: 1, name: "changed" }, { id: 3, name: "new" }], existing: "update" });
+    assert.deepEqual(await names(), ["1 changed", "2 deleted", "3 new"]);
+    assert.match((await run({ procedure: "insert", table, rows: [], existing: "yes" })).error.message, /`existing`/);
+  } finally {
+    for (const t of ["studio_taken", "studio_taken_pair"]) await own.query(`DROP TABLE ${t}`);
+    await own.destroy();
+  }
+});
+
 test("geometry is read, saved, filtered and copied as TypeORM reads it", { skip: !/postgres|mysql|mariadb|mssql/.test(DB) }, async (t) => {
   if (DB === "postgres") {
     const [ext] = await ds.query("SELECT 1 FROM pg_available_extensions WHERE name = 'postgis'");
