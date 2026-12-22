@@ -233,7 +233,8 @@ was made (the time it carries in its first 4 bytes).
   times in UTC** in the **⋯** menu shows and edits them in UTC instead, with
   local time in the tooltip.
 - **Masked columns**: values of columns the entity marks `select: false`, such
-  as password hashes, show as `••••••` in the grid, the row preview and tooltips,
+  as password hashes, show as `••••••` in the grid, the row preview, tooltips,
+  the column's values, comparisons and the review of staged changes,
   so they aren't on screen by accident. The eye in the column header shows them
   until you reload the page. This only covers the display: the values still reach
   the browser, opening a cell's editor shows its value, and copies, exports and
@@ -413,7 +414,7 @@ SQL (or Query) view with one click.
   type, and removes single entries. Clearing the history keeps saved queries.
 - **Files**: open a `.sql` file (`.js` for MongoDB) with the upload button or
   by dropping it on the editor. Download the editor's text with the download
-  button or Ctrl/⌘+S; it keeps the name of the file you opened. Files over
+  button or Ctrl/⌘+Shift+S; it keeps the name of the file you opened. Files over
   5 MB are refused.
 
 ### Queries

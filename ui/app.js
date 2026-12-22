@@ -423,6 +423,8 @@
   const revealed = new Set();
   const maskKey = (c) => `${S.table}.${c.name}`;
   const masked = (c, v) => !!c?.isMasked && v !== null && v !== undefined && !revealed.has(maskKey(c));
+  /** `text`, or dots when the value is masked: for menus, dialogs and lists that name a value. */
+  const maskedText = (c, v, text) => (masked(c, v) ? MASK : text);
   function toggleReveal(c) {
     const k = maskKey(c);
     if (!revealed.delete(k)) revealed.add(k);
@@ -1256,9 +1258,10 @@
     if (!pop.contains(body) || S.table !== table) return; // closed, or another table opened meanwhile
     const pct = (n) => (r.rows ? `${Math.round((n / r.rows) * 1000) / 10}%` : "0%");
     // as the grid shows it: timestamps in local time, true/false for booleans
-    const show = (v) => { const d = asDate(c, v); return d ? localStamp(d) : c.group === "boolean" ? String(v === true || v === 1 || v === "1" || v === "true" || v === "t") : asText(v, c); };
+    const show = (v) => { if (masked(c, v)) return MASK; const d = asDate(c, v); return d ? localStamp(d) : c.group === "boolean" ? String(v === true || v === 1 || v === "1" || v === "true" || v === "t") : asText(v, c); };
     const filtered = S.filter.filters.length || S.search;
-    const canFilter = !(c.isArray || ["json", "binary", "datetime"].includes(c.group));
+    // a filter pill would spell a masked value out
+    const canFilter = !(c.isArray || masked(c, "") || ["json", "binary", "datetime"].includes(c.group));
     const filterOn = (operator, value) => {
       closeFloating();
       if (!confirmDiscard()) return;
@@ -1380,7 +1383,7 @@
     const base = { "data-r": r, "data-c": ci, style: pinSt, id: focused ? "grid-active-cell" : undefined, "aria-selected": focused || inRange ? "true" : undefined };
     if (gc.rel) {
       return el("td", { ...base, class: [pinCls, focused && "focus", inRange && "in-range"].filter(Boolean).join(" ") },
-        dr.kind === "new" ? "" : el("div", { class: "cellwrap" }, el("span", {}), el("a", { class: "go", "data-act": "rel", href: relationLink(gc.rel, dr.data), title: `Show related ${gc.rel.target} rows (Ctrl/Cmd+click: new tab) (${MOD_KEY}+Enter)`, "aria-label": `Show related ${gc.rel.target} rows` }, ico("arrow"))));
+        dr.kind === "new" ? "" : el("div", { class: "cellwrap" }, el("span", {}), el("a", { class: "go", "data-act": "rel", href: relationLink(gc.rel, dr.data), title: `Show related ${gc.rel.target} rows (${MOD_KEY}+Enter; ${MOD_KEY}+click: new tab)`, "aria-label": `Show related ${gc.rel.target} rows` }, ico("arrow"))));
     }
     const c = gc.col;
     const v = cellValue(dr, c.name);
@@ -1398,7 +1401,7 @@
     else if (typeof v === "string" && ID_LIKE.test(v) && !(S.search && v.toLowerCase().includes(S.search.toLowerCase()))) content = idText(v);
     else content = masked(c, v) ? maskNote() : format(c, v);
     if (c.fk && v !== null && v !== undefined && dr.kind === "row") {
-      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("a", { class: "go fk-go", "data-act": "fk", href: fkLink(c, v), title: `Open ${c.fk.entity} where ${c.fk.column} = ${masked(c, v) ? MASK : v} (Ctrl/Cmd+click: new tab) (${MOD_KEY}+Enter)`, "aria-label": `Open referenced ${c.fk.entity}` }, ico("arrow"))));
+      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("a", { class: "go fk-go", "data-act": "fk", href: fkLink(c, v), title: `Open ${c.fk.entity} where ${c.fk.column} = ${masked(c, v) ? MASK : v} (${MOD_KEY}+Enter; ${MOD_KEY}+click: new tab)`, "aria-label": `Open referenced ${c.fk.entity}` }, ico("arrow"))));
     } else td.append(content);
     return td;
   }
@@ -1580,8 +1583,8 @@
         items.push(item("filter", `Only rows where ${c.name} is not null`, () => addCellFilter(c.name, "is not null")));
       } else if (filterableValue(c, v)) {
         const text = String(v);
-        items.push(item("filter", `Only rows where ${c.name} = ${filterText(text)}`, () => addCellFilter(c.name, "=", text), { "data-act": "filter-eq" }));
-        items.push(item("filter", `Exclude ${c.name} = ${filterText(text)}`, () => addCellFilter(c.name, "!=", text), { "data-act": "filter-ne", title: "Rows where it is NULL are left out too" }));
+        items.push(item("filter", `Only rows where ${c.name} = ${maskedText(c, v, filterText(text))}`, () => addCellFilter(c.name, "=", text), { "data-act": "filter-eq" }));
+        items.push(item("filter", `Exclude ${c.name} = ${maskedText(c, v, filterText(text))}`, () => addCellFilter(c.name, "!=", text), { "data-act": "filter-ne", title: "Rows where it is NULL are left out too" }));
       } else {
         items.push(item("filter", `Only rows where ${c.name} is not null`, () => addCellFilter(c.name, "is not null")));
       }
@@ -1715,7 +1718,7 @@
       el("button", { class: "icon-btn sm", title: "Previous row", "aria-label": "Previous row", disabled: r === 0, onclick: () => stepRowPanel(-1) }, ico("up")),
       el("button", { class: "icon-btn sm", title: "Next row", "aria-label": "Next row", disabled: r === drs.length - 1, onclick: () => stepRowPanel(1) }, ico("down")),
       el("button", { class: "icon-btn sm", title: "Copy row as JSON", "aria-label": "Copy row as JSON", onclick: () => copyPreviewed(dr) }, ico("copy")),
-      dr.kind === "row" && t.primaryKeys.length ? el("button", { class: "icon-btn sm", title: "Copy link to this row", "aria-label": "Copy link to this row", onclick: () => copyRowLink(dr) }, ico("link")) : null,
+      dr.kind === "row" && t.primaryKeys.length ? el("button", { class: "icon-btn sm", title: "Copy link to this row", "aria-label": "Copy link to this row", onclick: () => copyRowLink(dr) }, ico("link")) : "",
       close);
     if (held) $("#rp-head").querySelector(`[aria-label="${held}"]`)?.focus();
 
@@ -2102,6 +2105,7 @@
     const short = (v, c) => {
       if (v === null || v === undefined) return el("span", { class: "rv-null", text: v === null ? "NULL" : "default" });
       const s = c && c.group === "datetime" && !Number.isNaN(new Date(v).getTime()) && c.type !== "date" ? localStamp(new Date(v)) : asText(v, c);
+      if (masked(c, v)) return maskNote();
       return el("span", { class: "rv-val", title: s.length > 120 ? s : null, text: s === "" ? "“”" : s.length > 120 ? s.slice(0, 120) + "…" : s });
     };
     const keyText = (row) => t.primaryKeys.map((k) => (t.primaryKeys.length > 1 ? `${k} ${asText(row[k])}` : asText(row[k]))).join(", ");
@@ -2305,7 +2309,7 @@
   }
   /** The column that names a row of a table: name, title, label, email…, else its first text column. */
   function labelColumn(t) {
-    const text = t.columns.filter((c) => c.group === "string" && !c.isPrimary && !c.fk);
+    const text = t.columns.filter((c) => c.group === "string" && !c.isPrimary && !c.isMasked && !c.fk);
     for (const re of [/^(name|title|label|display_?name|full_?name)$/i, /name$|title$/i, /^(email|username|login|slug|code|sku)$/i]) {
       const hit = text.find((c) => re.test(c.name));
       if (hit) return hit;
@@ -2516,14 +2520,6 @@
     e.clipboardData.setData("text/plain", text);
     toast("Copied");
   }
-  /**
-   * Pastes tab-separated text (from a spreadsheet, or "Copy as TSV") at the focused cell.
-   * - A first line naming grid columns is a header: values then go to those columns by name.
-   * - Pasted into a draft row, each line fills a draft row, adding drafts as needed, so a
-   *   paste never spills into saved rows. Empty cells leave the draft's column unset, and with
-   *   a header, generated and managed columns are skipped, so copied rows insert as new ones.
-   * - Over saved rows, lines past the loaded rows are not pasted and the toast says so.
-   */
   /** Copies the top cell of each selected column into the selected cells below it, as staged edits. */
   function fillDown() {
     if (isReadOnly()) return;
@@ -2548,6 +2544,14 @@
     render();
     toast(n ? `Filled ${plural(n, "cell")} — review and save` : "Nothing to fill: those cells can't be edited");
   }
+  /**
+   * Pastes tab-separated text (from a spreadsheet, or "Copy as TSV") at the focused cell.
+   * - A first line naming grid columns is a header: values then go to those columns by name.
+   * - Pasted into a draft row, each line fills a draft row, adding drafts as needed, so a
+   *   paste never spills into saved rows. Empty cells leave the draft's column unset, and with
+   *   a header, generated and managed columns are skipped, so copied rows insert as new ones.
+   * - Over saved rows, lines past the loaded rows are not pasted and the toast says so.
+   */
   function onPaste(e) {
     if (S.view !== "table" || document.activeElement !== $("#grid-wrap") || !S.focus || isReadOnly()) return;
     const text = e.clipboardData.getData("text/plain");
@@ -2669,7 +2673,7 @@
     const label = (ri) => t.primaryKeys.map((k) => `${k} = ${asText(S.rows[ri][k])}`).join(", ") || `Row ${ri + 1}`;
     const diffs = cols.filter((c) => !same(val(a, c), val(b, c)));
     const shown = onlyDiff ? diffs : cols;
-    const show = (v, c) => (v === null || v === undefined ? el("span", { class: "cmp-null", text: "NULL" }) : el("span", { class: "cmp-val", text: c.group === "datetime" && c.type !== "date" && !Number.isNaN(new Date(v).getTime()) ? localStamp(new Date(v)) : asText(v, c) }));
+    const show = (v, c) => (v === null || v === undefined ? el("span", { class: "cmp-null", text: "NULL" }) : masked(c, v) ? maskNote() : el("span", { class: "cmp-val", text: c.group === "datetime" && c.type !== "date" && !Number.isNaN(new Date(v).getTime()) ? localStamp(new Date(v)) : asText(v, c) }));
     const toggle = el("input", { type: "checkbox", id: "compare-only", checked: onlyDiff, onchange: (e) => { store.set("compare-only-diff", e.target.checked); openCompare(e.target.checked); } });
     pop.replaceChildren(el("div", { class: "pv-body compare", role: "dialog", "aria-label": "Compare two rows" },
       el("div", { class: "imp-head" }, `${t.tableName}: `, el("span", { class: "muted", id: "compare-summary", text: diffs.length ? `${plural(diffs.length, "column")} differ` : "the rows are the same" })),
@@ -2748,7 +2752,7 @@
           el("span", { text: gc.col ? gc.col.name : gc.rel.name }),
           el("span", { class: "hint", text: gc.joined ? `joined · ${gc.col.dbType || gc.col.type}` : gc.col ? (gc.col.dbType || gc.col.type) : `› ${gc.rel.target}` })))
         : [el("div", { class: "m-empty", text: "No column matches" })]));
-      actions.replaceChildren(
+      actions.replaceChildren(...[
         filtered && shown.length ? el("button", { class: "m-item", id: "columns-only", onclick: () => { setHidden(all.filter((gc) => !shown.includes(gc)).map((gc) => gc.key)); draw(); find.focus(); } }, ico("eye"), el("span", { text: `Show only ${shown.length === 1 ? "this column" : `these ${shown.length} columns`}` })) : null,
         el("button", { class: "m-item", disabled: !hidden.length, onclick: () => { setHidden([]); draw(); } }, ico("eye"), el("span", { text: "Show all columns" })),
         el("div", { class: "m-sep" }),
@@ -2758,7 +2762,8 @@
           return el("button", { class: "m-item", role: "menuitemradio", "aria-checked": String(on), onclick: () => { setColumnOrder(v === "entity" ? "entity" : null); draw(); } },
             el("span", { class: "m-radio", "aria-hidden": "true", text: on ? "●" : "○" }), el("span", { text: label }));
         }),
-        el("button", { class: "m-item", disabled: !Object.keys(S.widths[S.table] || {}).length, onclick: () => { closeFloating(); resetWidths(); } }, ico("fitcols"), el("span", { text: "Reset column widths" })));
+        el("button", { class: "m-item", disabled: !Object.keys(S.widths[S.table] || {}).length, onclick: () => { closeFloating(); resetWidths(); } }, ico("fitcols"), el("span", { text: "Reset column widths" })),
+      ].flat().filter(Boolean));
     };
     if (find) {
       find.addEventListener("input", draw);
@@ -2964,7 +2969,7 @@
       el("button", { class: "m-item", role: "menuitem", id: "shortcuts-item", onclick: () => openShortcuts() }, ico("info"), el("span", { text: "Keyboard shortcuts" }), el("kbd", { class: "hint", text: "?" })),
       el("div", { class: "m-sep" }),
       el("button", { class: "m-item", role: "menuitem", id: "palette-item", onclick: () => { closeFloating(); openPalette(); } },
-        ico("search"), el("span", { text: "Jump to…" }), el("kbd", { class: "m-kbd", text: /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl+K" })),
+        ico("search"), el("span", { text: "Jump to…" }), el("kbd", { class: "m-kbd", text: `${MOD_KEY}+K` })),
       el("div", { class: "m-group", text: "Display" }),
       (() => {
         const on = $("#app").classList.contains("dense");
@@ -2989,40 +2994,61 @@
   }
 
   /* ---------- keyboard shortcuts ---------- */
-  const MOD = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
   /** [section, [[keys, what]]]: keys separated by " / " are alternatives, "+" joins a chord. */
   const SHORTCUTS = () => [
     ["General", [
       ["?", "Show this list"],
+      [`${MOD_KEY}+K`, "Jump to a table, view or action"],
       ["Esc", "Close a menu, popover or panel"],
+    ]],
+    ["Table list", [
+      ["↑ / ↓ / Home / End", "Move through the tables"],
+      ["Shift+F10", "Open the table's menu"],
     ]],
     ["Table (click a cell first)", [
       ["Arrow keys", "Move between cells"],
       ["Shift+Arrow keys", "Select a range of cells"],
-      [`${MOD}+Arrow keys`, "Jump to the first or last row or column"],
+      [`${MOD_KEY}+Arrow keys`, "Jump to the first or last row or column"],
       ["Home / End", "First or last cell of the row"],
-      [`${MOD}+Home / ${MOD}+End`, "First or last cell of the table"],
+      [`${MOD_KEY}+Home / ${MOD_KEY}+End`, "First or last cell of the table"],
       ["PageUp / PageDown", "Move 15 rows"],
+      [`${MOD_KEY}+A`, "Select every loaded cell"],
+      ["Ctrl+Space", "Select the column"],
       ["Enter / F2", "Edit the cell"],
       ["Any letter or digit", "Start editing with it"],
       ["Space", "Switch a true/false cell"],
       ["Delete / Backspace", "Clear the selected cells (NULL where allowed)"],
-      [`${MOD}+C / ${MOD}+V`, "Copy or paste cells as tab-separated text"],
+      [`${MOD_KEY}+C / ${MOD_KEY}+V`, "Copy or paste cells as tab-separated text"],
+      [`${MOD_KEY}+D`, "Fill the top value down the selected cells"],
+      [`${MOD_KEY}+Z`, "Undo the last unsaved change, or the last save"],
+      [`${MOD_KEY}+Shift+Z / ${MOD_KEY}+Y`, "Redo an unsaved change"],
+      [`${MOD_KEY}+S`, "Save staged edits"],
+      [`${MOD_KEY}+Enter`, "Open the row or rows the cell points at"],
+      ["Shift+F10", "Open the cell's menu"],
       ["Shift+Space", "Open or close the row preview"],
-      [`${MOD}+S`, "Save staged edits"],
+      [`${MOD_KEY}+F / /`, "Search the table"],
       ["Esc", "Leave the cell"],
     ]],
     ["Editing a cell", [
       ["Enter", "Save the value"],
       ["Shift+Enter", "New line"],
-      [`${MOD}+Enter`, "Save a JSON value"],
+      [`${MOD_KEY}+Enter`, "Save a JSON value"],
+      ["Shift+Alt+F", "Indent a JSON value"],
       ["Tab / Shift+Tab", "Save and edit the next or previous cell"],
       ["Esc", "Cancel"],
     ]],
     [isMongo() ? "Query" : "SQL", [
-      [`${MOD}+Enter`, "Run the editor's text, or only the selection"],
+      [`${MOD_KEY}+Enter`, "Run the editor's text, or only the selection"],
+      ...(isMongo() ? [] : [
+        [`${MOD_KEY}+Shift+Enter`, "Run the statement at the cursor"],
+        ["Shift+Alt+F", "Format the text, or only the selection"],
+      ]),
+      [`${MOD_KEY}+S`, "Save the query under a name"],
+      [`${MOD_KEY}+Shift+S`, "Download the text as a file"],
+      [`${MOD_KEY}+F`, "Find and replace"],
     ]],
     ["Visualizer", [
+      [`${MOD_KEY}+F`, "Find a table or column"],
       ["+ / -", "Zoom in or out"],
       ["0", "Fit the diagram"],
       ["Arrow keys", "Pan"],
@@ -3773,16 +3799,13 @@
    * value, cached until the tables are loaded again; null when there is nothing to show.
    */
   const fkLabels = new Map();
-  // in order of preference
-  const LABEL_NAMES = [/^(display_?name|full_?name)$/i, /^name$/i, /^title$/i, /^label$/i, /^user_?name$/i, /name$/i, /^(email|slug|code)$/i];
   function fkLabel(c, value) {
     const t = S.tables.get(c.fk.entity);
     if (!t || value === null || value === undefined) return Promise.resolve(null);
     const key = `${c.fk.entity}|${c.fk.column}|${asText(value)}`;
     if (!fkLabels.has(key)) {
-      const text = t.columns.filter((x) => x.group === "string" && !x.isPrimary && x.name !== c.fk.column);
-      const pick = LABEL_NAMES.map((re) => text.find((x) => re.test(x.name))).find(Boolean) || text[0];
-      fkLabels.set(key, !pick ? Promise.resolve(null) : call("query", { table: t.id, pageIndex: 0, pageSize: 1, count: false, filter: eqFilter([[c.fk.column, value]]) }, { quiet: true })
+      const pick = labelColumn(t);
+      fkLabels.set(key, !pick || pick.name === c.fk.column ? Promise.resolve(null) : call("query", { table: t.id, pageIndex: 0, pageSize: 1, count: false, filter: eqFilter([[c.fk.column, value]]) }, { quiet: true })
         .then((r) => {
           const row = r.rows[0];
           if (!row) return `${t.tableName}: no row with ${c.fk.column} = ${asText(value)}`;
@@ -4555,12 +4578,13 @@
       try {
         const r = await call("table-ddl", { table: t.id });
         const sql = r.statements.map((q) => prettyCreate(q) + ";").join("\n\n");
-        body.replaceChildren(
+        body.replaceChildren(...[
           sql ? el("pre", { class: "ddl code", text: sql }) : null,
           r.note ? el("p", { class: "note", text: r.note }) : null,
           sql ? el("div", { class: "ep-ddl-actions" },
             el("button", { class: "btn", onclick: () => navigator.clipboard.writeText(sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"), "Copy"),
-            S.caps.sqlEditor ? el("button", { class: "btn", onclick: () => openSqlWith(sql) }, ico("code"), "Open in SQL") : null) : null);
+            S.caps.sqlEditor ? el("button", { class: "btn", onclick: () => openSqlWith(sql) }, ico("code"), "Open in SQL") : null) : null,
+        ].filter(Boolean));
       } catch (e) {
         loaded = false;
         body.replaceChildren(el("p", { class: "note error", text: e.message }));
@@ -4835,9 +4859,10 @@
       openSqlFile(e.dataTransfer.files[0]);
     }, true);
     document.addEventListener("keydown", (e) => {
-      if (S.view !== "sql" || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "s") return;
+      if (S.view !== "sql" || !(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== "s") return;
       e.preventDefault(); // not the browser's "Save page"
-      saveSqlFile();
+      if (e.shiftKey) saveSqlFile();
+      else if (editor) saveQuery(editor.getValue().trim());
     });
   }
   function renderHistory() {
@@ -6202,10 +6227,6 @@
     // the chart is drawn to the panel's size: redraw when that changes
     new ResizeObserver(debounce(() => { if (sqlChartOn && !$("#sql-chart").classList.contains("hidden")) renderSqlChart(); }, 150)).observe($(".sql-grid-wrap"));
     $("#sql-history").onclick = openHistoryMenu;
-    // Ctrl/Cmd + S names the editor's query instead of saving the page
-    $("#sql-editor").addEventListener("keydown", (e) => {
-      if (e.key.toLowerCase() === "s" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && editor) { e.preventDefault(); saveQuery(editor.getValue().trim()); }
-    });
     wireSqlFiles();
 
     $("#console-clear").onclick = () => { S.log = []; renderConsole(); };
