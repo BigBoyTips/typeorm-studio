@@ -1150,6 +1150,34 @@ test("decimals keep every digit", { skip: DB === "sqlite" }, async () => {
   }
 });
 
+test("saves at the same moment each succeed or fail by themselves", async () => {
+  const T = new EntitySchema({ name: "StudioTurn", tableName: "studio_turn", columns: { id: { type: Number, primary: true }, name: { type: String, length: 50 } } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [T], synchronize: true }).initialize();
+  try {
+    const [run, other] = [createStudioDispatcher(own), createStudioDispatcher(own)]; // as with two mounts of Studio
+    const table = "StudioTurn";
+    await own.query("DELETE FROM studio_turn");
+    const results = await Promise.all(Array.from({ length: 12 }, (_, i) => (i % 2 ? run : other)({ procedure: "insert", table, rows: i % 3 ? [{ id: i, name: "x" }] : [{ id: i, name: "x" }, { id: i + 100, name: null }] })));
+    assert.deepEqual(results.map((r) => r.ok), Array.from({ length: 12 }, (_, i) => i % 3 !== 0), results.map((r) => r.error?.message).join(" | "));
+    const ids = async () => (await own.query("SELECT id FROM studio_turn ORDER BY id")).map((r) => r.id);
+    assert.deepEqual(await ids(), [1, 2, 4, 5, 7, 8, 10, 11]);
+    // a transaction of the application's own is not joined, and rolling it back takes nothing of Studio's
+    const runner = own.createQueryRunner();
+    await runner.connect();
+    await runner.startTransaction();
+    await runner.query("SELECT 1");
+    const saved = run({ procedure: "insert", table, rows: [{ id: 50, name: "x" }] });
+    await new Promise((r) => setTimeout(r, 40));
+    await runner.rollbackTransaction();
+    await runner.release();
+    assert.ok((await saved).ok);
+    assert.ok((await ids()).includes(50));
+  } finally {
+    await own.query("DROP TABLE studio_turn");
+    await own.destroy();
+  }
+});
+
 test("geometry is read, saved, filtered and copied as TypeORM reads it", { skip: !/postgres|mysql|mariadb|mssql/.test(DB) }, async (t) => {
   if (DB === "postgres") {
     const [ext] = await ds.query("SELECT 1 FROM pg_available_extensions WHERE name = 'postgis'");
