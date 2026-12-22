@@ -680,7 +680,6 @@
     $("#pg-last").disabled = inf || S.page >= pages - 1;
     $("#pg-input").disabled = inf;
     $("#pg-size-label").textContent = `${S.size} rows per page`;
-    $("#pg-size").setAttribute("aria-label", `Rows per page: ${S.size}`);
     $("#infinite").checked = inf;
     const shown = S.rows.length;
     $("#row-count").textContent = S.total ? (inf ? `${shown.toLocaleString()} of ${S.total.toLocaleString()} rows` : `${(S.page * S.size + 1).toLocaleString()}–${(S.page * S.size + shown).toLocaleString()} of ${S.total.toLocaleString()} rows`) : "";
@@ -904,7 +903,8 @@
     if (!th) return;
     const all = allRowsSelected();
     th.title = gridLayout.ro ? "" : all ? "Deselect all" : "Select all rows";
-    th.replaceChildren(...(all ? [el("span", { class: "ico ico-check" })] : []));
+    // a header needs text for screen readers, also while it shows no check mark
+    th.replaceChildren(...(all ? [el("span", { class: "ico ico-check" })] : []), el("span", { class: "sr-only", text: gridLayout.ro ? "Row" : th.title }));
   }
   /** Selection changed: restyle the rows in the page instead of rebuilding the grid. */
   function refreshSelection() {
@@ -1131,7 +1131,7 @@
     const close = el("button", { class: "icon-btn sm", title: "Close preview (Esc)", "aria-label": "Close preview", onclick: () => { toggleRowPanel(false); $("#preview-btn").focus(); } }, ico("x"));
     if (!drs.length) {
       panel.key = null;
-      $("#rp-head").replaceChildren(el("div", { class: "rp-title" }, el("span", { class: "rp-name", text: t.tableName })), close);
+      $("#rp-head").replaceChildren(el("div", { class: "rp-title" }, el("h2", { class: "rp-name", text: t.tableName })), close);
       $("#rp-body").replaceChildren(el("div", { class: "empty-note", text: "No row to preview" }));
       return;
     }
@@ -1148,7 +1148,7 @@
     // buttons keep the focus when the panel is redrawn for the next row
     const held = document.activeElement && document.activeElement.closest("#rp-head") ? document.activeElement.getAttribute("aria-label") : null;
     $("#rp-head").replaceChildren(
-      el("div", { class: "rp-title" }, el("span", { class: "rp-name", text: t.tableName }), el("span", { class: "muted small", "aria-live": "polite", text: where })),
+      el("div", { class: "rp-title" }, el("h2", { class: "rp-name", text: t.tableName }), el("span", { class: "muted small", "aria-live": "polite", text: where })),
       el("button", { class: "icon-btn sm", title: "Previous row", "aria-label": "Previous row", disabled: r === 0, onclick: () => stepRowPanel(-1) }, ico("up")),
       el("button", { class: "icon-btn sm", title: "Next row", "aria-label": "Next row", disabled: r === drs.length - 1, onclick: () => stepRowPanel(1) }, ico("down")),
       el("button", { class: "icon-btn sm", title: "Copy row as JSON", "aria-label": "Copy row as JSON", onclick: () => copyPreviewed(dr) }, ico("copy")),
@@ -1177,7 +1177,7 @@
     panel.info = key;
     const d = tableDetails(t, (id) => openTable(id), [S.total ? plural(S.total, "row") : null]);
     $("#rp-head").replaceChildren(
-      el("div", { class: "rp-title" }, el("span", { class: "rp-name", text: t.tableName }), el("span", { class: "muted small", text: d.subtitle })),
+      el("div", { class: "rp-title" }, el("h2", { class: "rp-name", text: t.tableName }), el("span", { class: "muted small", text: d.subtitle })),
       el("button", { class: "icon-btn sm", title: "Preview rows instead", "aria-label": "Preview rows", onclick: () => togglePanelMode("row") }, ico("panel")),
       el("button", { class: "icon-btn sm", title: "Close (Esc)", "aria-label": "Close table info", onclick: () => { toggleRowPanel(false); $("#info-btn").focus(); } }, ico("x")));
     const body = $("#rp-body");
@@ -1196,7 +1196,8 @@
         edited ? el("span", { class: "rp-tag", text: "unsaved" }) : null,
         el("span", { class: "t", text: (c.dbType || c.type) + (c.isArray ? "[]" : "") })),
       el("dd", {}, cellEditable(dr, gc)
-          ? el("div", { class: "rp-val rp-edit", role: "button", tabindex: "0", title: "Click to edit", "aria-label": `Edit ${c.name}` }, panelValue(dr, gc, v))
+          // named by its text, so the value read out is the one shown (WCAG 2.5.3)
+          ? el("div", { class: "rp-val rp-edit", role: "button", tabindex: "0", title: "Click to edit" }, el("span", { class: "sr-only", text: `Edit ${c.name}: ` }), panelValue(dr, gc, v))
           : el("div", { class: "rp-val" }, panelValue(dr, gc, v)),
         c.fk && v !== null && v !== undefined && dr.kind === "row"
           ? el("button", { class: "icon-btn sm", title: `Open ${c.fk.entity} where ${c.fk.column} = ${v}`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: () => followFk(c, v) }, ico("arrow")) : null));
@@ -1399,6 +1400,12 @@
   let floatingAnchor = null;
   function place(node, anchor, { width } = {}) {
     node.classList.remove("hidden");
+    // a dialog needs a name: its heading, else what opened it
+    if (node.getAttribute("role") === "dialog") {
+      const head = node.querySelector("h1, h2, h3, .imp-head, legend");
+      const label = (head && head.textContent.trim()) || anchor.getAttribute("aria-label") || anchor.title || anchor.textContent.trim();
+      node.setAttribute("aria-label", (label || "Details").slice(0, 120));
+    }
     if (width) node.style.width = width + "px";
     floatingAnchor = { node, anchor };
     position(node, anchor);
@@ -1497,6 +1504,7 @@
       } }, buttons);
       pop.replaceChildren(el("div", { class: "pv-body" }, list), foot());
       place(pop, anchor, { width: width || Math.max(220, anchor.offsetWidth) });
+      pop.setAttribute("aria-label", `Edit ${c.name}`);
       list.focus();
       return;
     }
@@ -1563,6 +1571,7 @@
     });
     floatingOnClose = () => { if (!done) trySave(true); };
     place(pop, anchor, { width: width || Math.max(280, Math.min(460, anchor.offsetWidth + 80)) });
+    pop.setAttribute("aria-label", `Edit ${c.name}`);
     input.focus();
     if (initialText !== undefined && input.setSelectionRange) input.setSelectionRange(input.value.length, input.value.length);
     else if (input.select) input.select();
@@ -1683,7 +1692,7 @@
   }
   function openCopyMenu() {
     const m = $("#menu");
-    m.replaceChildren(el("div", { class: "m-items" },
+    m.replaceChildren(el("div", { class: "m-items", role: "menu", "aria-label": "Copy selected rows as" },
       [["csv", "CSV"], ["json", "JSON"], ["markdown", "Markdown"], ["tsv", "TSV (spreadsheet)"]].map(([f, label]) => el("button", { class: "m-item", role: "menuitem", onclick: () => copyAs(f) }, ico("copy"), label))));
     place(m, $("#copy-btn"), { width: 220 });
   }
@@ -2162,7 +2171,7 @@
   function openSearchMenu(anchor, placeholder, items, { width = 320 } = {}) {
     const m = $("#menu");
     const input = el("input", { type: "text", placeholder, "aria-label": placeholder });
-    const list = el("div", { class: "m-items", role: "listbox" });
+    const list = el("div", { class: "m-items", role: "listbox", "aria-label": placeholder });
     let cur = 0;
     let visible = [];
     const draw = () => {
@@ -2279,7 +2288,7 @@
     badge.textContent = n ? String(n) : "";
     badge.classList.toggle("hidden", !n);
     $("#filter-btn").classList.toggle("active", n > 0);
-    $("#filter-btn").setAttribute("aria-label", n ? `Add filter (${plural(n, "filter")} applied)` : "Add filter");
+    $("#filter-btn").setAttribute("aria-label", n ? `Add filter, ${plural(n, "filter")} applied` : "Add filter");
   }
   function applyPills() {
     if (!confirmDiscard()) return;
@@ -2571,7 +2580,7 @@
     const d = tableDetails(t, (id) => selectErd(id, true));
     $("#ep-head").replaceChildren(
       el("div", { class: "rp-title" },
-        el("span", { class: "rp-name", text: t.tableName }),
+        el("h2", { class: "rp-name", text: t.tableName }),
         el("span", { class: "muted small", text: d.subtitle })),
       el("button", { class: "btn ep-open", title: `Open ${t.tableName} in the table view`, onclick: () => openTable(t.id) }, ico("open"), "Open"),
       el("button", { class: "icon-btn sm", title: "Close (Esc)", "aria-label": "Close table details", onclick: () => { selectErd(null); $("#viz").focus(); } }, ico("x")));
@@ -2737,6 +2746,7 @@
         doc: initial, dialect: "standard", onRun: runSql,
         lint: S.caps.sqlLint ? (sql) => call("sql-lint", { sql }).then((r) => r.diagnostics) : null,
       });
+      labelEditor(editor, isMongo() ? "MongoDB command" : "SQL query");
       // the whole document goes to localStorage: once typing pauses, not on every key
       const saveDraft = () => store.set(draftKey(), editor.getValue());
       editor.view.dom.addEventListener("keyup", debounce(saveDraft, 400));
@@ -2990,7 +3000,7 @@
       if (!group.length) continue;
       const shown = O.expanded.has(type) ? group : group.slice(0, OBJECT_GROUP_ROWS);
       parts.push(el("section", { "aria-label": OBJECT_TYPES[type][1] },
-        el("h3", { class: "ob-group", text: OBJECT_TYPES[type][1] }),
+        el("h2", { class: "ob-group", text: OBJECT_TYPES[type][1] }),
         shown.map((o) => el("button", {
           class: "ob-item" + (objectKey(o) === selected ? " on" : ""), type: "button", "data-key": objectKey(o), "aria-current": objectKey(o) === selected ? "true" : null,
           title: objectTitle(o), onclick: () => selectObject(o),
@@ -3062,12 +3072,17 @@
     if (O.editor?.view) O.editor.view.destroy();
     O.editor = null;
   }
+  /** CodeMirror's text box has no name of its own; it keeps attributes it did not set. */
+  function labelEditor(ed, label) {
+    ed.view.contentDOM.setAttribute("aria-label", label);
+    return ed;
+  }
   /** A CodeMirror editor, or a plain textarea if that failed to load. */
   async function objectEditor(host, doc, { readOnly = false, onRun, onChange } = {}) {
     const [schema] = await Promise.all([O.dialect ? null : editorSchema().catch(() => null), loadCodeMirror()]);
     if (schema) O.dialect = schema;
     if (!host.isConnected) return null;
-    if (window.StudioCM) return window.StudioCM.createSqlEditor(host, { doc, dialect: O.dialect?.dialect, schema: O.dialect?.namespace, readOnly, onRun, onChange });
+    if (window.StudioCM) return labelEditor(window.StudioCM.createSqlEditor(host, { doc, dialect: O.dialect?.dialect, schema: O.dialect?.namespace, readOnly, onRun, onChange }), "SQL definition");
     const ta = el("textarea", { spellcheck: "false", readonly: readOnly, "aria-label": "SQL" });
     ta.value = doc;
     ta.addEventListener("input", () => onChange?.());
