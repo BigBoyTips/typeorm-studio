@@ -371,6 +371,9 @@ SQL (or Query) view with one click.
 - Click a result column's header to sort the result (again to reverse, a third
   time for the statement's own order; NULLs stay last). **Export** downloads the
   result as CSV or JSON, or copies it as TSV or Markdown, in the sorted order.
+- **Chart**: a result with numeric columns can be drawn instead of listed:
+  columns against a text column, a line against dates or numbers (dots when
+  they repeat), up to three numeric columns on one axis. **Table** goes back.
 - Saved queries: <kbd>Ctrl/Cmd</kbd> + <kbd>S</kbd> (or **Save current query…**
   in the History menu) names the editor's query and keeps it until you delete it.
   The History menu lists saved queries above recent ones, searches both as you
