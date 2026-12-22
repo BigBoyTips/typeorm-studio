@@ -304,6 +304,8 @@ pre, code { font-family: inherit; }
 #grid th .ico-key.pk { color: var(--pk); }
 #grid th .ico-key.fk { color: var(--fk); }
 #grid th .sorted { color: var(--accent-text); width: 13px; height: 13px; }
+#grid th .sort-mark { display: inline-flex; align-items: center; flex: none; }
+#grid th .sort-n { margin-left: 1px; font-size: 10px; font-weight: 700; color: var(--accent-text); font-variant-numeric: tabular-nums; }
 #grid th .hctl { margin-left: auto; display: none; align-items: center; gap: 0; border: 1px solid var(--border-2); border-radius: 8px; background: var(--bg); padding: 1px 3px; }
 #grid th:hover .hctl, #grid th:focus-within .hctl, #grid th .hctl.on { display: inline-flex; }
 #grid th .hctl button { border: 0; background: transparent; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); cursor: pointer; border-radius: 6px; }
