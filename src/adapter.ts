@@ -3,6 +3,7 @@ import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
 import type { RelationMetadata } from "typeorm/metadata/RelationMetadata";
 import type {
   TableStructure,
+  RowEstimates,
   ColumnFilter,
   SqlFilter,
   DataTypeGroup,
@@ -754,6 +755,50 @@ export class TypeormStudioAdapter {
       }),
     );
     return out;
+  }
+
+  /**
+   * Rows per table from the database catalog, without scanning: PostgreSQL's planner estimate
+   * (or the live-tuple count before the first ANALYZE), InnoDB's table_rows, SQL Server's
+   * partition row counts. SQLite has no such statistics and is small enough to count.
+   * Views and tables the catalog doesn't list are left out.
+   */
+  async rowEstimates(): Promise<RowEstimates> {
+    const t: string = this.dataSource.options.type;
+    const metas = this.dataSource.entityMetadatas.filter((m) => m.tableType !== "view");
+    if (/sqlite|sqljs|capacitor|cordova|expo|react-native|nativescript/.test(t)) {
+      return { rows: await this.count(metas.map((m) => m.name)), exact: true };
+    }
+    let sql: string;
+    if (t === "postgres" || t === "cockroachdb") {
+      sql = `SELECT n.nspname AS "schema", c.relname AS "name", current_schema() AS "current",
+          CASE WHEN c.reltuples < 0 THEN COALESCE(s.n_live_tup, 0) ELSE c.reltuples END::bigint AS "rows"
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_stat_all_tables s ON s.relid = c.oid
+        WHERE c.relkind IN ('r', 'p', 'm') AND n.nspname NOT IN ('pg_catalog', 'information_schema')`;
+    } else if (t === "mysql" || t === "mariadb" || t === "aurora-mysql") {
+      sql = "SELECT TABLE_SCHEMA AS `schema`, TABLE_NAME AS `name`, DATABASE() AS `current`, TABLE_ROWS AS `rows` FROM information_schema.TABLES WHERE TABLE_TYPE = 'BASE TABLE'";
+    } else if (t === "mssql") {
+      sql = `SELECT s.name AS [schema], o.name AS [name], SCHEMA_NAME() AS [current], SUM(p.rows) AS [rows]
+        FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
+        JOIN sys.partitions p ON p.object_id = o.object_id AND p.index_id IN (0, 1)
+        WHERE o.type = 'U' GROUP BY s.name, o.name`;
+    } else {
+      // no catalog query known for this driver: count exactly
+      return { rows: await this.count(metas.map((m) => m.name)), exact: true };
+    }
+    const found = (await this.dataSource.query(sql)) as { schema: string; name: string; current: string; rows: string | number | null }[];
+    const key = (schema: string, name: string) => `${schema}\u0000${name}`.toLowerCase();
+    const byKey = new Map(found.map((r) => [key(r.schema, r.name), Number(r.rows ?? 0)]));
+    const current = found[0]?.current ?? "";
+    const rows: Record<string, number> = {};
+    for (const m of metas) {
+      // MySQL's "schema" is the database
+      const schema = (t === "mysql" || t === "mariadb" || t === "aurora-mysql" ? m.database : m.schema) || current;
+      const n = byKey.get(key(schema, m.tableName));
+      if (n !== undefined && Number.isFinite(n)) rows[m.name] = Math.max(0, n);
+    }
+    return { rows, exact: false };
   }
 
   /* ---------- writing (through TypeORM so subscribers/transformers run) ---------- */

@@ -819,3 +819,6 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 #console-count { white-space: nowrap; margin-left: 4px; }
 @media (max-width: 720px) { .tb-find input { width: 120px; } }
 .op-qhead .op-open + .icon-btn { margin-left: 2px; }
+/* Row counts beside the table names */
+#tables a .t-rows { margin-left: auto; flex: none; color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+#tables a.active .t-rows { color: var(--accent-text); }
