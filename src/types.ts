@@ -49,6 +49,8 @@ export interface StudioColumn {
   hasTransformer?: boolean;
   defaultValue: string | null;
   enumValues: string[];
+  /** For the column that says which entity a row is (table inheritance): the entity of each value. */
+  entities?: Record<string, string>;
   length: string | null;
   /** Digits in all and after the point, where the entity says so: 4 and 2 for `decimal(4,2)`. */
   precision?: number;

@@ -4079,6 +4079,14 @@
       let row;
       for (let tries = 0; tries < 30; tries++) {
         row = Object.fromEntries(cols.map((c) => [c.name, value(c, i)]));
+        const type = cols.find((c) => c.entities);
+        if (type) {
+          // a row of the entity shown, or of one that extends it, with that entity's columns only
+          const [all, ...kinds] = type.enumValues;
+          row[type.name] = type.entities[all] === t.id ? pick(kinds) : kinds.find((k) => type.entities[k] === t.id);
+          const its = S.tables.get(type.entities[row[type.name]]);
+          if (its) for (const k of Object.keys(row)) if (!its.columns.some((c) => c.name === k)) delete row[k];
+        }
         if (!t.primaryKeys.length || t.primaryKeys.some((k) => !(k in row)) || !seen.has(pkOf(row))) break;
       }
       seen.add(pkOf(row));

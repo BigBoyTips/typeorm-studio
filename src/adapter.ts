@@ -509,9 +509,28 @@ export class TypeormStudioAdapter {
       readOnly: kind === "view" || m.primaryColumns.length === 0,
       comment: m.comment || null,
       primaryKeys: m.primaryColumns.map((c) => c.databaseName),
-      columns: m.columns.map((c) => this.describeColumn(c)),
+      columns: m.columns.map((c) => (c === m.discriminatorColumn ? this.describeTypeColumn(m, c) : this.describeColumn(c))),
       relations: m.relations.map((r) => this.describeRelation(r)),
     };
+  }
+
+  /** With table inheritance, one column says which entity a row is: a choice of their names in it. */
+  private describeTypeColumn(m: EntityMetadata, c: ColumnMetadata): StudioColumn {
+    const kinds = this.kindsOf(m);
+    if (kinds.length < 2) return this.describeColumn(c);
+    return {
+      ...this.describeColumn(c),
+      group: "enum",
+      enumValues: kinds.map((k) => String(k.discriminatorValue)),
+      entities: Object.fromEntries(kinds.map((k) => [String(k.discriminatorValue), this.ids.of(k)])),
+    };
+  }
+
+  /** The entities that share a table by inheritance, the one they extend first. */
+  private kindsOf(m: EntityMetadata): EntityMetadata[] {
+    let root = m;
+    while (root.parentEntityMetadata?.discriminatorColumn) root = root.parentEntityMetadata;
+    return [root, ...root.childEntityMetadatas.filter((x) => x !== root)].filter((x) => x.discriminatorColumn && x.discriminatorValue !== undefined && x.discriminatorValue !== null);
   }
 
   private describeColumn(c: ColumnMetadata): StudioColumn {
@@ -1737,7 +1756,10 @@ export class TypeormStudioAdapter {
   private insertedAs(m: EntityMetadata, row: Record<string, unknown>): EntityMetadata {
     const type = m.discriminatorColumn && row[m.discriminatorColumn.databaseName];
     if (type === null || type === undefined || type === "") return m;
-    return m.childEntityMetadatas.find((x) => x.discriminatorColumn && String(x.discriminatorValue) === String(type)) ?? m;
+    const as = [m, ...m.childEntityMetadatas].find((x) => x.discriminatorColumn && String(x.discriminatorValue) === String(type));
+    // TypeORM would store the entity's own value without a word
+    if (!as) throw new StudioError(`${m.name} has no entity for ${m.discriminatorColumn!.databaseName} "${String(type).slice(0, 100)}"`);
+    return as;
   }
 
   private pkWhere(m: EntityMetadata, row: Record<string, unknown>): ObjectLiteral {

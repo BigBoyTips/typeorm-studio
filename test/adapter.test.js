@@ -549,6 +549,15 @@ test("a row added to a parent entity gets the type its type column names", async
     assert.deepEqual(rex, { id: 1, name: "Rex", kind: "dog", breed: "lab", lives: null });
     assert.equal((await add("Cat", { id: 2, name: "Tom", lives: 9 })).result.rows[0].kind, "cat");
     assert.match((await add("Animal", { id: 3, name: "x", kind: "dog", lives: 9 })).error.message, /lives is not a column of Dog/);
+    // TypeORM would store "Animal" instead
+    assert.match((await add("Animal", { id: 3, name: "x", kind: "bird" })).error.message, /Animal has no entity for kind "bird"/);
+    assert.match((await add("Cat", { id: 3, name: "x", kind: "dog" })).error.message, /Cat has no entity for kind "dog"/);
+    assert.equal((await add("Cat", { id: 3, name: "x", kind: "cat" })).ok, true);
+    await run({ procedure: "delete", table: "Cat", rows: [{ id: 3 }] });
+    for (const t of (await run({ procedure: "introspect" })).result.tables) {
+      const { group, enumValues, entities } = t.columns.find((c) => c.name === "kind");
+      assert.deepEqual([group, enumValues, entities], ["enum", ["Animal", "cat", "dog"], { Animal: "Animal", cat: "Cat", dog: "Dog" }], t.id);
+    }
     assert.equal((await run({ procedure: "query", table: "Dog", pageIndex: 0, pageSize: 9 })).result.filteredRowCount, 1);
     // a dog can't be changed as if it were a cat
     assert.equal((await run({ procedure: "update", table: "Cat", updates: [{ row: { id: 1 }, changes: { name: "no" } }] })).ok, false);
