@@ -622,9 +622,14 @@ test("SQL WHERE filters combine with column filters; single expression only; off
   assert.deepEqual(r.rows.map((x) => x.id).sort((a, b) => a - b), [25, 27, 29]);
   await assert.rejects(call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 5, filter: g([{ ...sqlF, sql: "1=1; delete from book" }]) }), /single expression/);
   const ro = createStudioDispatcher(ds, { readOnly: true });
-  const denied = await ro({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 5, filter: g([sqlF]) });
-  assert.equal(denied.ok, false);
-  assert.match(denied.error.message, /read-only/);
+  // every procedure that takes a filter, also with the SQL inside a group
+  for (const procedure of ["query", "export", "column-stats"]) {
+    for (const filter of [g([sqlF]), g([g([sqlF])])]) {
+      const denied = await ro({ procedure, table: "Book", column: "title", pageIndex: 0, pageSize: 5, filter });
+      assert.equal(denied.ok, false, `${procedure} ran a SQL filter in read-only mode`);
+      assert.match(denied.error.message, /read-only/);
+    }
+  }
 });
 
 test("HTTP: only same-origin JSON requests reach the API; foreign Host headers are refused", async () => {
