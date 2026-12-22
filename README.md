@@ -484,6 +484,27 @@ const app = express();
 app.use("/admin/studio/", createStudioHandler(AppDataSource));
 ```
 
+In NestJS, with the data source of `@nestjs/typeorm`:
+
+```ts
+import { DataSource } from "typeorm";
+import { createStudioHandler } from "typeorm-studio";
+
+const app = await NestFactory.create(AppModule);
+app.use("/admin/studio/", createStudioHandler(app.get(DataSource)));
+```
+
+In Fastify, with [`@fastify/middie`](https://github.com/fastify/middie):
+
+```ts
+await app.register(middie);
+app.use("/admin/studio/", createStudioHandler(AppDataSource));
+```
+
+Anything else that gives you Node's request and response works too: the handler is
+a plain `(req, res)` function, and takes the path after the one it is mounted at from
+`req.url`.
+
 It works before or after `express.json()`. After it, that parser's size limit
 (100 kB unless you set one) also applies to what you save in Studio, so mounting
 Studio first is better.
