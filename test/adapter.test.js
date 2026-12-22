@@ -3807,3 +3807,35 @@ test("a number with separators or a fraction too many is refused, not cut", asyn
     await own.destroy();
   }
 });
+
+test("text that its column would store as something else is refused", async () => {
+  const my = /mysql|mariadb/.test(DB), ms = DB === "mssql";
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioFits", tableName: "studio_fits", columns: {
+    code: { type: "varchar", length: 10, primary: true }, name: { type: "varchar", length: 10, nullable: true }, tags: { type: "simple-array", nullable: true },
+    ...(ms ? { wide: { type: "nvarchar", length: 10, nullable: true } } : {}), ...(my ? { size: { type: "enum", enum: ["s", "10"], nullable: true } } : {}),
+  } })], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const go = (request) => run({ table: "StudioFits", ...request });
+    const save = async (row) => { const r = await go({ procedure: "insert", rows: [{ code: "a", ...row }], existing: "update" }); return r.ok ? r.result.rows[0] : r.error.message; };
+    assert.deepEqual((await save({ tags: '["x","y z"]' })).tags, ["x", "y z"]);
+    assert.match(await save({ tags: '["x,y","z"]' }), /"x,y" can't be one element of tags/);
+    assert.equal((await save({ name: "caf\u00e9 \u201cx\u201d?" })).name, "caf\u00e9 \u201cx\u201d?");
+    if (my) {
+      assert.equal((await save({ size: "10" })).size, "10");
+      assert.match(await save({ size: "1" }), /"1" is not one of s, 10 \(size\)/);
+    }
+    if (!ms) return assert.equal((await save({ name: "\u4e2d\ud83d\ude00" })).name, "\u4e2d\ud83d\ude00");
+    assert.match(await save({ name: "a \u4e2d" }), /"\u4e2d" can't be stored in name: its type, varchar,/);
+    assert.match(await save({ name: "\ud83d\ude00" }), /"\ud83d\ude00" can't be stored in name/);
+    assert.match(await save({ code: "\u4e2d" }), /can't be stored in code/);
+    assert.match((await go({ procedure: "update", updates: [{ row: { code: "a" }, changes: { name: "\u4e2d" } }] })).error.message, /can't be stored in name/);
+    assert.equal((await save({ wide: "\u4e2d\ud83d\ude00" })).wide, "\u4e2d\ud83d\ude00");
+    assert.match(await save({ wide: "12345678901" }), /11 characters are too many for wide, which takes 10/);
+    const { rows } = (await go({ procedure: "query", pageIndex: 0, pageSize: 9, sortOrder: [] })).result;
+    assert.deepEqual(rows.map((r) => [r.code, r.name]), [["a", "caf\u00e9 \u201cx\u201d?"]], "nothing of what was refused is stored");
+  } finally {
+    await own.query("DROP TABLE studio_fits");
+    await own.destroy();
+  }
+});

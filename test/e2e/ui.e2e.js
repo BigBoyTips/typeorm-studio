@@ -1035,6 +1035,17 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
         for (let r = 0; r < 5; r++) assert(want.test((await cell(r, at).textContent()).trim()), `${name}: ${await cell(r, at).textContent()}`);
       }
       await page.click("#discard-btn");
+      // a simple-array is stored with commas between its elements, so none of them can have one
+      Object.assign(types, { title: { type: "simple-array", dbType: "text", group: "string", isArray: true } });
+      await page.reload();
+      await settle(900);
+      await page.click("#insert-more");
+      await page.click("#sample-item");
+      await page.click("#sample-go");
+      await page.waitForSelector(".toast:has-text('Created 10 draft rows')");
+      const list = (await cell(0, await colIndex("title")).textContent()).trim();
+      assert(/^\["[\w ]+","[\w ]+"\]$/.test(list), list);
+      await page.click("#discard-btn");
     } finally {
       await page.unroute("**/api");
       await page.reload();

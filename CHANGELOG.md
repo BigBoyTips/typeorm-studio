@@ -539,6 +539,10 @@ All notable changes to this project are listed here. The format follows
 - **"1,234.50" in a decimal column of SQL Server was stored as 1**: its driver reads a number up to the first character
   it doesn't know. SQLite stored the text. Such values, typed or imported, are now refused with their column's name.
   A fraction in a column for whole numbers is refused too; MySQL and MariaDB stored 1.5 as 2, SQL Server as 1.
+- **Text that a column would store as something else is refused.** SQL Server's `varchar` and `char` columns stored
+  characters outside their code page as "?". MySQL and MariaDB took "1" for an enum column as its first value. A list
+  element with a comma in a `simple-array` became two, which sample rows had as well. Text that is too long for a column of SQL Server is now said to
+  be that; the message was about a "tabular data stream".
 
 ## [2.2.2] - 2026-12-20
 

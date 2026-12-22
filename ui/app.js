@@ -4031,7 +4031,7 @@
       if (c.fk) return refKeys[c.name].length ? pick(refKeys[c.name]) : null;
       if (c.type === "set") return c.enumValues.length ? JSON.stringify(c.enumValues.filter((v, n) => n === i % c.enumValues.length || Math.random() < 0.3)) : undefined;
       if (c.isArray && c.type !== "array") {
-        const items = [i, i + 1].map((n) => value({ ...c, group: c.itemGroup || c.group, isArray: false }, n));
+        const items = [i, i + 1].map((n) => value({ ...c, type: c.type === "simple-array" ? "text" : c.type, group: c.itemGroup || c.group, isArray: false }, n));
         if (items.some((v) => v === null || v === undefined)) return undefined;
         return JSON.stringify(c.group === "json" ? items.map((v) => JSON.parse(v)) : items);
       }
@@ -4062,7 +4062,7 @@
       if (c.group === "json") return c.isArray || c.type === "array" ? JSON.stringify([words(1), words(1)]) : JSON.stringify({ sample: true, n: i + 1 });
       // MongoDB references carry no relation metadata, and a made-up id would point nowhere: leave them unset
       if (c.type === "objectid") return undefined;
-      if (c.isArray || c.type === "simple-array") return [words(1), words(1)].join(",");
+      if (c.isArray) return [words(1), words(1)].join(",");
       if (/uuid|uniqueidentifier/.test(`${c.type} ${c.dbType || ""}`)) return uuid();
       if (c.group === "raw" && c.type !== "tsvector" && !isMongo()) return undefined; // a type of its own, which words don't fit
       const name = c.name.toLowerCase();

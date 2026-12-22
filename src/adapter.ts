@@ -1713,7 +1713,13 @@ export class TypeormStudioAdapter {
       if (t === "simple-array") {
         // shown and exported as ["a","b"]; typed as a,b too
         const list = /^\s*\[/.test(v) ? tryJson(v) : undefined;
+        const split = Array.isArray(list) ? list.map(String).find((x) => x.includes(",")) : undefined;
+        if (split !== undefined) throw new StudioError(`"${split}" can't be one element of ${c.databaseName}: a simple-array is stored with commas between its elements`);
         return Array.isArray(list) ? list.map(String) : v.split(",");
+      }
+      // MySQL takes a number for the position of a value in the list: 1 for the first
+      if (g === "enum" && /mysql|mariadb/.test(this.dataSource.options.type) && /^\s*\d+\s*$/.test(v) && c.enum?.length && !c.enum.map(String).includes(v)) {
+        throw new StudioError(`"${v}" is not one of ${c.enum.join(", ")} (${c.databaseName})`);
       }
       if (t === "set") {
         const list = /^\s*\[/.test(v) ? tryJson(v) : undefined;
@@ -2089,9 +2095,10 @@ export class TypeormStudioAdapter {
     assertSaved(m.columns, rows, "insert");
     assertSaved(m.columns, updates.map((u) => u.changes), "update");
     this.assertWhole(m, [...rows, ...updates.map((u) => u.changes)]);
+    this.assertLength(m, [...rows, ...updates.map((u) => u.changes)]);
     return this.transaction(async (em) => ({
-      inserted: rows.length ? await this.insertRows(em, m, rows, existing) : [],
-      updated: updates.length ? await this.updateRows(em, m, updates) : [],
+      inserted: rows.length ? this.assertKept(m, rows, await this.insertRows(em, m, rows, existing)) : [],
+      updated: updates.length ? this.assertKept(m, updates.map((u) => u.changes), await this.updateRows(em, m, updates)) : [],
       affected: deletes.length ? await this.deleteRows(em, m, deletes, asLoaded === true) : 0,
     }));
   }
@@ -2107,6 +2114,36 @@ export class TypeormStudioAdapter {
         throw new StudioError(`"${v}" is not a whole number (${c.databaseName})`);
       }
     }
+  }
+
+  /** For text that is too long, SQL Server's driver sends what the server answers with "The incoming tabular data stream (TDS) … is incorrect". */
+  private assertLength(m: EntityMetadata, rows: Record<string, unknown>[]) {
+    if (this.dataSource.options.type !== "mssql") return;
+    for (const c of m.columns) {
+      const most = Number(c.length || NaN); // NaN for MAX too
+      if (c.transformer || !/^n?(var)?char$/.test(columnType(c).name) || !(most > 0)) continue;
+      for (const row of rows) {
+        const v = row[c.databaseName];
+        if (typeof v === "string" && v.length > most) throw new StudioError(`${v.length} characters are too many for ${c.databaseName}, which takes ${most}`);
+      }
+    }
+  }
+
+  /** Refuse what SQL Server stores as "?" without a word: characters that aren't in the code page of a varchar column. */
+  private assertKept(m: EntityMetadata, sent: Record<string, unknown>[], stored: Record<string, unknown>[]) {
+    if (this.dataSource.options.type !== "mssql") return stored;
+    for (const c of m.columns) {
+      if (c.transformer || !/^((var)?char|text)$/.test(columnType(c).name)) continue;
+      sent.forEach((row, i) => {
+        const v = row[c.databaseName];
+        if (typeof v !== "string" || !/[^\x00-\x7f]/.test(v)) return;
+        const now = stored[i]?.[c.databaseName];
+        // a row that isn't found again has such a character in its key
+        const lost = typeof now !== "string" ? (c.isPrimary && !stored[i] ? v.search(/[^\x00-\x7f]/) : -1) : Array.from({ length: v.length }, (_, k) => k).find((k) => v.charCodeAt(k) > 127 && now[k] === "?") ?? -1;
+        if (lost >= 0) throw new StudioError(`"${String.fromCodePoint(v.codePointAt(lost)!)}" can't be stored in ${c.databaseName}: its type, ${columnType(c).name}, has only the characters of one code page. An n${columnType(c).name} column has all.`);
+      });
+    }
+    return stored;
   }
 
   /**
