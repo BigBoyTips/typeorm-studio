@@ -136,6 +136,10 @@ All notable changes to this project are listed here. The format follows
   selection, out in your database's dialect, keeping keyword case and comments.
   It uses `sql-formatter`, bundled into the editor bundle, so there is no new
   runtime dependency.
+- **Parameters in the SQL view**: `:name` placeholders open a small form for their
+  values, which are bound by the driver (`$1`, `?`, `@0`) and remembered by name.
+  The API's `raw` procedure takes them as `params`. Live error checking ignores
+  placeholders.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.

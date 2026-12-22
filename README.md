@@ -345,6 +345,10 @@ SQL (or Query) view with one click.
 - **Format** (Shift+Alt+F) lays the script, or just the selection, out on
   several lines in your database's dialect. Keyword case and comments are kept,
   Ctrl/⌘+Z undoes it, and SQL it can't parse is left as it is.
+- **Parameters**: write `:name` in a query (`WHERE views > :min`) and Run asks
+  for the values, remembered by name. They are bound by the driver, never pasted
+  into the SQL. A number goes as a number, `NULL` as NULL, anything else as text.
+  `::casts`, strings and comments are left alone.
 - A history and CSV export. Opening a statement from another view keeps your
   draft in the history.
 - Saved queries: <kbd>Ctrl/Cmd</kbd> + <kbd>S</kbd> (or **Save current query…**
@@ -542,7 +546,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `update` | `table, updates[{ row (pk), changes, original? }]` | `{ rows }`. With `original` (the changed columns' values as loaded), a row that changed since fails the whole save with an `EditConflict` error. |
 | `delete` | `table, rows[] (pk)` | `{ affected }` |
 | `rows-sql` | `table, rows[] (pk)` | `{ sql, rows }`: `INSERT` statements in the database's dialect (SQL databases only, at most 1,000 rows) |
-| `raw` | `sql` | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, durationMs, error }], error, note }` (`rows` and `rowCount` are the last statement's) |
+| `raw` | `sql`, `params?` (values for `:name` placeholders, bound by the driver) | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, durationMs, error }], error, note }` (`rows` and `rowCount` are the last statement's) |
 | `count` | `tables?` | `{ [entity]: number }` |
 | `table-structure` | `table` | `{ primaryKey[], indexes[], uniques[], checks[], exclusions[], note? }`: read from the database catalog (MongoDB: the collection's indexes) |
 | `row-estimates` | none | `{ rows: { [entity]: number }, exact }`: from the catalog without scanning (PostgreSQL `reltuples`, InnoDB `TABLE_ROWS`, SQL Server partition rows, MongoDB `estimatedDocumentCount`); exact `COUNT(*)` on SQLite |
