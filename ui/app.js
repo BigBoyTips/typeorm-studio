@@ -30,7 +30,7 @@
   };
   const ico = (name, extra = "") => el("span", { class: `ico ico-${name} ${extra}`.trim(), "aria-hidden": "true" });
   const store = {
-    get(k, d) { try { const v = localStorage.getItem("typeorm-studio:" + k); return v ? JSON.parse(v) : d; } catch { return d; } },
+    get(k, d) { try { const v = localStorage.getItem("typeorm-studio:" + k); return (v && JSON.parse(v)) ?? d; } catch { return d; } },
     set(k, v) { try { localStorage.setItem("typeorm-studio:" + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
     /** One entry of a stored map, by entity id: another tab may have stored others since this one read them. */
     setEntry(k, map, id) { const all = this.get(k, {}); if (id in map) all[id] = map[id]; else delete all[id]; this.set(k, all); },
@@ -309,7 +309,8 @@
   const canJoin = () => !isMongo() && S.caps.joinedColumns !== false;
   /** Relations that point at one row at most, so joining them never repeats a row. */
   const joinableRelations = (t) => t.relations.filter((r) => r.kind === "many-to-one" || r.kind === "one-to-one").sort((a, b) => a.name.localeCompare(b.name));
-  const joinKeys = (id = S.table) => (canJoin() && id ? S.joins[id] || [] : []);
+  /** Only those there are now: the relation may have been renamed since, or this is another project's entity of that name. */
+  const joinKeys = (id = S.table) => (canJoin() && S.tables.has(id) ? S.joins[id] || [] : []).filter((k) => joinedColumn(S.tables.get(id), k));
   /** "author.profile.bio" on Post → Profile's bio column, as a read-only grid column named by its path. */
   function joinedColumn(t, key) {
     const parts = String(key).split(".");

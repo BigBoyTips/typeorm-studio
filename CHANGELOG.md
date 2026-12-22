@@ -421,6 +421,8 @@ All notable changes to this project are listed here. The format follows
   the message says that, and no longer "Unexpected token <".
 - Embedded at `/admin/studio`, Studio opened as an empty page without the slash at the end. It adds it now.
 - Embedded with a `token`, the link with `?token=…` led to the start page of the app instead of Studio.
+- A table whose joined column no longer exists (a renamed relation, or another project with an entity of the
+  same name on the same address) showed "Unknown relation" and no rows. That column is left out now.
 
 ## [2.2.2] - 2026-12-20
 

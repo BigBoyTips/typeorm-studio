@@ -701,6 +701,25 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await api({ procedure: "delete", table: "Tag", rows: [{ id: gone.id }] });
   });
 
+  await step("joined columns that no longer exist are left out, and the table still opens", async () => {
+    const key = "typeorm-studio:joins";
+    await go("#table=tag&view=table");
+    const before = await page.evaluate((k) => localStorage.getItem(k), key);
+    await page.evaluate((k) => localStorage.setItem(k, JSON.stringify({ Post: ["author.name", "author.gone", "gone.x"], User: ["gone.x"] })), key);
+    await page.goto("about:blank");
+    await go("#table=user&view=table");
+    const email = await colIndex("email");
+    assert((await page.locator(".empty-note.error").count()) === 0 && (await cell(0, email).textContent()).includes("@"), "user opens");
+    await go("#table=post&view=table");
+    await colIndex("author.name");
+    assert((await page.locator(".empty-note.error").count()) === 0, "post opens, with the joined column there is");
+    const link = decodeURIComponent(await page.evaluate(() => location.hash));
+    assert(link.includes("join=author.name") && !link.includes("gone"), link);
+    await page.evaluate(([k, v]) => (v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v)), [key, before]);
+    await page.goto("about:blank");
+    await go("#table=tag&view=table");
+  });
+
   await step("when something in front of Studio answers, the message says so and the edits are kept", async () => {
     await go("#table=post");
     await go("#table=tag&view=table&sort=id:asc");
