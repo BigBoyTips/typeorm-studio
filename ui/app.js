@@ -1618,7 +1618,7 @@
     else if (typeof v === "string" && ID_LIKE.test(v) && !(S.search && v.toLowerCase().includes(S.search.toLowerCase()))) content = idText(v);
     else content = masked(c, v) ? maskNote() : format(c, v);
     if (c.fk && v !== null && v !== undefined && dr.kind === "row") {
-      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("a", { class: "go fk-go", "data-act": "fk", href: fkLink(c, v), title: `Open ${c.fk.entity} where ${c.fk.column} = ${masked(c, v) ? MASK : v} (${MOD_KEY}+Enter; ${MOD_KEY}+click: new tab)`, "aria-label": `Open referenced ${c.fk.entity}` }, ico("arrow"))));
+      td.append(el("div", { class: "cellwrap" }, el("span", {}, content), el("a", { class: "go fk-go", "data-act": "fk", href: fkLink(c, v, dr), title: `Open ${c.fk.entity} where ${fkWhere(c, v, dr)} (${MOD_KEY}+Enter; ${MOD_KEY}+click: new tab)`, "aria-label": `Open referenced ${c.fk.entity}` }, ico("arrow"))));
     } else td.append(content);
     return td;
   }
@@ -1716,7 +1716,7 @@
         e.preventDefault();
         const { dr, gc } = at(btn.closest("td[data-r]"));
         if (btn.dataset.act === "rel") followRelation(gc.rel, dr.data);
-        else followFk(gc.col, cellValue(dr, gc.col.name));
+        else followFk(gc.col, cellValue(dr, gc.col.name), dr);
         return;
       }
       if (e.target.closest("th.rowsel")) { if (!gridLayout.ro) toggleAll(!allRowsSelected()); return; }
@@ -1743,7 +1743,7 @@
       const d = asDate(gc.col, v);
       td.title = d ? bothZones(d) : asText(v, gc.col).slice(0, 400);
       if (gc.col.fk && dr.kind === "row" && v !== null && v !== undefined) {
-        fkLabel(gc.col, v).then((label) => { if (label && td.isConnected) td.title = `${asText(v, gc.col)} → ${label}`; });
+        fkLabel(gc.col, v, dr).then((label) => { if (label && td.isConnected) td.title = `${asText(v, gc.col)} → ${label}`; });
       }
     });
     grid.addEventListener("dblclick", (e) => {
@@ -1819,7 +1819,7 @@
     }
     if (c.fk && v !== null && v !== undefined && saved) {
       items.push(el("div", { class: "m-sep" }));
-      items.push(item("arrow", `Open referenced ${c.fk.entity}`, () => followFk(c, v)));
+      items.push(item("arrow", `Open referenced ${c.fk.entity}`, () => followFk(c, v, dr)));
     }
     const m = $("#menu");
     m.replaceChildren(el("div", { class: "m-items", role: "menu", "aria-label": `Actions for ${c.name}` }, items));
@@ -2021,7 +2021,7 @@
           ? el("div", { class: "rp-val rp-edit", role: "button", tabindex: "0", title: "Click to edit" }, el("span", { class: "sr-only", text: `Edit ${c.name}: ` }), panelValue(dr, gc, v))
           : el("div", { class: "rp-val" }, panelValue(dr, gc, v)),
         c.fk && v !== null && v !== undefined && dr.kind === "row"
-          ? el("a", { class: "icon-btn sm", href: fkLink(c, v), title: `Open ${c.fk.entity} where ${c.fk.column} = ${masked(c, v) ? MASK : v} (Ctrl/Cmd+click: new tab)`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: (e) => { if (newTabClick(e)) return; e.preventDefault(); followFk(c, v); } }, ico("arrow")) : null));
+          ? el("a", { class: "icon-btn sm", href: fkLink(c, v, dr), title: `Open ${c.fk.entity} where ${fkWhere(c, v, dr)} (Ctrl/Cmd+click: new tab)`, "aria-label": `Open referenced ${c.fk.entity}`, onclick: (e) => { if (newTabClick(e)) return; e.preventDefault(); followFk(c, v, dr); } }, ico("arrow")) : null));
   }
   /** The image type of binary data, from its first bytes (PNG, JPEG, GIF, WebP; never SVG), or null. */
   function imageType(bytes) {
@@ -2064,7 +2064,7 @@
     if (isJson) return el("pre", { class: "v json" }, highlight(typeof v === "string" ? prettyJson(v) : JSON.stringify(v, null, 2)));
     if (c.fk && dr.kind === "row" && v !== null && v !== undefined) {
       const line = el("span", { class: "null rp-utc rp-fk" });
-      fkLabel(c, v).then((label) => { if (label) line.textContent = `→ ${label}`; });
+      fkLabel(c, v, dr).then((label) => { if (label) line.textContent = `→ ${label}`; });
       return el("span", { class: "v" }, format(c, v), line);
     }
     return el("span", { class: "v" }, format(c, v));
@@ -2410,7 +2410,8 @@
     const pop = $("#popover");
     closeFloating();
     let done = false;
-    const commit = (v) => { if (done) return; done = true; closeFloating(); if (onCommit) onCommit(v); else setCell(dr, c.name, v); render(); refocus(); };
+    /** `more`: the other columns of a key, [[name, value]…]. */
+    const commit = (v, more = []) => { if (done) return; done = true; closeFloating(); if (onCommit) onCommit(v, more); else for (const [k, x] of [[c.name, v], ...more]) setCell(dr, k, x); render(); refocus(); };
     const cancel = () => { if (done) return; done = true; closeFloating(); refocus(); };
     floatingOnClose = null;
     const foot = (...extra) => el("div", { class: "pv-foot" },
@@ -2460,7 +2461,9 @@
       const auto = () => { if (!numeric && c.group !== "json") { input.style.height = "auto"; input.style.height = Math.min(300, input.scrollHeight + 2) + "px"; } };
       input.addEventListener("input", () => { auto(); if (errLine.textContent || c.group === "json" || numeric) validate(); });
       saveBtn = el("button", { type: "button", onclick: () => trySave() }, el("kbd", {}, c.group === "json" ? "Ctrl/Cmd+Enter" : "Enter"), "Save");
-      if (c.fk && S.tables.get(c.fk.entity)) pick = fkPicker(c, input, current, (v) => commit(v));
+      if (c.fk && S.tables.get(c.fk.entity)) pick = fkPicker(c, input, dr, (row) => commit(row[c.fk.column], (c.fk.key || [])
+        .filter((p) => p.column !== c.name && cellEditable(dr, { key: p.column, col: T().columns.find((x) => x.name === p.column) }))
+        .map((p) => [p.column, row[p.references]])));
       const formatBtn = c.group === "json" ? el("button", { type: "button", title: "Indent the JSON (Shift+Alt+F)", onclick: () => formatInput() }, "Format") : null;
       // JSON stored as one quoted string, as Studio up to 2.2.2 did in json columns: offer the JSON inside
       // a list of an enum's values, or a SET: tick them, or type
@@ -2575,7 +2578,9 @@
    * Rows of the referenced table under a foreign-key editor, found as you type (by the table's
    * search), so a key can be picked by what the row is called. Arrow keys move, Enter picks.
    */
-  function fkPicker(c, input, current, choose) {
+  function fkPicker(c, input, dr, choose) {
+    const current = cellValue(dr, c.name);
+    const parts = c.fk.key || [{ column: c.name, references: c.fk.column }];
     const ref = S.tables.get(c.fk.entity);
     const label = labelColumn(ref);
     const list = el("div", { class: "opt-list fk-pick", role: "listbox", "aria-label": `Rows of ${ref.tableName}` });
@@ -2601,10 +2606,11 @@
       rows = r.rows;
       idx = -1;
       list.replaceChildren(...rows.map((row) => {
-        const key = row[c.fk.column];
+        const key = parts.map((p) => asText(row[p.references])).join(" · ");
+        const now = parts.every((p) => asText(row[p.references]) === asText(cellValue(dr, p.column)));
         const name = label ? row[label.name] : null;
-        return el("button", { type: "button", role: "option", class: "fk-opt" + (String(key) === String(current) ? " now" : ""), title: `${ref.tableName}.${c.fk.column} = ${key}`, onmousedown: (e) => e.preventDefault(), onclick: () => choose(key) },
-          el("span", { class: "fk-key", text: String(key) }),
+        return el("button", { type: "button", role: "option", class: "fk-opt" + (now ? " now" : ""), title: parts.map((p) => `${ref.tableName}.${p.references} = ${asText(row[p.references])}`).join("\n"), onmousedown: (e) => e.preventDefault(), onclick: () => choose(row) },
+          el("span", { class: "fk-key", text: key }),
           el("span", { class: "fk-label", text: name === null || name === undefined ? "" : String(name) }));
       }));
       status.textContent = rows.length ? `${ref.tableName}${label ? ` · ${label.name}` : ""} — ↑↓ to pick` : `No ${ref.tableName} rows match`;
@@ -2615,7 +2621,7 @@
       el: box,
       active: () => idx >= 0,
       move: (d) => { if (!rows.length) return; idx = idx < 0 ? (d > 0 ? 0 : rows.length - 1) : (idx + d + rows.length) % rows.length; paint(); list.children[idx].scrollIntoView({ block: "nearest" }); },
-      choose: () => { if (idx >= 0) choose(rows[idx][c.fk.column]); },
+      choose: () => { if (idx >= 0) choose(rows[idx]); },
     };
   }
   const INT_TYPE = /^(tinyint|smallint|mediumint|int|integer|bigint|int2|int4|int8|serial|smallserial|bigserial)$/;
@@ -2692,7 +2698,7 @@
     if (!c || !c.fk) { toast(`${c ? c.name : "This column"} doesn't reference another table`); return; }
     const v = cellValue(dr, c.name);
     if (v === null || v === undefined || v === "") { toast(`${c.name} is empty: it references no ${c.fk.entity} row`); return; }
-    followFk(c, v);
+    followFk(c, v, dr);
   }
   function onGridKey(e) {
     if (S.view !== "table" || !T()) return;
@@ -2911,8 +2917,8 @@
           width: 320,
           refocus: () => $("#grid-wrap").focus({ preventScroll: true }),
           onTab: () => undefined,
-          onCommit: (v) => {
-            for (const data of chosen) if (data) setCell({ kind: "row", data }, gc.col.name, v);
+          onCommit: (v, more) => {
+            for (const data of chosen) if (data) for (const [k, x] of [[gc.col.name, v], ...more]) setCell({ kind: "row", data }, k, x);
             toast(`${gc.col.name} staged in ${plural(rows.length, "row")}${values.size > 1 ? " (they had different values)" : ""}. Save to apply.`);
           },
         });
@@ -3961,9 +3967,11 @@
     const cols = t.columns.filter((c) => !skip(c));
     // existing keys of each referenced table, for foreign keys
     const refKeys = {};
+    const refRows = {};
     for (const c of cols.filter((x) => x.fk)) {
       if (refKeys[c.name]) continue;
       const r = await call("query", { table: c.fk.entity, pageIndex: 0, pageSize: 200, count: false });
+      refRows[c.name] = r.rows;
       refKeys[c.name] = r.rows.map((row) => row[c.fk.column]).filter((v) => v !== null && v !== undefined);
       if (!refKeys[c.name].length && !c.nullable) throw new Error(`${c.fk.entity} has no rows for ${c.name} to point to. Add one first.`);
     }
@@ -4009,13 +4017,17 @@
         default: return null;
       }
     };
+    // the columns of one key take their values from the same row
+    let keyRows = {};
+    const keyRow = (c) => (keyRows[c.fk.key.map((p) => p.column).join()] ||= refRows[c.name].length ? pick(refRows[c.name]) : null);
     const value = (c, i) => {
       if (c.hasTransformer) {
         if (!shown[c.name].length && c.nullable) return null;
         const like = shown[c.name].length ? pick(shown[c.name]) : "";
         if (typeof like !== "string") return typeof like === "object" ? JSON.stringify(like) : String(like);
       }
-      if (c.fk && oneToOne(c)) return c.nullable ? null : refKeys[c.name][i % refKeys[c.name].length];
+      if (c.fk && oneToOne(c)) return c.nullable ? null : c.fk.key ? refRows[c.name][i % refRows[c.name].length]?.[c.fk.column] : refKeys[c.name][i % refKeys[c.name].length];
+      if (c.fk?.key) return keyRow(c)?.[c.fk.column] ?? null;
       if (c.fk) return refKeys[c.name].length ? pick(refKeys[c.name]) : null;
       if (c.type === "set") return c.enumValues.length ? JSON.stringify(c.enumValues.filter((v, n) => n === i % c.enumValues.length || Math.random() < 0.3)) : undefined;
       if (c.isArray && c.type !== "array") {
@@ -4079,6 +4091,7 @@
     return Array.from({ length: n }, (_, i) => {
       let row;
       for (let tries = 0; tries < 30; tries++) {
+        keyRows = {};
         row = Object.fromEntries(cols.map((c) => [c.name, value(c, i)]));
         const type = cols.find((c) => c.entities);
         if (type) {
@@ -4352,7 +4365,12 @@
     navigator.clipboard.writeText(rowLink(dr)).then(() => toast("Copied a link to this row"), () => toast("Clipboard is not available here", true));
   }
   const eqFilter = (pairs) => ({ kind: "FilterGroup", id: "root", after: "and", filters: pairs.map(([column, value]) => ({ kind: "ColumnFilter", id: uid(), column, operator: "=", value: isBinary(value) ? binaryText(value) : value, after: "and" })) });
-  const followFk = (c, value) => openTable(c.fk.entity, { filter: eqFilter([[c.fk.column, value]]) });
+  /** The referenced columns and the values that a foreign-key cell looks for: all of a key of several columns, from its row. */
+  const fkPairs = (c, value, dr) => (c.fk.key || [{ column: c.name, references: c.fk.column }])
+    .map((p) => [p.references, p.column === c.name ? value : cellValue(dr, p.column)])
+    .filter(([, v]) => v !== null && v !== undefined && v !== "");
+  const fkWhere = (c, value, dr) => fkPairs(c, value, dr).map(([k, v]) => `${k} = ${masked(c, value) ? MASK : asText(v)}`).join(" and ");
+  const followFk = (c, value, dr) => openTable(c.fk.entity, { filter: eqFilter(fkPairs(c, value, dr)) });
   /** The table and filter that list a row's related rows. */
   const relationTarget = (r, row) => r.junction
     ? { table: r.junction.entity, filter: eqFilter(r.junction.ownerColumns.map((p) => [p.column, row[p.referencedColumn]])) }
@@ -4377,16 +4395,18 @@
    * value, cached until the tables are loaded again; null when there is nothing to show.
    */
   const fkLabels = new Map();
-  function fkLabel(c, value) {
+  function fkLabel(c, value, dr) {
     const t = S.tables.get(c.fk.entity);
     if (!t || value === null || value === undefined) return Promise.resolve(null);
-    const key = `${c.fk.entity}|${c.fk.column}|${asText(value)}`;
+    const pairs = fkPairs(c, value, dr);
+    if (c.fk.key && pairs.length < c.fk.key.length) return Promise.resolve(null); // half a key points nowhere
+    const key = `${c.fk.entity}|${JSON.stringify(pairs.map(([k, v]) => [k, asText(v)]))}`;
     if (!fkLabels.has(key)) {
       const pick = labelColumn(t);
-      fkLabels.set(key, !pick || pick.name === c.fk.column ? Promise.resolve(null) : call("query", { table: t.id, pageIndex: 0, pageSize: 1, count: false, filter: eqFilter([[c.fk.column, value]]) }, { quiet: true })
+      fkLabels.set(key, !pick || pairs.some(([k]) => k === pick.name) ? Promise.resolve(null) : call("query", { table: t.id, pageIndex: 0, pageSize: 1, count: false, filter: eqFilter(pairs) }, { quiet: true })
         .then((r) => {
           const row = r.rows[0];
-          if (!row) return `${t.tableName}: no row with ${c.fk.column} = ${asText(value)}`;
+          if (!row) return `${t.tableName}: no row with ${fkWhere(c, value, dr)}`;
           const v = row[pick.name];
           return v === null || v === undefined || v === "" ? null : `${t.tableName}: ${asText(v).slice(0, 120)}`;
         })
@@ -4405,7 +4425,7 @@
     p.set("filter", JSON.stringify(filter));
     return "#" + p.toString();
   }
-  const fkLink = (c, value) => tableLink(c.fk.entity, eqFilter([[c.fk.column, value]]));
+  const fkLink = (c, value, dr) => tableLink(c.fk.entity, eqFilter(fkPairs(c, value, dr)));
   const relationLink = (r, row) => { const { table, filter } = relationTarget(r, row); return tableLink(table, filter); };
   /** Ctrl/Cmd, Shift or a middle click on a link: the browser opens it elsewhere, Studio stays. */
   const newTabClick = (e) => e.ctrlKey || e.metaKey || e.shiftKey || e.button === 1;
@@ -4770,7 +4790,7 @@
     const labels = [];
     for (const t of S.meta.tables) {
       for (const c of t.columns) {
-        if (!c.fk) continue;
+        if (!c.fk || (c.fk.key && c.fk.key[0].column !== c.name)) continue; // one line for a key of several columns
         const a = anchor(t.id, c.name), b = anchor(c.fk.entity, c.fk.column);
         if (!a || !b) continue;
         let d, lx, ly, points = [];
@@ -4799,7 +4819,7 @@
         path.dataset.b = c.fk.entity;
         if (vz.sel && (vz.sel === t.id || vz.sel === c.fk.entity)) path.classList.add("sel");
         const title = document.createElementNS(NS, "title");
-        title.textContent = `${titleOf(t)}.${c.name} → ${c.fk.entity}.${c.fk.column}`;
+        title.textContent = (c.fk.key || [{ column: c.name, references: c.fk.column }]).map((p) => `${titleOf(t)}.${p.column} → ${c.fk.entity}.${p.references}`).join("\n");
         path.append(title);
         svg.append(path);
         const rel = t.relations.find((r) => r.name === c.fk.relation);

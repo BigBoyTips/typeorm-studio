@@ -56,7 +56,13 @@ export interface StudioColumn {
   precision?: number;
   scale?: number;
   /** Foreign key target when this column is a relation join column. */
-  fk: { entity: string; column: string; relation: string } | null;
+  fk: {
+    entity: string;
+    column: string;
+    relation: string;
+    /** Every column of the key, this one included, where it has more than one: they point to a row together. */
+    key?: { column: string; references: string }[];
+  } | null;
   /** The column's comment from the entity (`@Column({ comment })`), or null. */
   comment: string | null;
 }

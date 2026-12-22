@@ -3384,6 +3384,53 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(!(await page.evaluate(() => document.querySelector("#shortcuts").open)), "the close button closes it");
   });
 
+  await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const Unit = new EntitySchema({ name: "Unit", columns: { org: { type: Number, primary: true }, code: { type: String, primary: true }, name: { type: String } } });
+    const Item = new EntitySchema({ name: "Item", columns: { id: { type: Number, primary: true, generated: true } }, relations: { unit: { type: "many-to-one", target: "Unit", nullable: true } } });
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [Unit, Item], synchronize: true }).initialize();
+    await ds.getRepository("Unit").save([[1, "a"], [1, "b"], [2, "a"], [2, "c"]].map(([org, code]) => ({ org, code, name: `Unit ${org}${code}` })));
+    await ds.getRepository("Item").save([{ unit: { org: 2, code: "a" } }, {}]);
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const tab = await browser.newPage();
+    tab.on("pageerror", (e) => errors.push(e.message));
+    try {
+      const at = async (row, name) => tab.locator("#grid tbody tr:not([hidden])").nth(row).locator("td").nth(await tab.evaluate((n) => [...document.querySelectorAll("#grid th")].findIndex((h) => h.textContent.includes(n)), name));
+      const open = async () => { await tab.goto(`http://127.0.0.1:${studio.address().port}/#table=item`); await tab.reload(); await tab.waitForSelector("#grid td[data-r]"); };
+      await open();
+      const code = await at(0, "unitCode");
+      await code.hover();
+      await tab.waitForFunction(() => [...document.querySelectorAll("#grid td")].some((td) => td.title === "a → unit: Unit 2a"));
+      await code.locator(".go").click();
+      await tab.waitForFunction(() => /Unit 2a/.test(document.querySelector("#grid tbody").innerText) && !/Unit 1a/.test(document.querySelector("#grid tbody").innerText));
+      await open();
+      await (await at(1, "unitCode")).dblclick();
+      await tab.click('#popover .fk-opt:has-text("Unit 2c")');
+      await tab.keyboard.press("Control+s");
+      await tab.waitForFunction(() => /Saved/.test(document.querySelector("#toast").textContent));
+      const rows = () => ds.query('SELECT "unitOrg" AS o, "unitCode" AS c FROM item ORDER BY id');
+      assert(JSON.stringify((await rows())[1]) === '{"o":2,"c":"c"}', "both columns: " + JSON.stringify(await rows()));
+      await tab.click("#insert-more");
+      await tab.click('#menu .m-item:has-text("ample rows")');
+      await tab.fill("#sample-count", "30");
+      await tab.click("#sample-go");
+      await tab.waitForSelector("#grid tr.new");
+      await tab.keyboard.press("Control+s");
+      await tab.waitForSelector("#grid tr.new", { state: "detached" });
+      assert((await rows()).length === 32, "all saved: " + (await rows()).length);
+      await tab.waitForLoadState("networkidle"); // the page stays where it is while it saves
+      await tab.goto(`http://127.0.0.1:${studio.address().port}/#view=visualizer`);
+      await tab.waitForSelector("#viz-lines path", { state: "attached" });
+      assert((await tab.locator("#viz-lines path").count()) === 1, "one line in the diagram");
+    } finally {
+      await tab.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
   await step("objects: one column on phones", async () => {
     await page.setViewportSize({ width: 390, height: 800 });
     await go("#view=objects");

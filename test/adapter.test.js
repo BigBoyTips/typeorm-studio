@@ -3405,6 +3405,8 @@ for (const embedded of [true, false]) {
       const { tables } = (await run({ procedure: "introspect" })).result;
       const key = tables.find((t) => t.id === "StudioItem").columns.filter((c) => c.fk).sort((a, b) => (a.fk.column < b.fk.column ? 1 : -1)).map((c) => c.name); // k_org, k_code
       assert.equal(key.length, 2);
+      const whole = [{ column: key[0], references: "k_org" }, { column: key[1], references: "k_code" }];
+      for (const c of tables.find((t) => t.id === "StudioItem").columns.filter((x) => x.fk)) assert.deepEqual([...c.fk.key].sort((a, b) => (a.references < b.references ? 1 : -1)), whole);
       const of = (row) => key.map((k) => row[k]);
       const give = (values) => Object.fromEntries(key.map((k, i) => [k, values[i]]).filter(([, v]) => v !== undefined));
       const [added, none] = await ok({ procedure: "insert", table: "StudioItem", rows: [{ id: "1", ...give(["1", "a"]) }, { id: "2", ...give([null, null]) }] });

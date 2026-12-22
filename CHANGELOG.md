@@ -500,6 +500,8 @@ All notable changes to this project are listed here. The format follows
 - A foreign key to an entity whose primary key is embedded was saved as NULL, without an error; new rows had the same.
   Emptying one column of a key of two emptied the other as well. A column that is part of a key and a property of its
   own, such as a `tenantId` that several keys share, was emptied when the rest of the key was saved with it.
+- Foreign keys of several columns: opening the referenced row, its name on hover and the list to pick from go by the
+  whole key, picking a row fills in each column, sample rows take them from one row, and the diagram has one line.
 
 ## [2.2.2] - 2026-12-20
 

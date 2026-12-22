@@ -551,6 +551,8 @@ export class TypeormStudioAdapter {
   private describeColumn(c: ColumnMetadata): StudioColumn {
     const { name: type, group } = columnType(c);
     const rel = c.relationMetadata;
+    // a junction table's rows have a key to each side
+    const parts = [rel?.joinColumns, rel?.inverseJoinColumns].find((cols) => cols?.includes(c));
     const rowVersion = isRowVersion(type, this.dataSource.options.type);
     const byDatabase = c.isGenerated || rowVersion;
     return {
@@ -582,6 +584,7 @@ export class TypeormStudioAdapter {
               entity: this.ids.of(c.referencedColumn.entityMetadata),
               column: c.referencedColumn.databaseName,
               relation: rel.propertyPath,
+              ...(parts && parts.length > 1 ? { key: parts.map((p) => ({ column: p.databaseName, references: p.referencedColumn!.databaseName })) } : {}),
             }
           : null,
     };
