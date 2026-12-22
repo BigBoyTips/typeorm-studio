@@ -982,3 +982,6 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 .sql-params .sp-row code { color: var(--accent-text); font-size: 12px; }
 .sql-params .sp-input { width: 100%; border: 1px solid var(--border-2); border-radius: 8px; padding: 7px 10px; background: var(--bg); }
 .sql-params .sp-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* a file dragged over the SQL view */
+#view-sql.dropping .sql-top { outline: 2px dashed var(--accent); outline-offset: -4px; }

@@ -1067,6 +1067,33 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(await page.locator("#sql-grid").isVisible() && await page.locator("#sql-chart").isHidden(), "Table goes back");
   });
 
+  await step("SQL view: open a .sql file, drop one, download with Ctrl+S", async () => {
+    const text = () => page.locator("#sql-editor .cm-content").innerText();
+    await page.setInputFiles("#sql-file", { name: "top-posts.sql", mimeType: "application/sql", buffer: Buffer.from("SELECT title\nFROM post\nWHERE views > 700;") });
+    await page.waitForFunction(() => /views > 700/.test(document.querySelector("#sql-editor .cm-content").innerText));
+    await page.click("#sql-history");
+    assert((await page.locator("#menu .m-item", { hasText: "views > 500" }).count()) >= 1, "the replaced text is in the history");
+    await page.keyboard.press("Escape");
+    await page.locator("#sql-editor .cm-content").click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" -- edited");
+    const [dl] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("ControlOrMeta+s")]);
+    assert(dl.suggestedFilename() === "top-posts.sql", dl.suggestedFilename());
+    assert(/WHERE views > 700; -- edited$/.test(fs.readFileSync(await dl.path(), "utf8")), "downloaded the editor text");
+    // drop a file on the editor
+    await page.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(["SELECT count(*) FROM post;"], "count.sql", { type: "application/sql" }));
+      const target = document.querySelector("#sql-editor .cm-content");
+      target.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }));
+      target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    });
+    await page.waitForFunction(() => /^SELECT count\(\*\) FROM post;$/.test(document.querySelector("#sql-editor .cm-content").innerText.trim()));
+    assert(!(await page.locator("#view-sql.dropping").count()), "drop outline cleared");
+    const [dl2] = await Promise.all([page.waitForEvent("download"), page.click("#sql-save")]);
+    assert(dl2.suggestedFilename() === "count.sql", dl2.suggestedFilename());
+  });
+
   await step("Queries view shows grouped statements", async () => {
     await openView("queries");
     await settle(800);
