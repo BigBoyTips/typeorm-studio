@@ -681,21 +681,17 @@ export class TypeormStudioAdapter {
         if (Number.isNaN(d.getTime())) throw new StudioError(`"${v}" is not a valid date (${c.databaseName})`);
         return t === "date" ? v.slice(0, 10) : d;
       }
-      if (g === "json" && t !== "simple-json") {
-        // let drivers that store json as text receive text
-        return v;
-      }
+      // A string for a JSON column is JSON text. TypeORM encodes the value it is given, so it gets the
+      // value the text stands for: given the text, it would store one long quoted string.
       if (g === "json") {
         try {
           return JSON.parse(v);
         } catch {
+          if (t === "hstore") return v; // hstore's own notation: "a"=>"1"
           throw new StudioError(`Invalid JSON for ${c.databaseName}`);
         }
       }
       if (t === "simple-array") return v.split(",");
-    }
-    if (g === "json" && t !== "simple-json" && typeof v === "object") {
-      return this.dataSource.options.type === "postgres" ? v : JSON.stringify(v);
     }
     return v;
   }
