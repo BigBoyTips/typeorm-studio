@@ -108,7 +108,7 @@
   /* ================================================================ */
   // Like Prisma Studio, the Console shows data operations; the background drift check is left out.
   const LOGGED = new Set(["introspect", "query", "export", "insert", "update", "delete", "raw", "db-objects", "db-object", "db-object-save", "db-object-run", "db-object-drop"]);
-  /** `quiet`: a lookup Studio makes for itself (a foreign key's label), left out of the Console. */
+  /** `quiet`: a lookup Studio makes on its own (a foreign key's label, a count), left out of the Console. */
   async function call(procedure, payload = {}, { quiet = false } = {}) {
     let body;
     try {
@@ -777,6 +777,7 @@
   async function load({ append = false, keepCount = false } = {}) {
     const t = T();
     if (!t) return renderEmptyTable();
+    if (!append) relCounts.clear(); // rows may have been added or removed since
     const id = ++S.reqId;
     const countKey = JSON.stringify([S.table, S.filter, S.search]);
     const reuseCount = (append || keepCount) && S.countKey === countKey;
@@ -1673,7 +1674,17 @@
       el("dl", { class: "rp-fields" }, fields),
       none,
       links.length ? el("div", { class: "rp-rels" }, el("div", { class: "m-group", text: "Related rows" }),
-        links.map((gc) => el("a", { class: "rp-rel", href: relationLink(gc.rel, dr.data), title: `Show related ${gc.rel.target} rows (Ctrl/Cmd+click: new tab)`, onclick: (e) => { if (newTabClick(e)) return; e.preventDefault(); followRelation(gc.rel, dr.data); } }, el("span", { text: gc.rel.name }), el("span", { class: "muted small", text: gc.rel.target }), ico("arrow")))) : "");
+        links.map((gc) => {
+          const n = el("span", { class: "rp-count", text: "…", "aria-label": "counting" });
+          relationCount(gc.rel, dr.data).then((v) => {
+            if (v === null || v < 0) { n.textContent = ""; n.removeAttribute("aria-label"); return; }
+            n.textContent = v.toLocaleString();
+            n.removeAttribute("aria-label");
+            n.title = `${v.toLocaleString()} related ${gc.rel.target} row${v === 1 ? "" : "s"}`;
+            n.closest(".rp-rel")?.classList.toggle("none", v === 0);
+          });
+          return el("a", { class: "rp-rel", href: relationLink(gc.rel, dr.data), title: `Show related ${gc.rel.target} rows (Ctrl/Cmd+click: new tab)`, onclick: (e) => { if (newTabClick(e)) return; e.preventDefault(); followRelation(gc.rel, dr.data); } }, el("span", { text: gc.rel.name }), el("span", { class: "muted small", text: gc.rel.target }), n, ico("arrow"));
+        })) : "");
     body.scrollTop = sameRow ? top : 0;
     if (find && typing) find.focus();
   }
@@ -3604,6 +3615,24 @@
   }
   const eqFilter = (pairs) => ({ kind: "FilterGroup", id: "root", after: "and", filters: pairs.map(([column, value]) => ({ kind: "ColumnFilter", id: uid(), column, operator: "=", value, after: "and" })) });
   const followFk = (c, value) => openTable(c.fk.entity, { filter: eqFilter([[c.fk.column, value]]) });
+  /** The table and filter that list a row's related rows. */
+  const relationTarget = (r, row) => r.junction
+    ? { table: r.junction.entity, filter: eqFilter(r.junction.ownerColumns.map((p) => [p.column, row[p.referencedColumn]])) }
+    : { table: r.target, filter: eqFilter(r.inverseJoinColumns.map((p) => [p.column, row[p.referencedColumn]])) };
+  function followRelation(r, row) {
+    const { table, filter } = relationTarget(r, row);
+    openTable(table, { filter });
+  }
+  /* how many related rows each relation has, for the row preview; cleared whenever the grid loads */
+  const relCounts = new Map();
+  function relationCount(r, row) {
+    const { table, filter } = relationTarget(r, row);
+    const k = JSON.stringify([table, filter.filters.map((f) => [f.column, f.value])]);
+    if (!relCounts.has(k)) {
+      relCounts.set(k, call("query", { table, pageIndex: 0, pageSize: 1, filter }, { quiet: true }).then((res) => res.filteredRowCount, () => null));
+    }
+    return relCounts.get(k);
+  }
   /**
    * What a foreign key points at, in words: the referenced row's name-like field ("name", "title",
    * "email"…, else its first other text field), e.g. "user: Donald Knuth". One quiet lookup per
