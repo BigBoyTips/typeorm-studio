@@ -3757,7 +3757,7 @@
         S.newRows = [];
         S.savedDrafts = (S.savedDrafts || 0) + n;
         render();
-        undo.inserted = (r.rows || []).map(pkOf);
+        undo.inserted = r.rows || [];
         if (undo.inserted.length !== rows.length) undoable = false;
       }
       if (S.edits.size) {
@@ -3776,8 +3776,9 @@
             changes: Object.fromEntries(Object.keys(changes).map((k) => [k, old[k] ?? null])),
           });
         }
+        let saved;
         try {
-          await call("update", { table: t.id, updates });
+          saved = await call("update", { table: t.id, updates });
         } catch (e) {
           if (e.name !== "EditConflict") throw e;
           if (!confirm(`${e.message}\n\nOverwrite those changes with your values? Cancel keeps your edits unsaved: refresh to see the current values.`)) {
@@ -3786,8 +3787,10 @@
             toast(`${e.message}${kept ? ` The ${plural(kept, "new row")} ${kept === 1 ? "was" : "were"} saved.` : ""}`, true);
             return;
           }
-          await call("update", { table: t.id, updates: updates.map(({ row, changes }) => ({ row, changes })) });
+          saved = await call("update", { table: t.id, updates: updates.map(({ row, changes }) => ({ row, changes })) });
         }
+        // what undoing finds in the table, unless someone changes it first
+        undo.revert.forEach((x, i) => { const now = saved.rows?.[i]; if (now) x.original = Object.fromEntries(Object.keys(x.changes).map((k) => [k, now[k] ?? null])); });
       }
       const n = pendingRows() + (S.savedDrafts || 0);
       S.savedDrafts = 0;
@@ -3814,8 +3817,18 @@
     lastSave = null;
     $("#toast").querySelectorAll(".toast.with-action").forEach((x) => x.remove());
     try {
-      if (u.revert.length) await call("update", { table: u.table, updates: u.revert });
-      if (u.inserted.length) await call("delete", { table: u.table, rows: u.inserted });
+      // changes made since the save are not undone with it, unless you say so
+      const unlessChanged = async (run) => {
+        try {
+          await run(true);
+        } catch (e) {
+          if (e.name !== "EditConflict") throw e;
+          if (!confirm(`${e.message.replace("since you loaded", "after you saved")}\n\nUndo your save anyway? Those later changes are lost.`)) throw new Error(e.message.replace("since you loaded", "after you saved"));
+          await run(false);
+        }
+      };
+      if (u.revert.length) await unlessChanged((check) => call("update", { table: u.table, updates: check ? u.revert : u.revert.map(({ row, changes }) => ({ row, changes })) }));
+      if (u.inserted.length) await unlessChanged((check) => call("delete", { table: u.table, rows: check ? u.inserted : u.inserted.map(pkOf), asLoaded: check }));
       const n = u.revert.length + u.inserted.length;
       toast(`Undid the last save (${plural(n, "row")})`);
       await load();

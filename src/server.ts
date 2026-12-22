@@ -227,7 +227,7 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       case "update":
         return adapter.update(req.table, req.updates);
       case "delete":
-        return adapter.delete(req.table, req.rows);
+        return adapter.delete(req.table, req.rows, req.asLoaded === true);
       case "raw":
         return adapter.raw(req.sql, req.params);
       case "sql-schema":

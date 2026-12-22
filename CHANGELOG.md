@@ -367,6 +367,8 @@ All notable changes to this project are listed here. The format follows
 - **SQLite: two saves at the same moment**, from two tabs for example, both failed, and every
   save after them did too, the application's own transactions included, until a restart. Studio's
   writes now take turns, and wait for a transaction the application has open.
+- **Undo** put the old values back, or deleted the new rows, even when someone had changed
+  them after the save. It asks first now. In the API, `delete` takes `asLoaded: true` for this.
 
 ## [2.2.2] - 2026-12-20
 

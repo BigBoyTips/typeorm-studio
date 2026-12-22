@@ -17,6 +17,8 @@ import {
   wholeDay,
   assertSaved,
   RowExists,
+  changedColumns,
+  notDeleted,
 } from "./adapter";
 import { EntityIds } from "./entity-id";
 import { logStudioOperation } from "./insights";
@@ -762,10 +764,16 @@ export class MongoStudioAdapter {
     return { rows: await Promise.all(ids.map((id) => this.reload(m, id))) };
   }
 
-  async delete(table: string, rows: Record<string, unknown>[]) {
+  async delete(table: string, rows: Record<string, unknown>[], asLoaded = false) {
     const m = this.meta(table);
     this.assertWritable(m);
     const pk = m.primaryColumns[0];
+    const conflicts: string[] = [];
+    for (const row of asLoaded ? rows : []) {
+      const changed = changedColumns((await this.reload(m, this.pkValue(m, row))) as Record<string, unknown> | null, row);
+      if (changed) conflicts.push(`${describeKey({ [pk.databasePath]: row[pk.databasePath] })}${changed}`);
+    }
+    if (conflicts.length) throw notDeleted(m.name, conflicts);
     const filter = { [pk.databasePath]: { $in: rows.map((r) => this.pkValue(m, r)) } };
     const res = await this.track(`${shellCollection(m.tableName)}.deleteMany(${shellStringify(filter)})`, () => this.collection(m).deleteMany(filter));
     return { affected: res.deletedCount };
