@@ -958,6 +958,31 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(tsv[0] === "title\tviews" && Number(tsv[1].split("\t")[1]) === desc[0], tsv.slice(0, 2).join(" / "));
   });
 
+  await step("SQL view: Shift+Ctrl/Cmd+Enter runs the statement at the cursor", async () => {
+    await page.locator("#sql-editor .cm-content").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText("select 1 as a;\n-- a comment; not the end of a statement\nselect 'x;y' as b, 2 as c;\n\nselect 3 as d");
+    await page.keyboard.press("Escape"); // an autocomplete list would take the arrow keys
+    const heads = async () => (await page.$$eval("#sql-grid th", (ths) => ths.map((t) => t.textContent.trim()))).join(",");
+    await page.keyboard.press("ControlOrMeta+Home");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("End");
+    await page.keyboard.press("Shift+ControlOrMeta+Enter");
+    await settle(400);
+    assert((await heads()) === "b,c", "quoted ; and comment skipped: " + (await heads()));
+    assert(/statement at the cursor/.test(await page.textContent("#sql-status")), await page.textContent("#sql-status"));
+    assert((await page.locator("#sql-editor .cm-selectionBackground").count()) > 0, "the statement is selected");
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.press("Shift+ControlOrMeta+Enter");
+    await settle(400);
+    assert((await heads()) === "d", "last statement without a semicolon: " + (await heads()));
+    await page.keyboard.press("ControlOrMeta+Home");
+    await page.keyboard.press("Shift+ControlOrMeta+Enter");
+    await settle(400);
+    assert((await heads()) === "a", "first statement: " + (await heads()));
+  });
+
   await step("Queries view shows grouped statements", async () => {
     await openView("queries");
     await settle(800);
