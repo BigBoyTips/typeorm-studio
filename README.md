@@ -151,6 +151,8 @@ edits and filters them as ObjectIds.
   NULL and opens the row a foreign key points to. Dates, JSON and binary values
   aren't offered for = filters, because an exact match on them is unreliable.
   Shift+right-click still opens the browser's own menu.
+  While a range is selected, the footer shows how many cells and values it
+  holds and, over its numbers, the sum, average, min and max (click to copy).
 - **Rows**: click the left gutter (a checkbox appears on hover) to select a
   row; Shift+click selects a range.
 - **Fit columns**: the **Fit** button sizes every column to its header and the
