@@ -968,6 +968,27 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Escape");
   });
 
+  await step("keyboard shortcuts: ? opens the list, but not while typing", async () => {
+    await go("#table=post");
+    await page.waitForSelector("#grid-wrap");
+    await page.click("#search-btn");
+    await page.keyboard.type("?");
+    assert(!(await page.evaluate(() => document.querySelector("#shortcuts").open)), "typing ? into a field doesn't open it");
+    await page.fill("#search", "");
+    await page.locator("#search").blur();
+    await page.click("body", { position: { x: 5, y: 790 } });
+    await page.keyboard.press("Shift+Slash");
+    await page.waitForSelector("#shortcuts[open]");
+    assert((await page.locator('#shortcuts h3:has-text("Editing a cell")').count()) === 1, "lists the cell editor's keys");
+    await page.keyboard.press("Escape");
+    assert(!(await page.evaluate(() => document.querySelector("#shortcuts").open)), "Esc closes it");
+    await page.click("#more-btn");
+    await page.click("#shortcuts-item");
+    await page.waitForSelector("#shortcuts[open]");
+    await page.click("#shortcuts .sc-head .icon-btn");
+    assert(!(await page.evaluate(() => document.querySelector("#shortcuts").open)), "the close button closes it");
+  });
+
   await step("objects: one column on phones", async () => {
     await page.setViewportSize({ width: 390, height: 800 });
     await go("#view=objects");
