@@ -5374,17 +5374,24 @@
     try { editor.format(); } catch (e) { formatFailed(e); }
     editor.focus();
   }
+  /** A name for autocomplete, put in quotes where the database needs them: `user` and `order` are words of SQL. */
+  const named = (label, type, children) => {
+    const own = { label, type, apply: quoteIdent(label) };
+    return children ? { self: own, children } : own;
+  };
+  const asWritten = (tables) =>
+    Object.fromEntries(Object.entries(tables).map(([path, columns]) => [path, named(path.split(".").pop(), "type", columns.map((c) => named(c, "property")))]));
   /** What autocomplete knows: the entities' tables and columns, and the names of database objects. */
   async function editorSchema() {
     const schema = await call("sql-schema");
-    if (!S.caps.dbObjects) return schema;
+    if (!S.caps.dbObjects) return isMongo() ? schema : { ...schema, namespace: asWritten(schema.namespace) };
     if (!O.list) O.list = await call("db-objects").catch(() => null);
-    const namespace = { ...schema.namespace };
+    const namespace = asWritten(schema.namespace);
     const part = (s) => s.replace(/[\\.]/g, "\\$&"); // a dot separates schema and name
     for (const o of O.list?.objects || []) {
       if (!["view", "materialized-view", "procedure", "function", "sequence", "synonym"].includes(o.type)) continue;
       const key = (o.schema && o.schema !== defaultSchemaName() ? part(o.schema) + "." : "") + part(o.name);
-      namespace[key] ||= [];
+      namespace[key] ||= named(o.name, "type", []);
     }
     return { ...schema, namespace };
   }
@@ -6449,9 +6456,36 @@
   /* ---------- create & edit ---------- */
   const IDENT = '(?:"(?:[^"]|"")+"|\\[(?:[^\\]]|\\]\\])+\\]|`(?:[^`]|``)+`|[\\w$]+)';
   const unquote = (s) => (/^"/.test(s) ? s.slice(1, -1).replace(/""/g, '"') : /^`/.test(s) ? s.slice(1, -1).replace(/``/g, "`") : /^\[/.test(s) ? s.slice(1, -1).replace(/\]\]/g, "]") : s);
+  /** Words that SQLite, PostgreSQL, MySQL, MariaDB or SQL Server doesn't take as the bare name of a table or column. */
+  const SQL_WORDS = new Set((
+    "accessible add all alter analyse analyze and any array as asc asensitive asymmetric authorization autoincrement backup before begin between bigint " +
+    "binary blob both break browse bulk by call cascade case cast change char character check checkpoint close clustered coalesce collate collation column " +
+    "commit compute concurrently condition constraint contains containstable continue convert create cross cube cume_dist current current_catalog " +
+    "current_date current_role current_schema current_time current_timestamp current_user cursor database databases day_hour day_microsecond day_minute " +
+    "day_second dbcc deallocate dec decimal declare default deferrable delayed delete delete_domain_id dense_rank deny desc describe deterministic distinct " +
+    "distinctrow distributed div do do_domain_ids double drop dual each else elseif empty enclosed end errlvl escape escaped except exec execute exists " +
+    "exit explain external false fetch file fillfactor first_value float float4 float8 for force foreign freetext freetexttable freeze from full fulltext " +
+    "function generated get goto grant group grouping groups having high_priority holdlock hour_microsecond hour_minute hour_second identity " +
+    "identity_insert identitycol if ignore ignore_domain_ids ilike in index infile initially inner inout insensitive insert int int1 int2 int3 int4 int8 " +
+    "integer intersect interval into io_after_gtids io_before_gtids is isnull iterate join json_table key keys kill lag last_value lateral lead leading " +
+    "leave left like limit linear lineno lines load localtime localtimestamp lock long longblob longtext loop low_priority match maxvalue mediumblob " +
+    "mediumint mediumtext merge middleint minute_microsecond minute_second mod modifies national natural no_write_to_binlog nocheck nonclustered not " +
+    "nothing notnull nth_value ntile null nullif numeric of off offset offsets on only open opendatasource openquery openrowset openxml optimize " +
+    "optimizer_costs option optionally or order out outer outfile over overlaps page_checksum partition percent percent_rank pivot placing plan precision " +
+    "primary print proc procedure public purge qualify raise raiserror range rank read read_write reads readtext real reconfigure recursive ref_system_id " +
+    "references regexp release rename repeat replace replication require resignal restore restrict return returning revert revoke right rlike rollback row " +
+    "row_number rowcount rowguidcol rows rule save schema schemas second_microsecond select semantickeyphrasetable semanticsimilaritydetailstable " +
+    "semanticsimilaritytable sensitive separator session_user set setuser show shutdown signal similar smallint some spatial specific sql sql_big_result " +
+    "sql_calc_found_rows sql_small_result sqlexception sqlstate sqlwarning ssl starting statistics stats_auto_recalc stats_persistent stats_sample_pages " +
+    "stored straight_join symmetric system system_user table tablesample terminated textsize then tinyblob tinyint tinytext to top trailing tran " +
+    "transaction trigger true truncate try_convert tsequal undo union unique unlock unpivot unsigned update updatetext usage use user using utc_date " +
+    "utc_time utc_timestamp values varbinary varchar varcharacter variadic varying verbose view virtual waitfor when where while window with write " +
+    "writetext xor year_month zerofill"
+  ).split(" "));
   function quoteIdent(s, always = false) {
     const driver = S.meta.driver;
-    if (!always && (/postgres|cockroach/.test(driver) ? /^[a-z_][a-z0-9_]*$/ : /^[A-Za-z_]\w*$/).test(s)) return s;
+    // Oracle reads a bare name in capitals, and TypeORM creates them as the entity spells them
+    if (!always && driver !== "oracle" && !SQL_WORDS.has(s.toLowerCase()) && (/postgres|cockroach/.test(driver) ? /^[a-z_][a-z0-9_]*$/ : /^[A-Za-z_]\w*$/).test(s)) return s;
     if (/mysql|mariadb/.test(driver)) return "`" + s.replace(/`/g, "``") + "`";
     if (driver === "mssql") return `[${s.replace(/\]/g, "]]")}]`;
     return `"${s.replace(/"/g, '""')}"`;

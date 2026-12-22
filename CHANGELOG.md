@@ -494,6 +494,7 @@ All notable changes to this project are listed here. The format follows
   rows use them. A name that no entity has is refused; it was replaced by the parent's without a word.
 - "Query in SQL" works for tables called `user`, `order`, `group` and the like: names are always quoted. On PostgreSQL
   the statement for `user` ran, but gave the name of the login. It also finds tables of another database.
+- The SQL editor's autocomplete puts names like `user`, `order` and `group` in quotes, so the statement runs.
 
 ## [2.2.2] - 2026-12-20
 

@@ -3327,3 +3327,17 @@ test("\"Query in SQL\" lists the table it was asked for, whatever its name is", 
     await own.destroy();
   }
 });
+
+test("the SQL editor puts every word that the database keeps for itself in quotes", async (t) => {
+  const reserved = DB === "postgres"
+    ? "SELECT word FROM pg_get_keywords() WHERE catcode IN ('R', 'T')"
+    : DB === "mysql" ? "SELECT LOWER(word) AS word FROM information_schema.keywords WHERE reserved = 1" : null;
+  if (!reserved) return t.skip("the database doesn't list them");
+  const app = require("node:fs").readFileSync(require("node:path").join(__dirname, "../ui/app.js"), "utf8");
+  const start = app.indexOf("  const SQL_WORDS = ");
+  const quoteIdent = new Function("S", `${app.slice(start, app.indexOf("\n  }\n", start) + 5)}; return quoteIdent;`)({ meta: { driver: DB } });
+  const words = (await ds.query(reserved)).map((r) => r.word);
+  assert.ok(words.length > 50);
+  assert.deepEqual(words.filter((w) => quoteIdent(w) === w), []);
+  for (const plain of ["users", "name", "created_at", "title", "id", "email"]) assert.equal(quoteIdent(plain), plain);
+});
