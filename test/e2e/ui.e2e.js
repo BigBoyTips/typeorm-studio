@@ -444,6 +444,23 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await settle(600);
   });
 
+  await step("insert menu: generate sample rows as drafts", async () => {
+    await go("#table=post");
+    await page.click("#insert-more");
+    await page.click("#sample-item");
+    await page.fill("#sample-count", "3");
+    await page.click("#sample-go");
+    await page.waitForSelector(".toast:has-text('Created 3 draft rows')");
+    assert((await page.textContent("#save-btn")) === "Save 3 rows", await page.textContent("#save-btn"));
+    const a = await colIndex("authorId"), t = await colIndex("title"), v = await colIndex("views");
+    for (const r of [0, 1, 2]) {
+      assert(/^[1-8]$/.test((await cell(r, a).textContent()).trim()), "a real author: " + (await cell(r, a).textContent()));
+      assert(/ \d+$/.test((await cell(r, t).textContent()).trim()), "a sample title: " + (await cell(r, t).textContent()));
+      assert(/^\d+$/.test((await cell(r, v).textContent()).trim()), "a number: " + (await cell(r, v).textContent()));
+    }
+    await page.click("#discard-btn");
+  });
+
   await step("row selection: copy as JSON, Delete N rows", async () => {
     await page.locator("#grid tbody td.rowsel").nth(0).click();
     await page.locator("#grid tbody td.rowsel").nth(2).click({ modifiers: ["Shift"] });

@@ -55,6 +55,9 @@ All notable changes to this project are listed here. The format follows
 - **Review staged changes**: a **Review** button beside Save lists new rows and
   each edited cell as old → new, with a revert button for each, and saves or
   discards from there.
+- **Generate sample rows**: the arrow beside Insert row creates up to 500 draft
+  rows with plausible values for each column, foreign keys pointing at rows
+  that exist.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
