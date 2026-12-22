@@ -165,7 +165,8 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
     if (options.readOnly && !READ_ONLY_PROCEDURES.has(req.procedure)) {
       throw new StudioError("Studio is running in read-only mode");
     }
-    if (options.readOnly && (req.procedure === "query" || req.procedure === "export") && hasSqlFilter(req.filter)) {
+    // whichever procedure takes the filter: a SQL filter runs what it says
+    if (options.readOnly && "filter" in req && hasSqlFilter(req.filter)) {
       throw new StudioError("SQL filters are disabled in read-only mode");
     }
     switch (req.procedure) {
