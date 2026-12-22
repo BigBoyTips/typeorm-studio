@@ -63,11 +63,11 @@ edits and filters them as ObjectIds.
   - **Save N rows** and **Discard edits** while you have pending edits;
   - **copy as** (CSV, JSON, Markdown, TSV, or SQL `INSERT` statements written
     in your database's dialect, ready for a seed or migration script),
-    **Edit N rows**, **Duplicate N
-    rows** and **Delete N rows** while rows are selected, and **Compare** with exactly two:
-    the rows side by side, column by column, with the differences marked. **Edit N rows** picks
-    a column and opens its usual editor; the value is staged in every selected
-    row, to save or discard with the other edits.
+    **Edit N rows**, **Duplicate N rows** and **Delete N rows** while rows are
+    selected, and **Compare** with exactly two: the rows side by side, column by
+    column, with the differences marked. **Edit N rows** picks a column and opens
+    its usual editor; the value is staged in every selected row, to save or
+    discard with the other edits.
   - On the right: **Views** (saved views), **Columns**, **Export** and
     **Import**. On a narrow toolbar these shrink to icons.
   - The filter button shows how many filters are applied.
@@ -80,7 +80,9 @@ edits and filters them as ObjectIds.
   values with their share. Click one to filter on it. It runs under the same
   5 s limit as search. Primary keys come first, then columns in alphabetical order.
 - **Filters**: pick a column from a searchable menu, then an operator from
-  grouped lists (comparison, text, list, null checks). Each filter becomes a
+  grouped lists (comparison, text, list: *is one of* / *is not one of*, null
+  checks). The negative operators (*does not contain*, *is not one of*) keep
+  rows where the column is NULL. Each filter becomes a
   **pill** with column, operator, value, ✓ and ✕. Click the join between two
   pills to switch it between AND and OR.
   - **SQL WHERE clause** pills take a raw expression.
@@ -122,6 +124,8 @@ edits and filters them as ObjectIds.
   moves to the next cell). Typing or Enter starts an edit, Space flips true/false,
   Delete sets NULL, and Shift+arrows select a range. **Ctrl/⌘+C** and
   **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets. Paste
+  several lines into an inserted row to add one new row per line; a header line
+  maps values to columns by name.
 - **Cell menu**: right-click a cell (or press Shift+F10 or the menu key) to
   keep only the rows with that value, or leave them out; for an empty cell, to
   keep only the rows where it is null or not null. The menu also copies the
@@ -129,8 +133,6 @@ edits and filters them as ObjectIds.
   NULL and opens the row a foreign key points to. Dates, JSON and binary values
   aren't offered for = filters, because an exact match on them is unreliable.
   Shift+right-click still opens the browser's own menu.
-  several lines into an inserted row to add one new row per line; a header line
-  maps values to columns by name.
 - **Rows**: click the left gutter (a checkbox appears on hover) to select a
   row; Shift+click selects a range.
 - **Fit columns**: the **Fit** button sizes every column to its header and the

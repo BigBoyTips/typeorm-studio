@@ -234,6 +234,17 @@ export class MongoStudioAdapter {
   }
 
   /** Turn UI input (JSON) into the value stored in the document. */
+  /** One element of an array field typed in a filter: a number, boolean or other shell value if it parses as one, else the text. */
+  private element(v: unknown): unknown {
+    if (typeof v !== "string") return v;
+    try {
+      const x = parseShellValue(v, this.bson);
+      return Array.isArray(x) || (x !== null && typeof x === "object" && !(x as { _bsontype?: string })._bsontype) ? v : x;
+    } catch {
+      return v;
+    }
+  }
+
   private coerce(c: ColumnMetadata, v: unknown): unknown {
     if (v === null || v === undefined) return v;
     if (isOid(c)) {
@@ -388,9 +399,13 @@ export class MongoStudioAdapter {
         return this.textMatch(c, escapeRegex(str) + "$", "i");
       case "like":
         return this.textMatch(c, likeToRegex(str), "s");
-      case "in": {
+      case "in":
+      case "not in": {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
-        return { [path]: { $in: list.map((v) => this.persist(c, this.coerce(c, v))) } };
+        // On an array field $in / $nin test its elements, so each item is an element, not a whole array.
+        const item = typeName(c) === "array" ? (v: unknown) => this.element(v) : (v: unknown) => this.persist(c, this.coerce(c, v));
+        // $nin also matches documents where the field is null or missing, like the SQL adapter
+        return { [path]: { [f.operator === "in" ? "$in" : "$nin"]: list.map(item) } };
       }
       case "=":
         return { [path]: val() };

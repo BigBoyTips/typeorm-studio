@@ -67,14 +67,14 @@ const Book = new EntitySchema({
     author: { type: "many-to-one", target: "Author", inverseSide: "books", nullable: true, onDelete: "SET NULL" },
     genres: { type: "many-to-many", target: "Genre", joinTable: true },
   },
+  indices: [{ name: "IDX_book_title_published", columns: ["title", "published"] }],
+  // TypeORM doesn't manage CHECK constraints on MySQL or MariaDB
+  checks: DB === "mysql" || DB === "mariadb" ? [] : [{ name: "CHK_book_id", expression: "id > 0" }],
 });
 // A many-to-many relation, for its junction table (book_genres_genre).
 const Genre = new EntitySchema({
   name: "Genre",
   columns: { id: { type: Number, primary: true, generated: true }, name: { type: String } },
-  indices: [{ name: "IDX_book_title_published", columns: ["title", "published"] }],
-  // TypeORM doesn't manage CHECK constraints on MySQL or MariaDB
-  checks: DB === "mysql" || DB === "mariadb" ? [] : [{ name: "CHK_book_id", expression: "id > 0" }],
 });
 
 let ds, call;
@@ -180,6 +180,12 @@ test("contains is case-insensitive and escapes LIKE wildcards", async () => {
 test("in / is null / search", async () => {
   const r = await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 50, filter: g([f("id", "in", "1, 2, 3")]) });
   assert.equal(r.filteredRowCount, 3);
+  const q = (table, filter) => call({ procedure: "query", table, pageIndex: 0, pageSize: 50, filter: g([filter]) });
+  assert.equal((await q("Book", f("id", "not in", "1, 2, 3"))).filteredRowCount, 27);
+  assert.deepEqual((await q("Author", f("name", "not in", "Ann"))).rows.map((x) => x.name), ["Bob_%"]);
+  // NULLs are "not one of these" (Bob has no agency), like "not contains"
+  assert.deepEqual((await q("Author", f("agencyId", "not in", "1"))).rows.map((x) => x.name), ["Bob_%"]);
+  assert.equal((await q("Author", f("agencyId", "not in", " , "))).filteredRowCount, 2, "an empty list filters nothing out");
   const n = await call({ procedure: "query", table: "Author", pageIndex: 0, pageSize: 50, filter: g([f("meta", "is null")]) });
   assert.equal(n.filteredRowCount, 2);
   const s = await call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 50, search: "book 2" });

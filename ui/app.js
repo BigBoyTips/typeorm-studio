@@ -2922,8 +2922,7 @@
           changes,
           original: Object.fromEntries(Object.keys(changes).map((k) => [k, S.rows[ri][k] ?? null])),
         }));
-        try {
-          for (const [ri, changes] of S.edits) {
+        for (const [ri, changes] of S.edits) {
           if (Object.keys(changes).some((k) => binary.has(k))) undoable = false;
           const old = S.rows[ri];
           undo.revert.push({
@@ -2931,7 +2930,8 @@
             changes: Object.fromEntries(Object.keys(changes).map((k) => [k, old[k] ?? null])),
           });
         }
-        await call("update", { table: t.id, updates });
+        try {
+          await call("update", { table: t.id, updates });
         } catch (e) {
           if (e.name !== "EditConflict") throw e;
           if (!confirm(`${e.message}\n\nOverwrite those changes with your values? Cancel keeps your edits unsaved: refresh to see the current values.`)) {
@@ -3016,7 +3016,7 @@
   const OPS = [
     { group: "Comparison", items: [["=", "Equal", "="], ["!=", "Not equal", "!="], [">", "Greater than", ">"], [">=", "Greater than or equal", ">="], ["<", "Less than", "<"], ["<=", "Less than or equal", "<="]] },
     { group: "Text", items: [["contains", "Contains", "ILIKE"], ["not contains", "Does not contain", "NOT ILIKE"], ["starts with", "Starts with", "x%"], ["ends with", "Ends with", "%x"], ["like", "Matches pattern", "LIKE"]] },
-    { group: "List", items: [["in", "Is one of", "IN"]] },
+    { group: "List", items: [["in", "Is one of", "IN"], ["not in", "Is not one of", "NOT IN"]] },
     { group: "Null checks", items: [["is null", "Is null", "IS"], ["is not null", "Is not null", "IS NOT"]] },
   ];
   const opLabel = (op) => { for (const g of OPS) for (const [v, l] of g.items) if (v === op) return l; return op; };
@@ -3131,7 +3131,7 @@
           el("button", { class: "op" + (p.operator ? "" : " unset"), onclick: () => openOperatorMenu(p) }, p.operator ? opLabel(p.operator) : "Select operator…"),
           p.operator && NO_VALUE.has(p.operator) ? null : el("input", {
             class: "val", type: c && c.group === "datetime" ? "text" : "text", value: p.value ?? "",
-            placeholder: p.operator === "in" ? "a, b, c" : c && c.group === "datetime" ? "2026-01-31T00:00:00Z" : c && c.group === "boolean" ? "true / false" : "Empty",
+            placeholder: p.operator === "in" || p.operator === "not in" ? "a, b, c" : c && c.group === "datetime" ? "2026-01-31T00:00:00Z" : c && c.group === "boolean" ? "true / false" : "Empty",
             "aria-label": `Value for ${p.column}`,
             oninput: (e) => { p.value = e.target.value; p.dirty = true; e.target.closest(".pill").classList.add("dirty"); },
             onkeydown: (e) => { if (e.key === "Enter") applyPills(); },
@@ -3161,7 +3161,7 @@
       if (p.kind !== "ColumnFilter" || !p.operator) return false;
       if (NO_VALUE.has(p.operator) || String(p.value ?? "").trim() !== "") return true;
       const c = columnByName(p.column);
-      return !!c && c.group === "string" && !["in", "like"].includes(p.operator);
+      return !!c && c.group === "string" && !["in", "not in", "like"].includes(p.operator);
     };
     const ready = S.pills.filter(complete);
     S.filter = {
