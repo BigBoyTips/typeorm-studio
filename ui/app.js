@@ -1604,11 +1604,34 @@
     // every column, also the ones hidden in the grid
     const cols = allGridColumns(t);
     const links = dr.kind === "row" ? cols.filter((gc) => gc.rel) : [];
+    const fields = cols.filter((gc) => gc.col).map((gc) => panelField(dr, gc));
+    // wide rows get a filter for their fields (by name or value); it stays while you step through rows
+    const typing = document.activeElement?.id === "rp-find";
+    const find = fields.length > 10 ? el("input", { type: "text", id: "rp-find", class: "field rp-find", placeholder: "Find a field", "aria-label": "Find a field", autocomplete: "off", spellcheck: "false", value: panel.find || "" }) : null;
+    const none = el("p", { class: "muted small rp-none", hidden: true, text: "No field matches" });
+    const applyFind = () => {
+      const q = (panel.find || "").trim().toLowerCase();
+      let shown = 0;
+      for (const f of fields) {
+        const hit = !q || f.dataset.col.toLowerCase().includes(q) || f.querySelector(".rp-val").textContent.toLowerCase().includes(q);
+        f.hidden = !hit;
+        if (hit) shown++;
+      }
+      none.hidden = shown > 0;
+    };
+    if (find) {
+      find.addEventListener("input", () => { panel.find = find.value; applyFind(); });
+      find.addEventListener("keydown", (e) => { if (e.key === "Escape" && find.value) { e.preventDefault(); e.stopPropagation(); find.value = panel.find = ""; applyFind(); } });
+      applyFind();
+    }
     body.replaceChildren(
-      el("dl", { class: "rp-fields" }, cols.filter((gc) => gc.col).map((gc) => panelField(dr, gc))),
+      find || "",
+      el("dl", { class: "rp-fields" }, fields),
+      none,
       links.length ? el("div", { class: "rp-rels" }, el("div", { class: "m-group", text: "Related rows" }),
         links.map((gc) => el("button", { class: "rp-rel", title: `Show related ${gc.rel.target} rows`, onclick: () => followRelation(gc.rel, dr.data) }, el("span", { text: gc.rel.name }), el("span", { class: "muted small", text: gc.rel.target }), ico("arrow")))) : "");
     body.scrollTop = sameRow ? top : 0;
+    if (find && typing) find.focus();
   }
   /** The panel in "table" mode: what the diagram shows for a table, beside its rows. */
   function renderTableInfo() {
@@ -1671,7 +1694,7 @@
       refocus: () => panelFieldEl(key)?.focus(),
       onTab: (by) => {
         if (floatingAnchor) return; // the value was not accepted: stay
-        const keys = [...document.querySelectorAll("#rp-body .rp-edit")].map((n) => n.closest(".rp-field").dataset.col);
+        const keys = [...document.querySelectorAll("#rp-body .rp-field:not([hidden]) .rp-edit")].map((n) => n.closest(".rp-field").dataset.col);
         const next = keys[keys.indexOf(key) + by];
         if (next) editPanelField(next);
       },
