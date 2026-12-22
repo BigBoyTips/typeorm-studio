@@ -161,6 +161,12 @@ edits and filters them as ObjectIds.
   column's default, and `NULL` sets a nullable column to NULL. Values for
   generated and managed columns (such as an auto-increment `id`) are skipped
   unless you choose to keep them. Up to 5,000 rows per file.
+- **No silent overwrites**: when you save an edit, Studio checks that the
+  cells you changed still hold the values you loaded. If someone (or your app)
+  changed one of them since, nothing is saved: Studio names the rows and columns
+  and asks whether to overwrite them or keep your edits unsaved while you
+  refresh. The check reads and locks the rows in the save's transaction where
+  the database can lock them.
 - **Writes go through TypeORM repositories**, so subscribers, generated values,
   create/update date columns, cascades and transformers apply.
 
@@ -423,7 +429,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `query` | `table, pageIndex, pageSize, sortOrder?, filter?, search?, joins?, count?` | `{ rows, filteredRowCount, sql, durationMs }` |
 | `export` | `table, sortOrder?, filter?, search?, joins?, limit?` | `{ columns, rows, total, truncated }` (at most 100,000 rows) |
 | `insert` | `table, rows[]` | `{ rows }` |
-| `update` | `table, updates[{ row (pk), changes }]` | `{ rows }` |
+| `update` | `table, updates[{ row (pk), changes, original? }]` | `{ rows }`. With `original` (the changed columns' values as loaded), a row that changed since fails the whole save with an `EditConflict` error. |
 | `delete` | `table, rows[] (pk)` | `{ affected }` |
 | `raw` | `sql` | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, durationMs, error }], error, note }` (`rows` and `rowCount` are the last statement's) |
 | `count` | `tables?` | `{ [entity]: number }` |

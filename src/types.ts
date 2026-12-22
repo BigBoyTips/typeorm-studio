@@ -291,7 +291,11 @@ export type StudioRequest =
   | {
       procedure: "update";
       table: string;
-      updates: { row: Record<string, unknown>; changes: Record<string, unknown> }[];
+      /**
+       * `original`: the values the changed columns had when the row was loaded. With it, the save
+       * is refused (error name "EditConflict") if any of them changed since; without it, it overwrites.
+       */
+      updates: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[];
     }
   | { procedure: "delete"; table: string; rows: Record<string, unknown>[] }
   | { procedure: "raw"; sql: string }

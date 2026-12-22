@@ -185,6 +185,16 @@ test("insert (defaults + managed dates), update through the entity, delete", { s
   assert.equal(new Date(due.rows[0].due).toISOString(), "2026-05-01T10:30:15.250Z", "time of day kept");
   assert.ok(up.rows[0].updated > row.updated, "updateDate bumped");
 
+  // a save based on values that changed since they were loaded is refused; without `original` it overwrites
+  const loaded = JSON.parse(JSON.stringify(up.rows[0]));
+  const conflict = { row: { _id: id }, changes: { title: "Mine" }, original: { title: loaded.title } };
+  await call({ procedure: "update", table: "Book", updates: [{ row: { _id: id }, changes: { "publisher.zip": "00200" }, original: { "publisher.zip": loaded["publisher.zip"] } }] });
+  await ds.getMongoRepository("Book").updateOne({ title: "New" }, { $set: { title: "Elsewhere" } });
+  const refused = await call({ procedure: "update", table: "Book", updates: [conflict] }).then(() => null, (e) => e);
+  assert.equal(refused?.name, "EditConflict");
+  assert.match(refused.message, /\(title\)/);
+  assert.equal((await call({ procedure: "update", table: "Book", updates: [{ row: conflict.row, changes: conflict.changes }] })).rows[0].title, "Mine");
+
   await assert.rejects(call({ procedure: "update", table: "Book", updates: [{ row: { _id: id }, changes: { pages: "x" } }] }), /not a number/);
   await assert.rejects(call({ procedure: "update", table: "Book", updates: [{ row: { _id: id }, changes: { _id: "6b01f0aacabf4f74c55b03aa" } }] }), /can't be changed/);
   assert.equal((await call({ procedure: "delete", table: "Book", rows: [{ _id: id }] })).affected, 1);

@@ -99,6 +99,16 @@ All notable changes to this project are listed here. The format follows
   to measure the plan, in a transaction that is rolled back, on PostgreSQL, MySQL
   and MariaDB. New procedure `sql-explain`, and capabilities `sqlExplain` and
   `sqlExplainAnalyze`.
+- **No silent overwrites**: saving an edit checks that the cells you changed still
+  hold the values you loaded. If any changed since, nothing is saved and Studio
+  asks whether to overwrite them. The `update` procedure takes `original` for
+  this and fails with an `EditConflict` error; without `original` it overwrites,
+  as before.
+
+### Fixed
+
+- Saving new rows together with edits, when the edits then failed, kept the new
+  rows pending, so saving again inserted them a second time.
 
 ## [2.2.2] - 2026-12-20
 
