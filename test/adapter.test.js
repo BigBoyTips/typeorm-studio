@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const { DataSource, EntitySchema } = require("typeorm");
 const { jsonReplacer } = require("../dist/adapter");
 const { createStudioDispatcher, RUN_MAX_ROWS } = require("../dist");
-const { splitStatements } = require("../dist/adapter");
+const { splitStatements, skipToken, codeOnly } = require("../dist/sql-text");
 
 // TEST_DB=postgres|mysql|mariadb|mssql runs the same suite against a live server (see CONTRIBUTING.md, "Tests").
 // MongoDB has its own suite (test/mongo.test.js).
@@ -766,10 +766,11 @@ test("sql-lint reports syntax and unknown-table errors with positions, and passe
 
 test("namedParameters finds :name outside strings, comments and casts", () => {
   const { namedParameters, bindNamedParameters } = require("../dist/adapter");
-  const names = (sql) => namedParameters(sql).map((p) => p.name);
+  const names = (sql, driver) => namedParameters(sql, driver).map((p) => p.name);
   assert.deepEqual(names("select * from t where a = :a and b > :b_2 or c = :a"), ["a", "b_2", "a"]);
-  assert.deepEqual(names("select ':no', \"x:no\", `y:no`, [z:no] -- :no\n/* :no */ from t where d = :yes"), ["yes"]);
-  assert.deepEqual(names("select x::text, arr[1:n], '10:30', $$ :no $$, $tag$ :no $tag$ from t where y := 1"), []);
+  assert.deepEqual(names("select ':no', \"x:no\", `y:no`, [z:no] -- :no\n/* :no */ from t where d = :yes", "mssql"), ["yes"]);
+  assert.deepEqual(names("select * from t where id = any(array[:a, :b])", "postgres"), ["a", "b"]);
+  assert.deepEqual(names("select x::text, arr[1:n], '10:30', $$ :no $$, $tag$ :no $tag$ from t where y := 1", "postgres"), []);
   assert.deepEqual(names("select 'it''s :no' , :ok"), ["ok"]);
   assert.deepEqual(bindNamedParameters("select :a, :b, :a", { a: 1, b: "x" }, "postgres"), ["select $1, $2, $3", [1, "x", 1]]);
   assert.deepEqual(bindNamedParameters("select :a, :b", { a: 1, b: 2 }, "mysql"), ["select ?, ?", [1, 2]]);
@@ -816,6 +817,88 @@ test("sql-lint: :name placeholders are no error; real mistakes beside them still
 test("splitStatements ignores semicolons in strings and comments", () => {
   const parts = splitStatements("select ';' as a; -- x;y\nselect 2; /* ; */ select 3");
   assert.deepEqual(parts.map((p) => p.text), ["select ';' as a", "-- x;y\nselect 2", "/* ; */ select 3"]);
+});
+
+test("statements are split by the rules of each database", () => {
+  const split = (driver, sql) => splitStatements(sql, driver).map((p) => p.text);
+  assert.deepEqual(split("postgres", "select E'a\\';b' s; select 'a\\'; select 3"), ["select E'a\\';b' s", "select 'a\\'", "select 3"]);
+  assert.deepEqual(split("postgres", "select /* a /* ; */ ; */ 1; select $x1$;$x1$; select a$1$b;"), ["select /* a /* ; */ ; */ 1", "select $x1$;$x1$", "select a$1$b"]);
+  assert.deepEqual(split("mysql", "select 'it\\'s;'; select 5--1; select 2 # x; y\n; select 3 -- ;"), ["select 'it\\'s;'", "select 5--1", "select 2 # x; y", "select 3 -- ;"]);
+  assert.deepEqual(split("mssql", "select 1 as [a;b]; select 2"), ["select 1 as [a;b]", "select 2"]);
+  const trigger = "create trigger t after insert on a begin update a set n = case when n > 1 then 1 else 2 end; delete from b; end";
+  assert.deepEqual(split("better-sqlite3", `${trigger}; select 1`), [trigger, "select 1"]);
+  const atomic = "create function f() returns int language sql begin atomic select 1; select 2; end";
+  assert.deepEqual(split("postgres", `${atomic}; select 1; begin; end; select 2`), [atomic, "select 1", "begin", "end", "select 2"]);
+  assert.equal(codeOnly("/*!40101 SET x = 1 */ -- a\n", "mysql").trim(), "/*!40101 SET x = 1 */", "MySQL runs these");
+});
+
+test("the UI reads SQL by the same rules as the server", () => {
+  const app = require("node:fs").readFileSync(require("node:path").join(__dirname, "../ui/app.js"), "utf8");
+  const start = app.indexOf("  function skipSqlToken(sql, i) {");
+  const ui = new Function("S", `${app.slice(start, app.indexOf("\n  }\n", start) + 5)}; return skipSqlToken;`);
+  const bits = ["'", '"', "`", "--", "\n", "#", "/*", "*/", "$$", "$a$", "$", "[", "]", "\\", "E", "e'", " ", "x", ";", "1"];
+  let seed = 7;
+  const pick = () => bits[(seed = (seed * 1103515245 + 12345) & 0x7fffffff) % bits.length];
+  for (const driver of ["postgres", "cockroachdb", "mysql", "mariadb", "mssql", "better-sqlite3", "sqljs"]) {
+    const skip = ui({ meta: { driver } });
+    for (let n = 0; n < 400; n++) {
+      const sql = Array.from({ length: 14 }, pick).join("");
+      for (let i = 0; i < sql.length; i++) assert.equal(skip(sql, i), skipToken(sql, i, driver), `${driver} at ${i}: ${JSON.stringify(sql)}`);
+    }
+  }
+});
+
+test("SQL results keep every column: equal names, order, none without rows; dates and infinity as they are", async () => {
+  const raw = (sql) => call({ procedure: "raw", sql });
+  const q = (name) => (/mysql|mariadb/.test(DB) ? `\`${name}\`` : `"${name}"`);
+  const join = await raw(`SELECT b.id, a.id, b.title, a.id FROM book b JOIN author a ON a.id = ${q("authorId")} WHERE b.id = 1`);
+  assert.deepEqual(join.columns, ["id", "id (2)", "title", "id (3)"]);
+  const authorId = (await raw(`SELECT ${q("authorId")} AS a FROM book WHERE id = 1`)).rows[0].a;
+  assert.deepEqual([Number(join.rows[0].id), String(join.rows[0]["id (2)"]), String(join.rows[0]["id (3)"])], [1, String(authorId), String(authorId)]);
+  assert.deepEqual((await raw(`SELECT 1 AS b, 2 AS ${q("1")}, 3 AS a`)).columns, ["b", "1", "a"], "in the order asked for");
+  const none = await raw("SELECT id, title FROM book WHERE id = -1");
+  assert.deepEqual([none.columns, none.rows, none.rowCount], [["id", "title"], [], 0]);
+  assert.deepEqual((await raw(`SELECT 1 AS ${q("a (2)")}, 2 AS a, 3 AS a`)).columns, ["a (2)", "a", "a (3)"], "a name that is taken");
+  const day = { postgres: "date '2024-02-29'", mysql: "DATE '2024-02-29'", mariadb: "DATE '2024-02-29'", mssql: "CAST('2024-02-29' AS date)" }[DB];
+  if (day) assert.equal((await raw(`SELECT ${day} AS d`)).rows[0].d, "2024-02-29");
+  if (DB === "mssql") assert.equal((await raw("SELECT CAST('12:34:56' AS time) AS t")).rows[0].t, "12:34:56");
+  if (DB === "sqlite") {
+    assert.equal(String((await raw("SELECT 9007199254740993 AS n")).rows[0].n), "9007199254740993");
+    const made = await raw("CREATE TABLE raw_t (n INT); CREATE TRIGGER raw_tr AFTER INSERT ON raw_t BEGIN UPDATE raw_t SET n = n + 1; END; INSERT INTO raw_t VALUES (1); SELECT n FROM raw_t; DROP TABLE raw_t");
+    assert.deepEqual([made.error, made.results.length, made.results[3].rows], [null, 5, [{ n: 2 }]]);
+  }
+  if (DB === "postgres") {
+    const far = JSON.parse(JSON.stringify((await raw("SELECT 'infinity'::timestamp AS a, '-infinity'::float8 AS b, 'NaN'::float8 AS c")).rows[0], jsonReplacer));
+    assert.deepEqual(far, { a: "Infinity", b: "-Infinity", c: "NaN" });
+  }
+});
+
+test("PostgreSQL: infinite dates and floats are shown, copied, filtered and saved", { skip: DB !== "postgres" }, async () => {
+  const Far = new EntitySchema({ name: "StudioFar", tableName: "studio_far", columns: {
+    id: { type: Number, primary: true }, at: { type: "timestamp", nullable: true }, tz: { type: "timestamptz", nullable: true },
+    day: { type: "date", nullable: true }, f: { type: "float8", nullable: true }, n: { type: "numeric", nullable: true } } });
+  const own = await new DataSource({ ...CONNECTIONS.postgres, entities: [Far], synchronize: true }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const ok = async (req) => { const r = await run(req); assert.ok(r.ok, r.error?.message); return JSON.parse(JSON.stringify(r.result, jsonReplacer)); };
+    await own.query("DELETE FROM studio_far");
+    await own.query("INSERT INTO studio_far VALUES (1, 'infinity', '-infinity', 'infinity', '-infinity', 'NaN'), (2, NULL, NULL, NULL, 'NaN', 1)");
+    const page = (filters = []) => ok({ procedure: "query", table: "StudioFar", pageIndex: 0, pageSize: 5, filter: { kind: "FilterGroup", op: "and", filters } });
+    const [row] = (await page()).rows;
+    assert.deepEqual(row, { id: 1, at: "Infinity", tz: "-Infinity", day: "Infinity", f: "-Infinity", n: "NaN" });
+    await ok({ procedure: "insert", table: "StudioFar", rows: [{ ...row, id: 3 }] });
+    await ok({ procedure: "update", table: "StudioFar", updates: [{ row: { id: 2 }, changes: { at: row.at, tz: row.tz, day: row.day, f: row.f, n: row.n } }] });
+    const stored = await own.query("SELECT DISTINCT at::text, tz::text, day::text, f::text, n::text FROM studio_far");
+    assert.deepEqual(stored, [{ at: "infinity", tz: "-infinity", day: "infinity", f: "-Infinity", n: "NaN" }]);
+    for (const [column, value] of [["at", "Infinity"], ["day", "infinity"], ["f", "-Infinity"], ["n", "NaN"]]) {
+      assert.equal((await page([{ kind: "ColumnFilter", column, operator: "=", value }])).rows.length, 3, column);
+    }
+    const bad = await run({ procedure: "update", table: "StudioFar", updates: [{ row: { id: 2 }, changes: { at: "NaN" } }] });
+    assert.match(bad.error.message, /not a valid date/);
+  } finally {
+    await own.query("DROP TABLE studio_far");
+    await own.destroy();
+  }
 });
 
 test("query insights record app queries separately from Studio's own", async () => {
@@ -1606,13 +1689,12 @@ test("database objects", async (t) => {
       }
     });
 
-    await t.test("MySQL and MariaDB: CALL returns the first result set", { skip: DB !== "mysql" && DB !== "mariadb" }, async () => {
+    await t.test("MySQL and MariaDB: CALL returns every result set", { skip: DB !== "mysql" && DB !== "mariadb" }, async () => {
       await ds.query("DROP PROCEDURE IF EXISTS two_books");
       await ds.query("CREATE PROCEDURE two_books() BEGIN SELECT id FROM book ORDER BY id LIMIT 2; SELECT 1 AS other; END");
       try {
         const r = await call({ procedure: "raw", sql: "CALL two_books()" });
-        assert.deepEqual(r.rows.map((x) => x.id), [1, 2]);
-        assert.equal(r.rowCount, 2);
+        assert.deepEqual(r.results.map((x) => [x.columns, x.rows.map((row) => Object.values(row).map(Number))]), [[["id"], [[1], [2]]], [["other"], [[1]]]]);
       } finally {
         await ds.query("DROP PROCEDURE two_books");
       }

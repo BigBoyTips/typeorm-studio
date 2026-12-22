@@ -417,6 +417,8 @@ export interface RawStatementResult {
   /** Where the statement starts and ends in the text that was sent. */
   from: number | null;
   to: number | null;
+  /** The columns in order, also when there are no rows. Of two with one name, the second is `name (2)`. */
+  columns: string[];
   rows: Record<string, unknown>[];
   /** Rows returned, or rows affected for a statement that returns none. */
   rowCount: number;
@@ -425,7 +427,8 @@ export interface RawStatementResult {
 }
 
 export interface RawResult {
-  /** The last statement's rows and count, as for a single statement. */
+  /** The last statement's columns, rows and count, as for a single statement. */
+  columns: string[];
   rows: Record<string, unknown>[];
   rowCount: number;
   durationMs: number;

@@ -636,7 +636,8 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     const heads = await page.locator("#compare-table thead th").allTextContents();
     assert(heads.join("|") === "column|id = 1|id = 2", heads.join("|"));
     const diff = await page.locator("#compare-table tr.diff th").allTextContents();
-    assert(diff.includes("email") && diff.includes("name") && !diff.includes("createdAt"), diff.join());
+    const differ = await page.$$eval("#compare-table tbody tr", (trs) => trs.filter((tr) => tr.cells[1].textContent !== tr.cells[2].textContent).map((tr) => tr.cells[0].textContent));
+    assert(diff.includes("email") && diff.includes("name") && diff.join() === differ.join(), `${diff.join()} marked, ${differ.join()} differ`);
     assert((await page.textContent("#compare-summary")) === `${diff.length} columns differ`, await page.textContent("#compare-summary"));
     await page.check("#compare-only");
     assert((await page.locator("#compare-table tbody tr").count()) === diff.length, "only differences");
@@ -1143,6 +1144,19 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("ControlOrMeta+Enter");
     await settle(600);
     assert(await page.isHidden("#sql-results") && /rows/.test(await page.textContent("#sql-status")), "one statement shows the grid again");
+    const run = async (sql) => {
+      await page.locator("#sql-editor .cm-content").click();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type(sql);
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("ControlOrMeta+Enter");
+      await settle(600);
+      return page.locator("#sql-grid thead th").allTextContents();
+    };
+    const joined = await run("select p.id, u.id, p.title from post p join user u on u.id = p.authorId where p.id = 1");
+    assert(joined.join() === "id,id (2),title", "both ids: " + joined);
+    const none = await run("select title, views from post where id = -1");
+    assert(none.join() === "title,views" && (await page.isVisible("#sql-empty")), "columns of an empty result: " + none);
   });
 
   await step("SQL editor: Ctrl+F opens find & replace in the app's colours, light and dark", async () => {

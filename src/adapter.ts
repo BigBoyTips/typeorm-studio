@@ -21,6 +21,8 @@ import type {
   StudioTable,
 } from "./types";
 import { logStudioOperation } from "./insights";
+import { codeOnly, hasCode, skipToken, splitStatements } from "./sql-text";
+import { mssqlTable, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
 
@@ -42,6 +44,8 @@ export class EditConflict extends StudioError {
 /** JSON-safe encoding for driver values (bigint, Buffer), as replies send them. */
 export function jsonReplacer(_key: string, value: unknown) {
   if (typeof value === "bigint") return value.toString();
+  // JSON has no Infinity or NaN and would write null, which is shown and copied as NULL
+  if (typeof value === "number" && !Number.isFinite(value)) return String(value);
   if (value && typeof value === "object" && (value as { type?: string }).type === "Buffer" && Array.isArray((value as { data?: unknown }).data)) {
     return { $binary: Buffer.from((value as { data: number[] }).data).toString("base64") };
   }
@@ -1089,6 +1093,12 @@ export class TypeormStudioAdapter {
     // before anything else: TypeORM takes an object for a foreign key as the related entity, and stores NULL
     if (g === "binary") return sentBinary(v)?.data ?? v;
     if (typeof v === "string") {
+      // PostgreSQL's dates and floats can be infinite, and its floats NaN
+      const special = /postgres|cockroach/.test(this.dataSource.options.type) && /^\s*(?:([-+]?)infinity|nan)\s*$/i.exec(v);
+      if (special && (g === "datetime" || (g === "numeric" && !/int|serial/.test(t)))) {
+        const n = special[1] === undefined ? NaN : special[1] === "-" ? -Infinity : Infinity;
+        if (g === "numeric" || !Number.isNaN(n)) return t === "date" || /decimal|numeric/.test(t) ? String(n) : n;
+      }
       if (g === "numeric") {
         if (/bigint|int8|decimal|numeric|money/.test(t)) return v.trim();
         const n = Number(v);
@@ -1467,12 +1477,9 @@ export class TypeormStudioAdapter {
     // a missing value is reported before anything runs, not halfway through a script
     if (params) bindNamedParameters(sql, params, t);
     if (t === "mssql") return this.mssqlRaw(sql, params);
-    const pg = /postgres|cockroach/.test(t);
-    // A routine's body holds statements of its own: such text goes as written, as before.
-    // PostgreSQL quotes bodies, except the SQL-standard BEGIN ATOMIC ones.
-    const whole = pg ? /\bbegin\s+atomic\b/i.test(sql) : definesRoutine(sql);
-    const parts = whole ? [] : splitStatements(sql, /mysql|mariadb/.test(t)).filter((s) => hasCode(s.text));
-    const statements = parts.length > 1 ? parts : [{ text: sql, from: 0, to: sql.length, leading: 0 }];
+    // A MySQL routine's body holds statements of its own: such text goes as written.
+    const parts = /mysql|mariadb/.test(t) && definesRoutine(sql, t) ? [] : splitStatements(sql, t).filter((s) => hasCode(s.text, t));
+    const statements = parts.length ? parts : [{ text: sql, from: 0, to: sql.length, leading: 0 }];
     const runner = this.dataSource.createQueryRunner();
     const results: RawStatementResult[] = [];
     let note: string | null = null;
@@ -1482,13 +1489,14 @@ export class TypeormStudioAdapter {
         const t0 = Date.now();
         const base = { statement: s.text.trim(), from: s.from + s.leading, to: s.to };
         try {
-          // a structured result also counts the rows an INSERT changed
           const [text, values] = params ? bindNamedParameters(s.text, params, t) : [s.text, []];
-          const r = (await runner.query(text, values, true)) as { records?: unknown; affected?: number };
-          results.push({ ...base, ...rawRows(r.records, r.affected), durationMs: Date.now() - t0, error: null });
+          const sets = await runReadingColumns(this.dataSource, runner, text, values);
+          const durationMs = Date.now() - t0;
+          // a MySQL procedure can answer with several results
+          for (const r of sets) results.push({ ...base, ...r, durationMs, error: null });
         } catch (e) {
           if (statements.length === 1) throw new StudioError((e as Error).message, sql);
-          results.push({ ...base, rows: [], rowCount: 0, durationMs: Date.now() - t0, error: (e as Error).message });
+          results.push({ ...base, columns: [], rows: [], rowCount: 0, durationMs: Date.now() - t0, error: (e as Error).message });
           break;
         }
       }
@@ -1499,6 +1507,7 @@ export class TypeormStudioAdapter {
     const last = results[results.length - 1];
     const failed = results.find((r) => r.error);
     return {
+      columns: last.columns,
       rows: last.rows,
       rowCount: last.rowCount,
       durationMs: Date.now() - started,
@@ -1510,12 +1519,13 @@ export class TypeormStudioAdapter {
 
   /** SQL Server: the text as one batch, with every result set. TypeORM's query() returns only the first. */
   private async mssqlRaw(sql: string, params?: Record<string, unknown>): Promise<RawResult> {
-    type Result = { recordsets?: Record<string, unknown>[][]; rowsAffected?: number[] };
-    const driver = this.dataSource.driver as unknown as { mssql: { Request: new (pool: unknown) => { input(name: string, value: unknown): unknown; query(sql: string): Promise<Result> } }; master: unknown };
+    type Result = { recordsets?: MssqlRecordset[]; rowsAffected?: number[] };
+    const driver = this.dataSource.driver as unknown as { mssql: { Request: new (pool: unknown) => { arrayRowMode?: boolean; input(name: string, value: unknown): unknown; query(sql: string): Promise<Result> } }; master: unknown };
     const started = Date.now();
     let r: Result;
     try {
       const request = new driver.mssql.Request(driver.master);
+      request.arrayRowMode = true; // rows by position: two columns can have one name
       const [text, values] = params ? bindNamedParameters(sql, params, "mssql") : [sql, []];
       values.forEach((v, i) => request.input(String(i), v)); // @0, @1, …
       r = await request.query(text);
@@ -1527,11 +1537,12 @@ export class TypeormStudioAdapter {
     const durationMs = Date.now() - started;
     const affected = (r.rowsAffected ?? []).reduce((n, x) => n + x, 0);
     const sets = r.recordsets ?? [];
+    const blank = { statement: null, from: null, to: null, durationMs, error: null };
     const results: RawStatementResult[] = sets.length
-      ? sets.map((rows) => ({ statement: null, from: null, to: null, rows, rowCount: rows.length, durationMs, error: null }))
-      : [{ statement: null, from: null, to: null, rows: [], rowCount: affected, durationMs, error: null }];
+      ? sets.map((set) => ({ ...blank, ...mssqlTable(set, this.dataSource) }))
+      : [{ ...blank, columns: [], rows: [], rowCount: affected }];
     const last = results[results.length - 1];
-    return { rows: last.rows, rowCount: last.rowCount, durationMs, results, error: null, note: null };
+    return { columns: last.columns, rows: last.rows, rowCount: last.rowCount, durationMs, results, error: null, note: null };
   }
 
   /**
@@ -1677,8 +1688,8 @@ export class TypeormStudioAdapter {
     const diagnostics: { from: number; to: number; message: string; severity: "error" }[] = [];
     // A routine's body holds statements of its own, which would be checked without its parameters
     // and variables. (PostgreSQL bodies are quoted, so splitStatements keeps them whole.)
-    if (!/postgres|cockroach/.test(t) && definesRoutine(sql)) return { diagnostics };
-    const statements = splitStatements(sql).filter(
+    if (!/postgres|cockroach/.test(t) && definesRoutine(sql, t)) return { diagnostics };
+    const statements = splitStatements(sql, t).filter(
       // Never send text that could still hold a second statement (quoting rules differ per database).
       (s) => /^(select|with|insert|update|delete|values)\b/i.test(s.text.trim()) && !s.text.includes(";"),
     );
@@ -1686,7 +1697,7 @@ export class TypeormStudioAdapter {
     const check = t === "mssql" ? await this.mssqlPlanner() : null;
     try {
       for (const stmt of statements) {
-        const params = namedParameters(stmt.text);
+        const params = namedParameters(stmt.text, t);
         // MySQL/MariaDB and SQL Server can't plan a statement with placeholders (LIMIT NULL is a
         // syntax error there); it is checked when it runs, with its values
         if (params.length && (check || /mysql|mariadb/.test(t))) continue;
@@ -1727,10 +1738,10 @@ export class TypeormStudioAdapter {
     if (typeof sql !== "string" || !sql.trim()) throw new StudioError("Write a statement to explain");
     if (sql.length > 50_000) throw new StudioError("The text is too long to explain");
     const t = this.dataSource.options.type;
-    const all = splitStatements(sql).filter((s) => s.text.trim());
+    const all = splitStatements(sql, t).filter((s) => hasCode(s.text, t));
     if (all.length > MAX_EXPLAIN_STATEMENTS) throw new StudioError(`Explain takes at most ${MAX_EXPLAIN_STATEMENTS} statements. Select the ones to explain.`);
     // a routine's body is not something to plan on its own (PostgreSQL bodies are quoted)
-    const routine = !/postgres|cockroach/.test(t) && definesRoutine(sql);
+    const routine = !/postgres|cockroach/.test(t) && definesRoutine(sql, t);
     const planner = t === "mssql" ? await this.mssqlPlanner() : null;
     const plans: SqlPlan[] = [];
     try {
@@ -1866,17 +1877,6 @@ export class TypeormStudioAdapter {
   }
 }
 
-/** What a statement returned, from the many shapes drivers answer in. */
-function rawRows(records: unknown, affected: number | undefined): { rows: Record<string, unknown>[]; rowCount: number } {
-  // MySQL answers CALL with [rows of the first result set, …, header]
-  const list: unknown[] = Array.isArray(records) ? (Array.isArray(records[0]) ? (records[0] as unknown[]) : records) : [];
-  const rows = list.filter((r): r is Record<string, unknown> => !!r && typeof r === "object" && !Array.isArray(r));
-  return { rows, rowCount: rows.length || (typeof affected === "number" ? affected : 0) };
-}
-
-/** Whether a piece of a script holds more than comments. */
-const hasCode = (text: string) => !!text.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, "").trim();
-
 /** Most statements one Explain takes. */
 const MAX_EXPLAIN_STATEMENTS = 20;
 
@@ -1900,9 +1900,8 @@ function sqlitePlanTree(rows: Record<string, unknown>[]): string {
 }
 
 /** Whether the text creates or alters a procedure, function, trigger or event. */
-function definesRoutine(sql: string): boolean {
-  const code = sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'/g, " ");
-  return /\b(create|alter)\b[^;(]*?\b(proc|procedure|function|trigger|event)\b/i.test(code);
+function definesRoutine(sql: string, driver: string): boolean {
+  return /\b(create|alter)\b[^;(]*?\b(proc|procedure|function|trigger|event)\b/i.test(codeOnly(sql, driver));
 }
 
 /** Map a database error to an editor range: by character position, line number, or the token it names. */
@@ -1948,49 +1947,17 @@ function lintDiagnostic(sql: string, stmt: { text: string; from: number; to: num
  * casts, `:=`, or `x:y` (an array slice, a time): the colon must not follow a name or number.
  * Offsets refer to the input; the same name can appear more than once.
  */
-export function namedParameters(sql: string): { name: string; from: number; to: number }[] {
+export function namedParameters(sql: string, driver = ""): { name: string; from: number; to: number }[] {
   const out: { name: string; from: number; to: number }[] = [];
-  let i = 0;
-  while (i < sql.length) {
-    const ch = sql[i];
-    const next = sql[i + 1];
-    if (ch === "-" && next === "-") {
-      const nl = sql.indexOf("\n", i);
-      i = nl < 0 ? sql.length : nl + 1;
-    } else if (ch === "/" && next === "*") {
-      const end = sql.indexOf("*/", i + 2);
-      i = end < 0 ? sql.length : end + 2;
-    } else if (ch === "'" || ch === '"' || ch === "`") {
-      let j = i + 1;
-      while (j < sql.length) {
-        if (sql[j] === ch) {
-          if (sql[j + 1] === ch) j += 2;
-          else break;
-        } else if (sql[j] === "\\" && ch !== '"') j += 2;
-        else j++;
-      }
-      i = j + 1;
-    } else if (ch === "[") {
-      // SQL Server's [quoted name]
-      const end = sql.indexOf("]", i + 1);
-      i = end < 0 ? sql.length : end + 1;
-    } else if (ch === "$") {
-      const tag = /^\$[A-Za-z_]*\$/.exec(sql.slice(i));
-      if (tag) {
-        const end = sql.indexOf(tag[0], i + tag[0].length);
-        i = end < 0 ? sql.length : end + tag[0].length;
-      } else i++;
-    } else if (ch === ":") {
-      if (next === ":") {
-        i += 2; // ::type cast
-        continue;
-      }
-      const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(sql.slice(i + 1));
-      if (m && !/[A-Za-z0-9_]/.test(sql[i - 1] ?? "")) {
-        out.push({ name: m[0], from: i, to: i + 1 + m[0].length });
-        i += 1 + m[0].length;
-      } else i++;
-    } else i++;
+  for (let i = 0; i < sql.length; ) {
+    const end = skipToken(sql, i, driver);
+    if (end > i) i = end;
+    else if (sql.startsWith("::", i)) i += 2; // a cast
+    else {
+      const m = sql[i] === ":" && !/[A-Za-z0-9_]/.test(sql[i - 1] ?? "") ? /^:([A-Za-z_][A-Za-z0-9_]*)/.exec(sql.slice(i, i + 200)) : null;
+      if (m) out.push({ name: m[1], from: i, to: i + m[0].length });
+      i += m ? m[0].length : 1;
+    }
   }
   return out;
 }
@@ -2000,7 +1967,7 @@ export function namedParameters(sql: string): { name: string; from: number; to: 
  * that order, so values are bound by the driver and never pasted into the SQL text.
  */
 export function bindNamedParameters(sql: string, params: Record<string, unknown>, driver: string): [string, unknown[]] {
-  const found = namedParameters(sql);
+  const found = namedParameters(sql, driver);
   const missing = [...new Set(found.map((p) => p.name).filter((n) => !Object.prototype.hasOwnProperty.call(params, n)))];
   if (missing.length) throw new StudioError(`No value for ${missing.map((n) => ":" + n).join(", ")}`);
   const placeholder = /postgres|cockroach/.test(driver)
@@ -2036,49 +2003,3 @@ function nullParameters(sql: string, params: { from: number; to: number }[], dri
   return [out + sql.slice(last), !/sqlite|sqljs/.test(driver), params.map(() => null)];
 }
 
-/** Split on top-level semicolons, ignoring quotes and comments. Offsets refer to the input. */
-export function splitStatements(sql: string, backslashEscapes = true): { text: string; from: number; to: number; leading: number }[] {
-  const out: { text: string; from: number; to: number; leading: number }[] = [];
-  let start = 0;
-  let i = 0;
-  const push = (end: number) => {
-    const raw = sql.slice(start, end);
-    if (raw.trim()) {
-      const leading = raw.length - raw.trimStart().length;
-      out.push({ text: raw.trim(), from: start, to: end, leading });
-    }
-  };
-  while (i < sql.length) {
-    const ch = sql[i];
-    const next = sql[i + 1];
-    if (ch === "-" && next === "-") {
-      const nl = sql.indexOf("\n", i);
-      i = nl < 0 ? sql.length : nl + 1;
-    } else if (ch === "/" && next === "*") {
-      const end = sql.indexOf("*/", i + 2);
-      i = end < 0 ? sql.length : end + 2;
-    } else if (ch === "'" || ch === '"' || ch === "`") {
-      let j = i + 1;
-      while (j < sql.length) {
-        if (sql[j] === ch) {
-          if (sql[j + 1] === ch) j += 2;
-          else break;
-        } else if (sql[j] === "\\" && ch !== '"' && backslashEscapes) j += 2;
-        else j++;
-      }
-      i = j + 1;
-    } else if (ch === "$") {
-      const tag = /^\$[A-Za-z_]*\$/.exec(sql.slice(i));
-      if (tag) {
-        const end = sql.indexOf(tag[0], i + tag[0].length);
-        i = end < 0 ? sql.length : end + tag[0].length;
-      } else i++;
-    } else if (ch === ";") {
-      push(i);
-      start = i + 1;
-      i++;
-    } else i++;
-  }
-  push(sql.length);
-  return out;
-}
