@@ -44,6 +44,9 @@ All notable changes to this project are listed here. The format follows
   pick one.
 - **Command palette** (Ctrl/⌘+K): jump to any table, Studio view, saved view
   or common action from one search box, with the closest name first.
+- **Undo the last save**: the "Saved" toast has an **Undo** button (and
+  Ctrl/⌘+Z in the grid) that writes back the earlier values of the edited
+  cells and deletes the rows that save inserted.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
