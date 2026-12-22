@@ -1234,11 +1234,14 @@ export class TypeormStudioAdapter {
    * set. A transaction the script leaves open is rolled back, so the connection goes back to the
    * pool clean. A single statement that fails throws; in a script, the results so far come back
    * with the failed statement's `error`, and nothing after it runs.
+   * With `params`, `:name` placeholders are bound by the driver (see bindNamedParameters).
    */
-  async raw(sql: string): Promise<RawResult> {
+  async raw(sql: string, params?: Record<string, unknown>): Promise<RawResult> {
     const started = Date.now();
     const t = this.dataSource.options.type;
-    if (t === "mssql") return this.mssqlRaw(sql);
+    // a missing value is reported before anything runs, not halfway through a script
+    if (params) bindNamedParameters(sql, params, t);
+    if (t === "mssql") return this.mssqlRaw(sql, params);
     const pg = /postgres|cockroach/.test(t);
     // A routine's body holds statements of its own: such text goes as written, as before.
     // PostgreSQL quotes bodies, except the SQL-standard BEGIN ATOMIC ones.
@@ -1255,7 +1258,8 @@ export class TypeormStudioAdapter {
         const base = { statement: s.text.trim(), from: s.from + s.leading, to: s.to };
         try {
           // a structured result also counts the rows an INSERT changed
-          const r = (await runner.query(s.text, [], true)) as { records?: unknown; affected?: number };
+          const [text, values] = params ? bindNamedParameters(s.text, params, t) : [s.text, []];
+          const r = (await runner.query(text, values, true)) as { records?: unknown; affected?: number };
           results.push({ ...base, ...rawRows(r.records, r.affected), durationMs: Date.now() - t0, error: null });
         } catch (e) {
           if (statements.length === 1) throw new StudioError((e as Error).message, sql);
@@ -1280,13 +1284,16 @@ export class TypeormStudioAdapter {
   }
 
   /** SQL Server: the text as one batch, with every result set. TypeORM's query() returns only the first. */
-  private async mssqlRaw(sql: string): Promise<RawResult> {
+  private async mssqlRaw(sql: string, params?: Record<string, unknown>): Promise<RawResult> {
     type Result = { recordsets?: Record<string, unknown>[][]; rowsAffected?: number[] };
-    const driver = this.dataSource.driver as unknown as { mssql: { Request: new (pool: unknown) => { query(sql: string): Promise<Result> } }; master: unknown };
+    const driver = this.dataSource.driver as unknown as { mssql: { Request: new (pool: unknown) => { input(name: string, value: unknown): unknown; query(sql: string): Promise<Result> } }; master: unknown };
     const started = Date.now();
     let r: Result;
     try {
-      r = await new driver.mssql.Request(driver.master).query(sql);
+      const request = new driver.mssql.Request(driver.master);
+      const [text, values] = params ? bindNamedParameters(sql, params, "mssql") : [sql, []];
+      values.forEach((v, i) => request.input(String(i), v)); // @0, @1, …
+      r = await request.query(text);
       logStudioOperation(sql, Date.now() - started, null);
     } catch (e) {
       logStudioOperation(sql, Date.now() - started, (e as Error).message);
@@ -1419,10 +1426,17 @@ export class TypeormStudioAdapter {
     const check = t === "mssql" ? await this.mssqlPlanner() : null;
     try {
       for (const stmt of statements) {
+        const params = namedParameters(stmt.text);
+        // MySQL/MariaDB and SQL Server can't plan a statement with placeholders (LIMIT NULL is a
+        // syntax error there); it is checked when it runs, with its values
+        if (params.length && (check || /mysql|mariadb/.test(t))) continue;
         try {
           if (check) await check.plan(stmt.text);
+          else if (params.length) await this.explain(...nullParameters(stmt.text, params, t));
           else await this.explain(stmt.text, !/sqlite|sqljs/.test(t));
         } catch (e) {
+          // Postgres can't type a placeholder with nothing around it (SELECT :a): not the person's mistake
+          if (params.length && /could not determine data type of parameter/i.test((e as Error).message)) continue;
           diagnostics.push(lintDiagnostic(sql, stmt, e));
         }
       }
@@ -1520,13 +1534,13 @@ export class TypeormStudioAdapter {
     }
   }
 
-  private async explain(text: string, transactional: boolean) {
+  private async explain(text: string, transactional: boolean, values?: unknown[]) {
     const runner = this.dataSource.createQueryRunner();
     try {
       await runner.connect();
       if (transactional) await runner.startTransaction();
       try {
-        await runner.query(`EXPLAIN ${text}`);
+        await runner.query(`EXPLAIN ${text}`, values);
       } finally {
         if (transactional && runner.isTransactionActive) await runner.rollbackTransaction().catch(() => undefined);
       }
@@ -1667,6 +1681,99 @@ function lintDiagnostic(sql: string, stmt: { text: string; from: number; to: num
     }
   }
   return { from, to, message, severity: "error" as const };
+}
+
+/**
+ * `:name` placeholders in SQL, outside strings, quoted names, comments and `$$` blocks. Not `::type`
+ * casts, `:=`, or `x:y` (an array slice, a time): the colon must not follow a name or number.
+ * Offsets refer to the input; the same name can appear more than once.
+ */
+export function namedParameters(sql: string): { name: string; from: number; to: number }[] {
+  const out: { name: string; from: number; to: number }[] = [];
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if (ch === "-" && next === "-") {
+      const nl = sql.indexOf("\n", i);
+      i = nl < 0 ? sql.length : nl + 1;
+    } else if (ch === "/" && next === "*") {
+      const end = sql.indexOf("*/", i + 2);
+      i = end < 0 ? sql.length : end + 2;
+    } else if (ch === "'" || ch === '"' || ch === "`") {
+      let j = i + 1;
+      while (j < sql.length) {
+        if (sql[j] === ch) {
+          if (sql[j + 1] === ch) j += 2;
+          else break;
+        } else if (sql[j] === "\\" && ch !== '"') j += 2;
+        else j++;
+      }
+      i = j + 1;
+    } else if (ch === "[") {
+      // SQL Server's [quoted name]
+      const end = sql.indexOf("]", i + 1);
+      i = end < 0 ? sql.length : end + 1;
+    } else if (ch === "$") {
+      const tag = /^\$[A-Za-z_]*\$/.exec(sql.slice(i));
+      if (tag) {
+        const end = sql.indexOf(tag[0], i + tag[0].length);
+        i = end < 0 ? sql.length : end + tag[0].length;
+      } else i++;
+    } else if (ch === ":") {
+      if (next === ":") {
+        i += 2; // ::type cast
+        continue;
+      }
+      const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(sql.slice(i + 1));
+      if (m && !/[A-Za-z0-9_]/.test(sql[i - 1] ?? "")) {
+        out.push({ name: m[0], from: i, to: i + 1 + m[0].length });
+        i += 1 + m[0].length;
+      } else i++;
+    } else i++;
+  }
+  return out;
+}
+
+/**
+ * Replace `:name` placeholders with the driver's own (`$1`, `?`, `@0`, `:1`) and list the values in
+ * that order, so values are bound by the driver and never pasted into the SQL text.
+ */
+export function bindNamedParameters(sql: string, params: Record<string, unknown>, driver: string): [string, unknown[]] {
+  const found = namedParameters(sql);
+  const missing = [...new Set(found.map((p) => p.name).filter((n) => !Object.prototype.hasOwnProperty.call(params, n)))];
+  if (missing.length) throw new StudioError(`No value for ${missing.map((n) => ":" + n).join(", ")}`);
+  const placeholder = /postgres|cockroach/.test(driver)
+    ? (n: number) => `$${n}`
+    : driver === "mssql"
+      ? (n: number) => `@${n - 1}`
+      : driver === "oracle"
+        ? (n: number) => `:${n}`
+        : () => "?";
+  const values: unknown[] = [];
+  let out = "";
+  let last = 0;
+  for (const p of found) {
+    values.push(params[p.name]);
+    out += sql.slice(last, p.from) + placeholder(values.length);
+    last = p.to;
+  }
+  return [out + sql.slice(last), values];
+}
+
+/**
+ * For the live check: each placeholder becomes the driver's own, bound to NULL, padded to the same
+ * length as `:name` so the positions in error messages still point at the person's text.
+ */
+function nullParameters(sql: string, params: { from: number; to: number }[], driver: string): [string, boolean, unknown[]] {
+  let out = "";
+  let last = 0;
+  params.forEach((p, k) => {
+    const mark = /postgres|cockroach/.test(driver) ? `$${k + 1}` : "?";
+    out += sql.slice(last, p.from) + mark.padEnd(p.to - p.from, " ");
+    last = p.to;
+  });
+  return [out + sql.slice(last), !/sqlite|sqljs/.test(driver), params.map(() => null)];
 }
 
 /** Split on top-level semicolons, ignoring quotes and comments. Offsets refer to the input. */

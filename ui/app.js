@@ -4289,12 +4289,75 @@
     input.focus();
     input.select();
   }
-  async function runSql() {
+  /**
+   * The `:name` placeholders in a script, in order of first use: the same rules as the server's
+   * namedParameters (not in strings, quoted names, comments, $$ blocks; not ::casts or x:y).
+   */
+  function sqlParamNames(sql) {
+    const names = [];
+    let i = 0;
+    while (i < sql.length) {
+      const ch = sql[i], next = sql[i + 1];
+      if (ch === "-" && next === "-") { const nl = sql.indexOf("\n", i); i = nl < 0 ? sql.length : nl + 1; }
+      else if (ch === "/" && next === "*") { const end = sql.indexOf("*/", i + 2); i = end < 0 ? sql.length : end + 2; }
+      else if (ch === "'" || ch === '"' || ch === "`") {
+        let j = i + 1;
+        while (j < sql.length) {
+          if (sql[j] === ch) { if (sql[j + 1] === ch) j += 2; else break; }
+          else if (sql[j] === "\\" && ch !== '"') j += 2;
+          else j++;
+        }
+        i = j + 1;
+      } else if (ch === "[") { const end = sql.indexOf("]", i + 1); i = end < 0 ? sql.length : end + 1; }
+      else if (ch === "$") {
+        const tag = /^\$[A-Za-z_]*\$/.exec(sql.slice(i));
+        if (tag) { const end = sql.indexOf(tag[0], i + tag[0].length); i = end < 0 ? sql.length : end + tag[0].length; } else i++;
+      } else if (ch === ":") {
+        if (next === ":") { i += 2; continue; }
+        const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(sql.slice(i + 1));
+        if (m && !/[A-Za-z0-9_]/.test(sql[i - 1] ?? "")) { if (!names.includes(m[0])) names.push(m[0]); i += 1 + m[0].length; } else i++;
+      } else i++;
+    }
+    return names;
+  }
+  /** What a typed value is sent as: a number, NULL, or the text itself. */
+  const paramValue = (s) => (/^-?\d+(\.\d+)?$/.test(s.trim()) && Number.isFinite(Number(s)) ? Number(s) : s === "NULL" ? null : s);
+  /** A form under Run with one field per placeholder; values are remembered by name. */
+  function openSqlParams(names) {
+    const saved = store.get("sql-params", {});
+    const pop = $("#popover");
+    closeFloating();
+    const inputs = names.map((n) => el("input", { type: "text", class: "sp-input", "data-name": n, value: saved[n] ?? "", "aria-label": `Value for :${n}`, spellcheck: "false" }));
+    const go = () => {
+      const values = {};
+      const keep = { ...store.get("sql-params", {}) };
+      inputs.forEach((inp) => { values[inp.dataset.name] = paramValue(inp.value); keep[inp.dataset.name] = inp.value; });
+      store.set("sql-params", keep);
+      closeFloating();
+      editor.focus(); // back where the person was typing, so Ctrl/Cmd+Enter runs it again
+      runSql(values);
+    };
+    pop.replaceChildren(el("form", { class: "sql-params", onsubmit: (e) => { e.preventDefault(); go(); } },
+      el("div", { class: "sp-title", text: names.length === 1 ? "Value for the query" : `Values for the query (${names.length})` }),
+      ...names.map((n, k) => el("label", { class: "sp-row" }, el("code", { text: ":" + n }), inputs[k])),
+      el("div", { class: "sp-hint muted small", text: "Sent as bound parameters, never pasted into the SQL. Numbers go as numbers, NULL as NULL, anything else as text." }),
+      el("div", { class: "sp-actions" },
+        el("button", { type: "button", class: "btn", onclick: () => { closeFloating(); $("#sql-run").focus(); } }, "Cancel"),
+        el("button", { type: "submit", class: "btn primary" }, ico("play"), " Run"))));
+    place(pop, $("#sql-run"), { width: 340 });
+    setTimeout(() => (inputs.find((i) => !i.value) || inputs[0]).focus(), 0);
+  }
+  async function runSql(params) {
     if (!editor) return; // still loading
     const sel = editor.getSelection();
     const sql = (sel && sel.trim()) || editor.getValue().trim();
     if (!sql) return;
     store.set(draftKey(), editor.getValue());
+    if (!isMongo() && (!params || typeof params !== "object" || params instanceof Event)) {
+      const names = sqlParamNames(sql);
+      if (names.length) return openSqlParams(names);
+      params = undefined;
+    }
     $("#sql-status").textContent = "Running…";
     $("#sql-run").disabled = true;
     $("#sql-results").classList.add("hidden");
@@ -4302,7 +4365,7 @@
     $("#sql-plan").classList.add("hidden");
     $("#sql-grid").classList.remove("hidden");
     try {
-      const r = await call("raw", { sql });
+      const r = await call("raw", params ? { sql, params } : { sql });
       const remember = () => {
         const h = store.get(historyKey(), []).filter((q) => q !== sql);
         h.unshift(sql);
@@ -4321,7 +4384,7 @@
       $("#sql-grid").replaceChildren(
         el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c })))),
         el("tbody", {}, r.rows.slice(0, 5000).map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c])))))));
-      $("#sql-status").textContent = `${r.rows.length ? plural(r.rows.length, "row") + (r.rows.length > 5000 ? " (showing 5,000)" : "") : "Done" + (r.rowCount ? ` · ${r.rowCount} affected` : "")} · ${r.durationMs} ms${sel && sel.trim() ? " · selection" : ""}`;
+      $("#sql-status").textContent = `${r.rows.length ? plural(r.rows.length, "row") + (r.rows.length > 5000 ? " (showing 5,000)" : "") : "Done" + (r.rowCount ? ` · ${r.rowCount} affected` : "")} · ${r.durationMs} ms${sel && sel.trim() ? " · selection" : ""}${params ? ` · ${plural(Object.keys(params).length, "parameter")}` : ""}`;
       $("#sql-export").disabled = !r.rows.length;
       $("#sql-export").title = r.rows.length ? "" : "The last statement returned no rows";
       const empty = $("#sql-empty");
