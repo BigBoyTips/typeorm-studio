@@ -369,6 +369,34 @@ test("boolean and date filters use the driver's storage format", async () => {
   assert.equal(future.filteredRowCount, 0);
 });
 
+test("a request of the wrong shape is answered with what is wrong", async () => {
+  const run = createStudioDispatcher(ds);
+  const page = { procedure: "query", table: "Book", pageIndex: 0, pageSize: 5 };
+  let deep = g([]);
+  for (let i = 0; i < 5000; i++) deep = g([deep]);
+  for (const [req, message] of [
+    [null, /JSON object/],
+    [{ ...page, filter: {} }, /filter group/],
+    [{ ...page, filter: [] }, /must be an object/],
+    [{ ...page, filter: { kind: "FilterGroup", filters: null } }, /`filters` list/],
+    [{ ...page, filter: g([null]) }, /must be an object/],
+    [{ ...page, filter: g([{ kind: "x" }]) }, /Unknown filter kind "x"/],
+    [{ ...page, filter: g([{ kind: "SqlFilter", sql: 1 }]) }, /as text/],
+    [{ ...page, filter: deep }, /nested/],
+    [{ ...page, search: {} }, /`search` must be text/],
+    [{ ...page, joins: "author.name" }, /`joins`/],
+    [{ ...page, sortOrder: ["id"] }, /`sortOrder`/],
+    [{ procedure: "count", tables: "Book" }, /`tables`/],
+    [{ procedure: "insert", table: "Book" }, /`rows`/],
+    [{ procedure: "update", table: "Book", updates: [{ row: { id: 1 } }] }, /`updates`/],
+  ]) {
+    const r = await run(req);
+    assert.equal(r.ok, false);
+    assert.equal(r.error.name, "StudioError");
+    assert.match(r.error.message, message);
+  }
+});
+
 test("timestamps are compared to the millisecond", async () => {
   const Moment = new EntitySchema({
     name: "StudioMoment",

@@ -267,6 +267,11 @@ All notable changes to this project are listed here. The format follows
 - SQL Server: a `time` is stored as typed. It got the current milliseconds, so
   filters for it found nothing.
 - SQLite: `bigint` values beyond 2^53 are shown and saved exactly.
+- A link whose filter is damaged, for example cut off by a chat app, opens the table
+  and says that the filter was left out. It left an empty page, or showed every row
+  without a word. When a link or saved view sorts by a column that no longer
+  exists, **Clear sorting** gets the rows back.
+- API: a request of the wrong shape gets an error that says what is wrong.
 
 ## [2.2.2] - 2026-12-20
 
