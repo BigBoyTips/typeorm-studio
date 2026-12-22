@@ -101,6 +101,10 @@ All notable changes to this project are listed here. The format follows
 - `--open` (`-o`) opens Studio in your browser once it is up, with the access
   token in the link. `$BROWSER` names another program, or `none` to skip it.
   `--version` (`-v`) prints the version.
+- Without `-p`, the CLI moves to the next free port (up to 5564) when 5555 is
+  taken, for example by a second Studio, and says so. With `-p`, a taken port
+  stops it with a clear message instead of a raw `EADDRINUSE` error, and `-p` must
+  be a number from 0 to 65535.
 - **Run** procedures and functions from a form in the Objects view, with one
   field per parameter: a value, `NULL` or the parameter's default. It shows every
   result set, the output parameters and a SQL Server procedure's return code.
@@ -210,6 +214,11 @@ All notable changes to this project are listed here. The format follows
 - MongoDB: *is one of* on an array field matched only documents whose whole
   array equalled one typed value. Each value is now matched against the
   array's elements.
+
+### Fixed
+
+- The CLI finds a data source exported with `module.exports = new DataSource(…)`.
+  Before, it said the file "does not export a DataSource".
 
 ## [2.2.2] - 2026-12-20
 
