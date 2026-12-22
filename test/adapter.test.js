@@ -4058,3 +4058,31 @@ test("a date that the database's default wrote is found by its value, and is a k
     await own.destroy();
   }
 });
+
+test("SQLite: a whole number beyond 2^53 is exact in any number column, and finds its own row", { skip: DB !== "sqlite" }, async () => {
+  const [near, id] = ["9007199254740992", "9007199254740993"];
+  for (const type of [Number, "integer", "int", "bigint", "numeric"]) {
+    const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioWhole", tableName: "studio_whole", columns: { id: { type, primary: true }, v: { type, nullable: true }, n: { type: String, nullable: true } } })], synchronize: true }).initialize();
+    try {
+      const run = createStudioDispatcher(own);
+      const go = async (request) => { const r = await run({ table: "StudioWhole", ...request }); assert.equal(r.ok, true, r.error?.message); return JSON.parse(JSON.stringify(r.result)); };
+      const stored = async () => (await own.query("SELECT CAST(id AS TEXT) || ' ' || CAST(v AS TEXT) || ' ' || typeof(v) || ' ' || n AS r FROM studio_whole ORDER BY id")).map((x) => x.r);
+      await own.query(`INSERT INTO studio_whole VALUES (${near}, 1, 'a'), (${id}, ${id}, 'b')`);
+      const page = (filter) => go({ procedure: "query", pageIndex: 0, pageSize: 9, sortOrder: [], filter });
+      const row = (await page()).rows.find((x) => x.n === "b");
+      assert.deepEqual([row.id, row.v], [id, id], String(type));
+      assert.deepEqual((await page()).rows.find((x) => x.n === "a").v, 1, "small ones stay numbers");
+      await go({ procedure: "update", updates: [{ row: { id: row.id }, changes: { n: "B", v: "9007199254740995" } }] });
+      assert.deepEqual(await stored(), [`${near} 1 integer a`, `${id} 9007199254740995 integer B`]);
+      assert.deepEqual((await page(g([f("id", "=", id)]))).rows.map((x) => x.n), ["B"]);
+      assert.deepEqual((await page(g([f("id", "in", [id])]))).rows.map((x) => x.n), ["B"]);
+      await go({ procedure: "insert", rows: [{ id: "9007199254740997", v: "-9223372036854775808", n: "c" }] });
+      await go({ procedure: "insert", existing: "update", rows: [{ id: "9007199254740997", n: "C" }] });
+      await go({ procedure: "delete", rows: [{ id: row.id }] });
+      assert.deepEqual(await stored(), [`${near} 1 integer a`, "9007199254740997 -9223372036854775808 integer C"], String(type));
+    } finally {
+      await own.query("DROP TABLE studio_whole");
+      await own.destroy();
+    }
+  }
+});

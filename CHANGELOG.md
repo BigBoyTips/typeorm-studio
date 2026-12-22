@@ -563,6 +563,9 @@ All notable changes to this project are listed here. The format follows
 - **SQLite: a `@CreateDateColumn` can be filtered by its own values.** The database writes its default without
   milliseconds and Studio compared with them, so `=` found nothing, `<` found the row itself, a day began just after
   its midnight, and a row with such a key could not be edited or deleted.
+- **SQLite: a whole number beyond 2^53 is exact in every number column.** Only `bigint` columns were read with every
+  digit. In an `integer` one 9007199254740993 was shown as …992, and with such a key an edit or a delete went to the
+  neighbouring row.
 
 ## [2.2.2] - 2026-12-20
 

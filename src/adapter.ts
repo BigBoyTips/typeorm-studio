@@ -1617,6 +1617,8 @@ export class TypeormStudioAdapter {
     }
     // for a property of type Number, TypeORM would cut the decimals off
     if (this.dataSource.options.type === "oracle" && this.exactDecimal(c) && !c.transformer) return v;
+    // for one of type Number it would round what exactInteger() read as text
+    if (typeof v === "string" && c.type === Number && !c.transformer && /^-?\d{16,}$/.test(v) && SQLITE.test(String(this.dataSource.options.type))) return v;
     const value: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
     return columnType(c).name === "bit" && columnType(c).group === "boolean" ? bitAsBoolean(value) : value;
   }
@@ -1806,6 +1808,7 @@ export class TypeormStudioAdapter {
         const n = Number(v);
         if (v.trim() === "" || Number.isNaN(n)) throw new StudioError(`"${v}" is not a number (${c.databaseName})`);
         if (this.exactDecimal(c) && !fitsNumber(v)) return v.trim(); // Oracle reads the number from the text, with every digit
+        if (SQLITE.test(String(this.dataSource.options.type)) && /int|number/.test(t) && !Number.isSafeInteger(n) && /^\s*[-+]?\d+\s*$/.test(v)) return v.trim(); // so does SQLite
         return n;
       }
       if (g === "boolean") return parseBoolean(v, c.databaseName);
@@ -2368,7 +2371,7 @@ export class TypeormStudioAdapter {
       }
       const entity = this.toEntity(as, clean, true);
       const exact = this.exactlySaved(as, clean);
-      const rounded = exact.some((e) => e.column.isPrimary) || m.primaryColumns.some((c) => (this.exactDecimal(c) || this.bigInteger(c)) && !fitsNumber(String(clean[c.databaseName])));
+      const rounded = exact.some((e) => e.column.isPrimary) || m.primaryColumns.some((c) => (this.exactDecimal(c) || this.bigInteger(c) || (SQLITE.test(String(this.dataSource.options.type)) && columnType(c).group === "numeric")) && !fitsNumber(String(clean[c.databaseName])));
       const misread = as.columns.some((c) => c.databaseName in clean && ((c.isPrimary && this.millisecond(c, new Date(0)) !== undefined) || (columnType(c).name === "date" && (c.utc || this.driverOffset() !== null)) || (columnType(c).name === "time" && this.dataSource.options.type === "mssql")));
       if (existing === "update" && (rounded || misread) && (await this.keyTaken(em, m, clean))) {
         // save() would look for the rounded key, or compare with another day than the row has, or leave out a time's fraction
@@ -2571,13 +2574,13 @@ export class TypeormStudioAdapter {
   }
 
   /**
-   * SQLite's drivers read an integer as a JavaScript number, which rounds beyond 2^53. A bigint column
-   * is read as text there, as the other databases do; smaller ones stay numbers.
+   * SQLite's drivers read an integer as a JavaScript number, which rounds beyond 2^53. Such a one is
+   * read as text, as the other databases do with a bigint; any number column of SQLite can hold it.
    */
   private exactInteger(c: ColumnMetadata, ref: string): string {
     if (this.bigInteger(c)) return this.textCast(ref);
     if (!SQLITE.test(String(this.dataSource.options.type))) return ref;
-    if (!/^(bigint|int8|unsigned big int)$/.test(columnType(c).name)) return ref;
+    if (columnType(c).group !== "numeric" || (c.transformer && !/^(bigint|int8|unsigned big int)$/.test(columnType(c).name))) return ref; // a transformer expects a number
     return `CASE WHEN typeof(${ref}) = 'integer' AND ${ref} NOT BETWEEN -9007199254740991 AND 9007199254740991 THEN CAST(${ref} AS TEXT) ELSE ${ref} END`;
   }
 

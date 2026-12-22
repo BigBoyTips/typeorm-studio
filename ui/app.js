@@ -3516,7 +3516,7 @@
         const each = (x) => (Array.isArray(x) ? `[${x.map(each).join(", ")}]` : kind === "datetime" && c.type !== "date" && typeof x === "string" ? `new Date(${JSON.stringify(x)})` : JSON.stringify(x));
         if (Array.isArray(list)) return each(list);
       }
-      if (c.group === "numeric" && /^-?\d+(\.\d+)?$/.test(s) && !/bigint|int8|decimal|numeric|money/.test(`${c.type} ${c.dbType || ""}`)) return String(Number(s));
+      if (c.group === "numeric" && /^-?\d+(\.\d+)?$/.test(s) && !/bigint|int8|decimal|numeric|money/.test(`${c.type} ${c.dbType || ""}`) && (s.includes(".") || Number.isSafeInteger(Number(s)))) return String(Number(s));
       if (c.group === "boolean") return String(v === true || s === "true" || s === "1");
       if (c.group === "datetime") return moment(c, s).at;
       if (/^(simple-array|set)$/.test(c.type)) {
