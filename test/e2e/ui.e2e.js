@@ -1189,6 +1189,25 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await settle(300);
   });
 
+  await step("row preview: Copy link opens the table filtered to that row, previewed", async () => {
+    await go("#table=post&view=table");
+    await cell(2, 1).click();
+    await page.keyboard.press("Shift+Space");
+    await settle(200);
+    const id = (await page.textContent('.rp-field[data-col="id"] .rp-val')).trim();
+    await page.click('[aria-label="Copy link to this row"]');
+    await settle(200);
+    const link = await page.evaluate(() => navigator.clipboard.readText());
+    assert(/[#&]row=1/.test(link) && link.includes(encodeURIComponent(id)), link);
+    await page.click('[aria-label="Close preview"]');
+    await page.goto(link);
+    await settle(900);
+    assert(/of 1 row/.test(await counter()), await counter());
+    assert((await page.textContent('.rp-field[data-col="id"] .rp-val')).trim() === id, "the linked row is previewed");
+    await page.click('[aria-label="Close preview"]');
+    await go("#table=post&view=table");
+  });
+
   await step("the row under the pointer is highlighted, also when selected", async () => {
     await go("#table=post&view=table");
     const bg = (row) => page.locator(`#grid tbody tr[data-r="${row - 1}"] td`).evaluateAll((tds) => [...new Set(tds.map((td) => getComputedStyle(td).backgroundColor))]);
