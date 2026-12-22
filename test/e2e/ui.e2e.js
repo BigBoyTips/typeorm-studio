@@ -85,7 +85,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/of 56 rows/.test(await counter()), await counter());
   });
 
-  await step("filter: column menu → operator menu → value → pill; AND/OR; remove", async () => {
+  await step("filter: column menu → operator menu → value → pill; AND/OR; Clear all", async () => {
     await page.click("#filter-btn");
     await page.keyboard.type("views");
     await page.keyboard.press("Enter");
@@ -112,10 +112,13 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     const n3 = await counter();
     assert(Number(n3.match(/of (\d+)/)[1]) > Number(n1.match(/of (\d+)/)[1]), `OR widens: ${n3}`);
     assert(/filter=/.test(page.url()), "filter in URL");
-    await page.locator(".pill .remove").last().click();
-    await page.locator(".pill .remove").last().click();
+    // two filters: "Clear all" removes both at once
+    assert(await page.locator("#filters-clear").isVisible(), "Clear all shown");
+    await page.click("#filters-clear");
     await settle(500);
+    assert(!(await page.locator(".pill").count()), "no pills left");
     assert(/of 56 rows/.test(await counter()), await counter());
+    assert(!/filter=/.test(page.url()), "filter gone from the URL");
   });
 
   await step("filter: Is between takes low..high and matches >= and <=", async () => {

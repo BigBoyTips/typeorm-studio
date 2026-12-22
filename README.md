@@ -87,7 +87,8 @@ edits and filters them as ObjectIds.
   checks). The negative operators (*does not contain*, *is not one of*) keep
   rows where the column is NULL. Each filter becomes a
   **pill** with column, operator, value, ✓ and ✕. Click the join between two
-  pills to switch it between AND and OR.
+  pills to switch it between AND and OR. With two or more filters, **Clear all**
+  at the end of the bar removes them all.
   - **Is between** takes `low..high`, both ends included, for numbers, dates
     and text. Leave one end out for an open range: `100..` or `..2026-01-31`.
   - **SQL WHERE clause** pills take a raw expression.
