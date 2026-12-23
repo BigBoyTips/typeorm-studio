@@ -394,6 +394,7 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
 .rp-none { margin: 8px 2px; }
 .rp-binary { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .rp-download { padding: 3px 10px; font-size: 12px; }
+.rp-all { display: block; margin: 8px 0 2px; padding: 3px 10px; font: 12px var(--sans); }
 .rp-img { max-width: 100%; max-height: 200px; border-radius: 6px; border: 1px solid var(--border-2); background: repeating-conic-gradient(var(--bg-3) 0 25%, var(--bg) 0 50%) 0 0 / 16px 16px; }
 .rp-field { padding: 7px 0; }
 .rp-field dt { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; padding: 0 2px; font-size: 12px; }
@@ -680,6 +681,7 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 .plain-grid { border-collapse: separate; border-spacing: 0; min-width: 100%; background: var(--bg); }
 .plain-grid th { position: sticky; top: 0; z-index: 1; background: var(--bg-3); text-align: left; font: 600 13px var(--sans); color: var(--fg-2); border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 10px 8px; white-space: nowrap; }
 .plain-grid td { border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 9px 8px; font-size: 13px; white-space: nowrap; max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
+.sql-plan-table td { white-space: pre; } /* TiDB draws a tree with spaces */
 .plain-grid tbody tr:nth-child(even) td { background: var(--zebra); }
 #sql-grid th.sortable { cursor: pointer; user-select: none; }
 #sql-grid th.sortable:hover { color: var(--fg); }
@@ -705,7 +707,7 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 
 /* ---------- toast ---------- */
 #toast { position: fixed; bottom: 64px; right: 16px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; z-index: 60; max-width: min(440px, calc(100vw - 32px)); }
-.toast { background: var(--toast-bg); color: var(--toast-fg); padding: 10px 16px; border-radius: 8px; box-shadow: var(--shadow-z8); font-weight: 500; max-width: 80vw; white-space: pre-wrap; }
+.toast { background: var(--toast-bg); color: var(--toast-fg); padding: 10px 16px; border-radius: 8px; box-shadow: var(--shadow-z8); font-weight: 500; max-width: 80vw; max-height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .toast.error { background: var(--danger-fill); color: #fff; display: flex; align-items: flex-start; gap: 10px; padding-right: 6px; }
 .toast.error span { flex: 1; }
 .toast.with-action { display: flex; align-items: center; gap: 14px; padding-right: 8px; }
