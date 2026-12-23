@@ -108,7 +108,11 @@ export function readMoment(given: string): Date {
   // no date is that long, and reading one takes the patterns ages
   const text = given.length > 100 ? undefined : dateText(given);
   if (text === undefined) return new Date(NaN);
-  if (!current.getStore() || HAS_ZONE.test(text)) return new Date(text);
+  if (!current.getStore() || HAS_ZONE.test(text)) {
+    // JavaScript reads "0001-01-01 00:00", which .NET has for no date, as one in 2001; with a T it doesn't
+    const early = /^\s*(00\d\d-\d\d-\d\d)\s+(\d\d:\d\d.*)$/.exec(text);
+    return new Date(early ? `${early[1]}T${early[2].replace(/\s+/g, "").replace(",", ".")}` : text);
+  }
   const m = /^\s*(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d+))?)?)?\s*$/.exec(text);
   if (m) {
     const n = m.slice(1, 7).map((x) => Number(x ?? 0));
