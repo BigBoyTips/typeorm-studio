@@ -5737,3 +5737,109 @@ test("files come as their size when asked to, and are never saved as that", asyn
     await own.destroy();
   }
 });
+
+test("many rows in few statements: each keeps its own key, and an error names its row", { skip: /sqlite|sqljs/.test(DB) }, async () => {
+  const statements = [];
+  const logger = { logQuery: (q) => void statements.push(q), logQueryError() {}, logQuerySlow() {}, logSchemaBuild() {}, logMigration() {}, log() {} };
+  const entity = new EntitySchema({
+    name: "StudioCrowd", tableName: "studio_crowd",
+    columns: { id: { type: Number, primary: true, generated: true }, code: { type: String, length: 20 }, n: { type: Number, nullable: true }, v: { type: Number, version: true } },
+  });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [entity], logging: true, logger }).initialize();
+  const id = { postgres: "serial PRIMARY KEY", mssql: "int IDENTITY PRIMARY KEY" }[DB] ?? "int AUTO_INCREMENT PRIMARY KEY";
+  const drop = ["DROP TABLE IF EXISTS studio_crowd", ...(DB === "postgres" ? ["DROP FUNCTION IF EXISTS studio_skip()"] : [])];
+  const run = createStudioDispatcher(own);
+  const send = async (req) => {
+    statements.length = 0;
+    return run({ procedure: "save", table: "StudioCrowd", ...req });
+  };
+  const ok = async (req) => {
+    const r = await send(req);
+    assert.ok(r.ok, r.error?.message);
+    return r.result;
+  };
+  const writes = (verb) => statements.filter((q) => q.startsWith(verb)).length;
+  const all = () => own.getRepository("StudioCrowd").find({ order: { id: "ASC" } });
+  try {
+    for (const q of drop) await own.query(q);
+    await own.query(`CREATE TABLE studio_crowd (id ${id}, code varchar(20) NOT NULL UNIQUE, n int, v int NOT NULL)`);
+    const rows = Array.from({ length: 250 }, (_, i) => ({ code: `c${i}`, ...(i === 120 ? {} : { n: i }) }));
+    const { inserted } = await ok({ rows });
+    assert.deepEqual(inserted.map((r) => [r.code, r.n, r.v]), rows.map((r) => [r.code, r.n ?? null, 1]));
+    assert.deepEqual((await all()).map((r) => [r.id, r.code]), inserted.map((r) => [r.id, r.code]), "each row has the key it was said to have");
+    if (["postgres", "mariadb"].includes(DB)) assert.ok(writes("INSERT") <= 6, `${writes("INSERT")} statements`);
+
+    // the same change to all
+    const edit = (change, some = inserted) => some.map((r) => ({ row: { id: r.id }, changes: change, original: Object.fromEntries(Object.keys(change).map((k) => [k, r[k]])) }));
+    const { updated } = await ok({ updates: edit({ n: 7 }) });
+    assert.deepEqual([updated.length, updated.every((r) => r.n === 7 && r.v === 2), writes("UPDATE")], [250, true, 2]);
+    // somebody else changed one
+    await own.query("UPDATE studio_crowd SET n = 8 WHERE code = 'c30'");
+    const conflict = await send({ updates: edit({ n: 9 }, updated) });
+    assert.match(conflict.error?.message ?? "", new RegExp(`a row of StudioCrowd changed since you loaded it: .*${inserted[30].id}`));
+    assert.equal((await all()).filter((r) => r.n === 9).length, 0);
+    await own.query("UPDATE studio_crowd SET n = 7 WHERE code = 'c30'");
+
+    // an error names the row, and nothing is kept
+    const twice = await send({ rows: [...Array.from({ length: 60 }, (_, i) => ({ code: `d${i}` })), { code: "c5" }, { code: "e" }] });
+    assert.deepEqual([twice.ok, twice.error.at], [false, { in: "rows", index: 60 }]);
+    const both = await send({ rows: [{ code: "g" }, { code: "c5" }, { code: "h", n: "no number" }] });
+    assert.deepEqual([both.ok, both.error.at], [false, { in: "rows", index: 1 }], "of two bad rows the first is named");
+    const same = await send({ updates: edit({ code: "same" }, updated.slice(0, 3)) });
+    assert.deepEqual([same.ok, same.error.at], [false, { in: "updates", index: 1 }]);
+    assert.equal((await all()).length, 250);
+
+    if (DB === "postgres") {
+      // a trigger that leaves out rows: no other row may get their key
+      await own.query("CREATE FUNCTION studio_skip() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.code LIKE 'skip%' THEN RETURN NULL; END IF; RETURN NEW; END $$");
+      await own.query("CREATE TRIGGER studio_skip BEFORE INSERT OR UPDATE ON studio_crowd FOR EACH ROW EXECUTE FUNCTION studio_skip()");
+      const r = await send({ rows: [{ code: "f1" }, { code: "skip" }, { code: "f2" }] });
+      const now = await all();
+      if (r.ok) for (const x of r.result.inserted) assert.ok(!x || now.some((y) => y.id === x.id && y.code === x.code), JSON.stringify(x));
+      else assert.equal(now.length, 250);
+      await own.query("UPDATE studio_crowd SET code = 'skipped' WHERE code = 'c9'").catch(() => {});
+      await own.query("DROP TRIGGER studio_skip ON studio_crowd");
+    }
+
+    // an import with one key twice: the last row counts
+    const [x, y] = updated.slice(-2).map((r) => r.id);
+    await ok({ existing: "update", rows: [{ id: x, code: "one" }, { id: y, code: "two" }, { id: x, code: "three" }] });
+    assert.deepEqual((await all()).filter((r) => r.id === x || r.id === y).map((r) => r.code), ["three", "two"]);
+
+    if (/mysql|mariadb/.test(DB)) {
+      // a deadlock ends the whole transaction: nothing may go on after it
+      await own.query("DROP TABLE IF EXISTS studio_other");
+      await own.query("CREATE TABLE studio_other (id int PRIMARY KEY, v int)");
+      await own.query("INSERT INTO studio_other VALUES (1, 0)");
+      await own.query("CREATE TRIGGER studio_touch BEFORE UPDATE ON studio_crowd FOR EACH ROW UPDATE studio_other SET v = v + 1 WHERE id = 1");
+      const app = own.createQueryRunner();
+      try {
+        await app.connect();
+        await app.query("START TRANSACTION");
+        await app.query("UPDATE studio_other SET v = 5 WHERE id = 1");
+        await app.query(`INSERT INTO studio_other VALUES ${Array.from({ length: 300 }, (_, i) => `(${i + 10}, 1)`)}`); // the transaction with more to undo survives
+        const some = updated.slice(0, 3);
+        const saving = send({ rows: [{ code: "before" }], updates: edit({ n: 99 }, some) });
+        await new Promise((r) => setTimeout(r, 400)); // it waits for the application now, and the application then for it
+        await app.query(`UPDATE studio_crowd SET n = 1 WHERE id = ${some[1].id}`);
+        const refused = await saving;
+        await app.query("COMMIT");
+        assert.match(refused.error?.message ?? "", /[Dd]eadlock/);
+        const now = await all();
+        assert.deepEqual([now.some((r) => r.code === "before"), now.filter((r) => r.n === 99).length], [false, 0]);
+      } finally {
+        await app.query("ROLLBACK").catch(() => {});
+        await app.release();
+        await own.query("DROP TRIGGER studio_touch");
+        await own.query("DROP TABLE studio_other");
+      }
+    }
+
+    const { affected } = await ok({ deletes: updated.slice(0, 210).map((r) => ({ id: r.id })) });
+    assert.deepEqual([affected, writes("DELETE")], [210, 2]);
+    assert.ok((await all()).every((r) => !updated.slice(0, 210).some((x) => x.id === r.id)));
+  } finally {
+    for (const q of drop) await own.query(q);
+    await own.destroy();
+  }
+});

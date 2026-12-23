@@ -733,6 +733,9 @@ All notable changes to this project are listed here. The format follows
 - **Tables that store files open at once.** Every page came with the content of all its files: 25 rows of 10 MB took 16 seconds, and 50
   couldn't be shown at all. Binary values of more than 100 KB now come as their size. The preview, copying and editing get the
   content when they need it. PostgreSQL, MySQL, MariaDB, SQL Server and SQLite, for tables with a primary key.
+- **Saving many rows is much faster when the database is far away.** Each row was a statement of its own, or two. New rows on
+  PostgreSQL and MariaDB, one change to many rows, and deletions go together now: with 20 ms to the database, 300 rows
+  take 0.1 to 0.3 seconds instead of 7 to 13. Different edits take half as long.
 
 ## [2.2.2] - 2026-12-20
 
