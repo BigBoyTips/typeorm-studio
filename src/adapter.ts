@@ -1,8 +1,9 @@
 import { ExactJson, readJson, sentJson, trimEndOf } from "./exact-json";
 import { isExactMoment, jsonArrayText, parsePgArray, pgMoment, quoteNumbers } from "./pg-array";
-import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTableForeignKey, DataSource, EntityManager, EntityMetadata, ObjectLiteral, QueryRunner, SelectQueryBuilder, WhereExpressionBuilder } from "typeorm";
+import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTableForeignKey, DataSource, EntityManager, EntityMetadata, ObjectLiteral, QueryRunner, SelectQueryBuilder, TableIndex, WhereExpressionBuilder } from "typeorm";
 import { connectionId, databaseName } from "./connection-id";
 import { inShare } from "./share";
+import { readIndexKeys, type IndexKeys } from "./index-keys";
 import type {
   TableStructure,
   RowEstimates,
@@ -3090,16 +3091,20 @@ export class TypeormStudioAdapter {
       const t = await runner.getTable(m.tablePath);
       if (!t) return empty(`The table ${m.tablePath} wasn't found in the database, or its user has no rights on it.`);
       const byName = <T extends { name?: string }>(list: T[]) => [...list].sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")));
+      const keys = await readIndexKeys(runner, { name: m.tableName, schema: m.schema, database: m.database }).catch(() => new Map<string, IndexKeys>());
+      // those of nothing but expressions, which TypeORM leaves out on PostgreSQL
+      const others = [...keys].filter(([name, k]) => !k.of && !t.indices.some((i) => i.name === name)).map(([name, k]) => ({ name, columnNames: k.columns, isUnique: k.unique, where: k.where, isFulltext: false, isSpatial: false }));
       return {
-        primaryKey: t.columns.filter((c) => c.isPrimary).map((c) => c.name),
-        indexes: byName(t.indices).map((i) => ({
+        primaryKey: [...keys.values()].find((k) => k.of === "primary")?.columns ?? t.columns.filter((c) => c.isPrimary).map((c) => c.name),
+        indexes: byName<(typeof others)[number] | TableIndex>([...t.indices, ...others]).map((i) => ({
           name: i.name ?? "",
-          columns: i.columnNames,
+          columns: keys.get(i.name ?? "")?.columns ?? i.columnNames,
+          ...(keys.get(i.name ?? "")?.include.length ? { include: keys.get(i.name!)!.include } : {}),
           unique: !!i.isUnique,
           ...(i.isFulltext ? { kind: "fulltext" as const } : i.isSpatial ? { kind: "spatial" as const } : {}),
-          ...(i.where ? { where: i.where } : {}),
+          ...((i.where ||= keys.get(i.name ?? "")?.where) ? { where: i.where } : {}),
         })),
-        uniques: byName(t.uniques).map((u) => ({ name: u.name ?? "", columns: u.columnNames })),
+        uniques: byName(t.uniques).map((u) => ({ name: u.name ?? "", columns: keys.get(u.name ?? "")?.columns ?? u.columnNames })),
         checks: byName(t.checks).map((c) => ({ name: c.name ?? "", expression: c.expression ?? "" })),
         exclusions: byName(t.exclusions).map((x) => ({ name: x.name ?? "", expression: x.expression ?? "" })),
       };

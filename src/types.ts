@@ -330,7 +330,8 @@ export interface DbObjectDetails extends DbObject {
 /** A table's indexes and constraints as the database has them (which may differ from the entities). */
 export interface TableStructure {
   primaryKey: string[];
-  indexes: { name: string; columns: string[]; unique: boolean; kind?: "fulltext" | "spatial"; where?: string }[];
+  /** `columns` in the order of the index, with the text of an expression such as `lower(name)`; `include`: those it only carries. */
+  indexes: { name: string; columns: string[]; include?: string[]; unique: boolean; kind?: "fulltext" | "spatial"; where?: string }[];
   uniques: { name: string; columns: string[] }[];
   checks: { name: string; expression: string }[];
   /** PostgreSQL EXCLUDE constraints. */

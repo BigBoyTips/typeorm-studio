@@ -5324,3 +5324,35 @@ test("PostgreSQL: the sidebar counts the rows of partitions and of tables that i
     await own.destroy();
   }
 });
+
+test("table-structure: the columns of each index in its own order, with expressions, INCLUDE and conditions", async () => {
+  const number = { type: Number }, key = { type: Number, primary: true };
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name: "StudioOrder", tableName: "studio_order", columns: { b: key, m: key, a: key, x: number, y: number, s: { type: String } } })] }).initialize();
+  try {
+    await own.query("CREATE TABLE studio_order (a int NOT NULL, b int NOT NULL, m int NOT NULL, x int, y int, s varchar(50), CONSTRAINT pk_order PRIMARY KEY (m, a, b), CONSTRAINT uq_order UNIQUE (y, a, x))");
+    const pg = DB === "postgres", my = DB === "mysql", ms = DB === "mssql", lite = DB === "sqlite";
+    const text = (sql) => (my ? `(${sql})` : sql);
+    await own.query("CREATE INDEX ix_order ON studio_order (y, x, b)");
+    if (pg || my || lite) for (const sql of [`ix_text ON studio_order (${text("lower(s)")})`, `ix_both ON studio_order (x, ${text("coalesce(s, 'a,(b')")}, a)`]) await own.query(`CREATE INDEX ${sql}`);
+    if (pg || ms) await own.query("CREATE INDEX ix_more ON studio_order (x) INCLUDE (s, a)");
+    if (pg || ms || lite) await own.query("CREATE UNIQUE INDEX ix_some ON studio_order (x, a) WHERE x > 1");
+    const { result } = await createStudioDispatcher(own)({ procedure: "table-structure", table: "StudioOrder" });
+    assert.deepEqual(result.primaryKey, ["m", "a", "b"]);
+    const all = Object.fromEntries([...result.indexes, ...result.uniques].map((i) => [lite && !/^ix_/.test(i.name) ? "uq_order" : i.name, i]));
+    assert.deepEqual(all.uq_order.columns, ["y", "a", "x"]);
+    assert.deepEqual(all.ix_order, { name: "ix_order", columns: ["y", "x", "b"], unique: false });
+    if (pg || my || lite) {
+      assert.equal(all.ix_text.columns.length, 1);
+      assert.match(all.ix_text.columns[0], /^lower\(.*s.*\)$/i);
+      const [first, second, third] = all.ix_both.columns;
+      assert.deepEqual([first, third], ["x", "a"]);
+      assert.match(second, /^coalesce\(.*a,\(b/i);
+    }
+    if (pg || ms) assert.deepEqual([all.ix_more.columns, [...all.ix_more.include].sort()], [["x"], ["a", "s"]]);
+    if (pg || ms || lite) assert.deepEqual([all.ix_some.columns, all.ix_some.unique, /x\W+1/.test(all.ix_some.where)], [["x", "a"], true, true]);
+    assert.equal(Object.keys(all).length, pg ? 6 : my ? 4 : ms ? 4 : lite ? 5 : 2, JSON.stringify(all));
+  } finally {
+    await own.query(`DROP TABLE ${DB === "mssql" ? "" : "IF EXISTS "}studio_order`);
+    await own.destroy();
+  }
+});

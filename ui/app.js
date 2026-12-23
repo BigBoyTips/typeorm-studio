@@ -5248,7 +5248,7 @@
         note ? el("span", { class: "ep-meta", text: note, title: note }) : null);
       const idx = [];
       if (s.primaryKey.length) idx.push(li("Primary key", s.primaryKey.join(", "), ["primary"]));
-      for (const i of s.indexes) idx.push(li(i.name || "(unnamed)", i.columns.join(", "), [i.unique ? "unique" : null, i.kind].filter(Boolean), i.where ? `where ${i.where}` : null));
+      for (const i of s.indexes) idx.push(li(i.name || "(unnamed)", i.columns.join(", ") + (i.include ? ` include (${i.include.join(", ")})` : ""), [i.unique ? "unique" : null, i.kind].filter(Boolean), i.where ? `where ${i.where}` : null));
       const cons = [
         ...s.uniques.map((u) => li(u.name || "(unnamed)", u.columns.join(", "), ["unique"])),
         ...s.checks.map((c) => li(c.name || "(unnamed)", c.expression, ["check"])),

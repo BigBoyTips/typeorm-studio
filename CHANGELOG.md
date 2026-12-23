@@ -697,6 +697,9 @@ All notable changes to this project are listed here. The format follows
   back there: the old version is put back now.
 - **PostgreSQL's partitioned tables** have their rows counted in the sidebar, which said ~0; so do TimescaleDB's hypertables
   and other tables that some inherit from.
+- **Indexes and constraints** of a table are shown as the database has them: the columns in the order of the index, not of
+  the table, and expressions such as `lower(name)`, which were left out or empty. The columns that an index only
+  carries along (`INCLUDE`) and the condition of a partial index of SQLite are told as such.
 
 ## [2.2.2] - 2026-12-20
 
