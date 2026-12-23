@@ -82,6 +82,19 @@ type Field = { name: string; dataTypeID?: number; columnType?: number; type?: nu
 type PgResult = { fields?: Field[]; rows?: unknown[]; rowCount?: number | null };
 
 /**
+ * `mysql`, which TypeORM 0.3 takes before `mysql2`, knows no rows as arrays and no dates as text for one query. But it
+ * asks for each value: here they are put aside in the order of the columns, and the dates as they are.
+ */
+function collect(cells: unknown[], conn: object) {
+  const own = (conn as { config?: { typeCast?: unknown } }).config?.typeCast; // the application's own reading
+  return (field: { type: string; string(): string | null }, next: () => unknown) => {
+    const value = typeof own === "function" ? own.call(conn, field, next) : /^(NEW)?DATE$|^(DATETIME|TIMESTAMP)2?$/.test(field.type) ? field.string() : next();
+    cells.push(value);
+    return value;
+  };
+}
+
+/**
  * Run one statement and read its rows by position, with the names of its columns. It goes through
  * TypeORM's query runner, so the application's logger sees it; only while it runs, the connection,
  * which is this runner's alone, asks its driver for arrays. SQLite has one connection for everyone,
@@ -95,6 +108,7 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
 
   let rows: unknown;
   let fields: unknown;
+  const cells: unknown[] = []; // of the package `mysql`: every value of every row, in order
   const pg = /postgres|cockroach/.test(t);
   const mysql = /mysql|mariadb/.test(t);
   if ((pg || mysql) && typeof conn?.query === "function") {
@@ -108,6 +122,7 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
       if (!waiting || !config || typeof config !== "object" || config[key] !== text) return original.call(this, q, ...rest);
       waiting = false;
       const arrays = { ...config, ...(pg ? { rowMode: "array" } : { rowsAsArray: true, dateStrings: true }) }; // the driver makes 0000-00-00 another day
+      if (mysql && !("execute" in conn)) Object.assign(arrays, { typeCast: collect(cells, conn) });
       const done = rest[rest.length - 1];
       if (typeof done === "function") {
         rest[rest.length - 1] = (err: unknown, r: unknown, f: unknown) => {
@@ -137,9 +152,10 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
       const several = Array.isArray(fields[0]);
       const sets = (several ? fields : [fields]) as (Field[] | undefined)[];
       const tables = sets.flatMap((f, i) => {
-        const list = several ? (rows as unknown[])[i] : rows;
+        let list = several ? (rows as unknown[])[i] : rows;
         if (!Array.isArray(f) || !Array.isArray(list)) return [];
-        if (list.length && !Array.isArray(list[0])) return [objectRows(list, undefined)];
+        if (cells.length) list = list.map(() => cells.splice(0, f.length));
+        if ((list as unknown[]).length && !Array.isArray((list as unknown[])[0])) return [objectRows(list, undefined)];
         return [tableOf(f.map((x) => x.name), list as unknown[][], f.map((x) => readOf(x.columnType ?? x.type ?? -1)))];
       });
       if (tables.length) return tables;

@@ -3382,7 +3382,7 @@ function wordAt(sql: string, word: string, from: number, to: number, driver: str
 /** Map a database error to an editor range: by character position, line number, or the token it names. */
 function lintDiagnostic(sql: string, stmt: { text: string; from: number; to: number; leading: number }, e: unknown, driver: string) {
   const err = e as Error & { position?: string; lineNumber?: number; driverError?: { position?: string; lineNumber?: number } };
-  const message = err.message.replace(/^(SQLITE_ERROR|SqliteError): /, "");
+  const message = err.message.replace(/^(SQLITE_ERROR|SqliteError|ER_[A-Z_]+): /, "");
   const start = stmt.from + stmt.leading;
   let from = stmt.from;
   let to = stmt.to;

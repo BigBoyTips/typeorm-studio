@@ -680,6 +680,9 @@ All notable changes to this project are listed here. The format follows
   without the right to see plans, nor one that reads a view for a user of MySQL or MariaDB without `SHOW VIEW`.
 - The README says which versions of each database the tests have passed on: PostgreSQL 11 to 18, MySQL 5.7 to 9, MariaDB
   10.6 to 12, SQL Server 2019 to 2025 and MongoDB 4.4 to 8.
+- **With the package `mysql`**, which TypeORM 0.3 takes before `mysql2` when both are installed: a result in the SQL
+  editor with two columns of the same name showed only one of them, and dates before the year 100 as other ones. The
+  editor also underlined the whole statement instead of the name that is wrong.
 
 ## [2.2.2] - 2026-12-20
 

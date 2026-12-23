@@ -5187,3 +5187,35 @@ test("a user who may read but not see plans gets no false errors in the SQL edit
     await ds.query(drop);
   }
 });
+
+test("SQL results of the package `mysql`, which TypeORM 0.3 takes before `mysql2`", async () => {
+  const { runReadingColumns } = require("../dist/raw-result");
+  // reads a result as that package does: objects, and typeCast for each value
+  const connection = (sets, config = {}) => ({
+    config,
+    query(q, values, done) {
+      const typeCast = q.typeCast ?? ((field, next) => next());
+      const read = sets.map(({ fields, rows }) => rows.map((row) => Object.fromEntries(row.map((text, i) => {
+        const next = () => (text !== null && fields[i].type === 10 ? new Date(text) : text);
+        return [fields[i].name, typeCast({ type: { 3: "LONG", 10: "DATE", 12: "DATETIME", 253: "VAR_STRING" }[fields[i].type], string: () => text }, next)];
+      }))));
+      const several = sets.length > 1;
+      done(null, several ? [...read, { affectedRows: 0 }] : read[0], several ? [...sets.map((s) => s.fields), undefined] : sets[0].fields);
+    },
+  });
+  const read = async (conn, sql = "SELECT 1") => {
+    const runner = { connect: async () => conn, query: (text, values) => new Promise((done, fail) => conn.query(text, values, (e, records) => (e ? fail(e) : done({ records })))) };
+    return runReadingColumns({ options: { type: "mysql", timezone: "Z" } }, runner, sql, []);
+  };
+  const id = { name: "id", type: 3 }, day = { name: "day", type: 10 }, at = { name: "at", type: 12 }, name = { name: "name", type: 253 };
+  const joined = { fields: [id, name, id, day, at], rows: [["1", "a", "7", "0001-01-01", "2026-01-02 03:04:05"], ["2", null, "8", "0000-00-00", null]] };
+  const [table] = await read(connection([joined]));
+  assert.deepEqual(table.columns, ["id", "name", "id (2)", "day", "at"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(table.rows)), [
+    { id: "1", name: "a", "id (2)": "7", day: "0001-01-01", at: "2026-01-02T03:04:05.000Z" },
+    { id: "2", name: null, "id (2)": "8", day: "0000-00-00", at: null },
+  ]);
+  // a procedure's results, one of them without rows, and the application's own typeCast
+  const own = connection([{ fields: [id], rows: [["1"], ["2"]] }, { fields: [name], rows: [] }, { fields: [name, name], rows: [["x", "y"]] }], { typeCast: (field, next) => (field.type === "LONG" ? Number(field.string()) : next()) });
+  assert.deepEqual((await read(own, "CALL p()")).map((t) => [t.columns, t.rows]), [[["id"], [{ id: 1 }, { id: 2 }]], [["name"], []], [["name", "name (2)"], [{ name: "x", "name (2)": "y" }]]]);
+});
