@@ -930,14 +930,15 @@
     closeObjectEditor();
     return true;
   }
-  function showView() {
+  /** Resolves once the rows are there, for the table view. */
+  async function showView() {
     for (const v of VIEWS) $("#view-" + v).classList.toggle("hidden", v !== S.view);
     closeFloating();
     clearErrors();
     stopInsightsPolling();
     renderSidebar();
     syncRowPanel();
-    if (S.view === "table") { if (T()) { renderFilterBar(); load(); } else renderEmptyTable(); }
+    if (S.view === "table") { if (T()) { renderFilterBar(); return load(); } renderEmptyTable(); }
     if (S.view === "visualizer") enterVisualizer();
     if (S.view === "console") renderConsole();
     if (S.view === "sql") enterSql();
@@ -7256,10 +7257,11 @@
     pillsFromFilter();
     syncSearchUi();
     writeHash();
-    showView();
-    // surface schema drift on the Visualizer button without opening it
-    if (S.caps.schemaDiff !== false) loadDrift(false).catch(() => undefined);
+    const shown = showView();
     loadRowSizes();
+    // Surface schema drift on the Visualizer button without opening it. After the rows: for hundreds of entities
+    // TypeORM compares for seconds, in which this process answers nothing else.
+    shown.catch(() => undefined).then(() => { if (S.view !== "visualizer" && S.caps.schemaDiff !== false) return loadDrift(false); }).catch(() => undefined);
   }
 
   boot();

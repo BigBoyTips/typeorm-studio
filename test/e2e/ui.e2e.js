@@ -4252,6 +4252,32 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("the comparison with the database is asked for once, after the first rows", async () => {
+    for (const [hash, want] of [["table=post&view=table", ["query", "query answered", "schema-diff"]], ["view=visualizer", ["schema-diff"]]]) {
+      const tab = await browser.newPage();
+      try {
+        const seen = [];
+        await tab.route("**/api", async (route) => {
+          const { procedure } = route.request().postDataJSON();
+          if (procedure !== "query" && procedure !== "schema-diff") return route.continue();
+          seen.push(procedure);
+          const response = await route.fetch();
+          if (procedure === "query") {
+            await new Promise((r) => setTimeout(r, 300));
+            seen.push("query answered");
+          }
+          await route.fulfill({ response });
+        });
+        await tab.goto(`${BASE}#${hash}`);
+        await tab.waitForResponse((r) => /"schema-diff"/.test(r.request().postData() || ""));
+        await tab.waitForTimeout(300);
+        assert(seen.join() === want.join(), `${hash}: ${seen}`);
+      } finally {
+        await tab.close();
+      }
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

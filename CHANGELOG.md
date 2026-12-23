@@ -720,6 +720,7 @@ All notable changes to this project are listed here. The format follows
   Before, there was only an error, which spoke of a search.
 - **Very long values don't freeze the page.** The grid and the results of the SQL view hold the first 1,000 characters of a value,
   the row preview the first 50,000 with a button for the rest. Copying, editing and exporting take the whole value, as before.
+- **The first rows don't wait for the comparison with the database**, which takes seconds with very many entities.
 
 ## [2.2.2] - 2026-12-20
 
