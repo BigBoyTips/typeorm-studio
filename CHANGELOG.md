@@ -573,6 +573,8 @@ All notable changes to this project are listed here. The format follows
   gives another. SQL Server's `geography` columns without a declared one can be written too: they get 4326.
 - **An export has every row, also when the key is a moment.** It reads 1,000 rows at a time, each time those after the
   last key. With a date and time as the key, which is shown without its microseconds, it left rows out or had them twice.
+- **Exported files have the whole value**: the microseconds of a moment, the offset of SQL Server's `datetimeoffset` and
+  the coordinate system of a geometry, where the grid shows less. Importing such a file again gives the same data.
 - **MySQL's and MariaDB's 0000-00-00 is shown as it is**, not as 1899-11-30 or an empty cell, and so are dates such as
   2026-03-00 and those before the year 100, which were shown in 1901 or 2001. Undoing an edit of one stored the wrong date.
 - **PostgreSQL: a `date` before the year 1 or after 9999** is shown as the database writes it, `0044-03-15 BC`, and not

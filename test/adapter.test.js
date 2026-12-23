@@ -4171,6 +4171,48 @@ test("an export has every row, whatever the key", async () => {
   }
 });
 
+test("an exported file imported again gives the same data, down to microseconds, offsets and coordinate systems", { skip: DB === "sqlite" }, async () => {
+  const my = { at: ["datetime", "'2026-01-05 10:11:12.123456'", "CAST(at AS CHAR)", { precision: 6 }], g: ["point", "ST_GeomFromText('POINT(1 2)', 4326)", "CONCAT(ST_SRID(g), ST_AsText(g))"] };
+  const columns = {
+    postgres: { at: ["timestamptz", "'2026-01-05 10:11:12.123456Z'", "CAST(at AS TEXT)"], local: ["timestamp", "'2026-01-05 10:11:12.000001'", "CAST(local AS TEXT)"] },
+    mysql: my, mariadb: my,
+    mssql: { at: ["datetime2", "'2026-01-05 10:11:12.1234567'", "CONVERT(varchar(40), at, 126)"], old: ["datetime", "'2026-01-05 10:11:12.997'", "CONVERT(varchar(40), old, 126)"], z: ["datetimeoffset", "'2026-01-05 10:11:12.5 +07:00'", "CONVERT(varchar(40), z, 126)"], g: ["geography", "geography::STGeomFromText('POINT(1 2)', 4269)", "CONCAT(g.STSrid, g.ToString())"] },
+  }[DB];
+  const names = Object.keys(columns);
+  const own = await new DataSource({
+    ...CONNECTIONS[DB],
+    ...(DB === "mysql" ? { legacySpatialSupport: false } : {}), // what TypeORM 0.3 needs for MySQL 8
+    entities: [
+      new EntitySchema({ name: "StudioOwner", tableName: "studio_owner", columns: { id: { type: Number, primary: true }, name: { type: String } } }),
+      new EntitySchema({ name: "StudioKept", tableName: "studio_kept", columns: { id: { type: Number, primary: true }, ...Object.fromEntries(names.map((n) => [n, { type: columns[n][0], nullable: true, ...columns[n][3] }])) }, relations: { owner: { type: "many-to-one", target: "StudioOwner", nullable: true } } }),
+    ],
+    synchronize: true,
+  }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const stored = () => own.query(`SELECT id, ${names.map((n) => `${columns[n][2]} AS ${n}`).join(", ")} FROM studio_kept ORDER BY id`);
+    await own.query("INSERT INTO studio_owner VALUES (1, 'Ann')");
+    await own.query(`INSERT INTO studio_kept (id, ${names.join(", ")}) VALUES (1, ${names.map((n) => columns[n][1]).join(", ")}), (2, ${names.map(() => "NULL").join(", ")})`);
+    await own.query(DB === "postgres" ? 'UPDATE studio_kept SET "ownerId" = 1' : "UPDATE studio_kept SET ownerId = 1");
+    const before = await stored();
+    for (const joins of [undefined, ["owner.name"]]) for (const sortOrder of [[], [{ column: "at", direction: "desc" }]]) {
+      const file = await run({ procedure: "export", table: "StudioKept", sortOrder, joins });
+      assert.equal(file.ok, true, file.error?.message);
+      const rows = JSON.parse(JSON.stringify(file.result.rows));
+      assert.deepEqual(Object.keys(rows[0]).sort(), [...file.result.columns].sort());
+      if (joins) assert.equal(rows[0]["owner.name"], "Ann");
+      await own.query("DELETE FROM studio_kept");
+      const r = await run({ procedure: "insert", table: "StudioKept", rows: rows.map((x) => { delete x["owner.name"]; return x; }) });
+      assert.equal(r.ok, true, r.error?.message);
+      assert.deepEqual(await stored(), before);
+    }
+  } finally {
+    await own.query("DROP TABLE studio_kept");
+    await own.query("DROP TABLE studio_owner");
+    await own.destroy();
+  }
+});
+
 test("MySQL's 0000-00-00 and its years before 1000 are shown, found, copied and undone as they are", { skip: DB !== "mysql" && DB !== "mariadb" }, async () => {
   const own = await new DataSource({
     ...CONNECTIONS[DB],

@@ -314,7 +314,7 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       }
       const page = await adapter.query(
         { table: req.table, filter, search: req.search, sortOrder: keyset ? [] : sortOrder, joins: req.joins, withDeleted: req.withDeleted, pageIndex: 0, pageSize: MAX_PAGE_SIZE },
-        { count: first, limit: keyset ? undefined : limit },
+        { count: first, limit: keyset ? undefined : limit, whole: true },
       );
       if (first) total = page.filteredRowCount;
       for (const row of page.rows) rows.push(row);

@@ -278,7 +278,8 @@ was made (the time it carries in its first 4 bytes).
 - **Export** every row that matches the current filters, search and sort (not
   just the page you see) as CSV or JSON, with all columns, or only the columns
   you haven't hidden. **CSV for Excel** adds a UTF-8 byte-order mark, so Excel
-  shows accents and other non-ASCII text correctly. One export stops at
+  shows accents and other non-ASCII text correctly. Files have whole values,
+  such as the microseconds that the grid leaves out. One export stops at
   100,000 rows and says so.
 - **TypeORM code**: **Export → TypeORM find() code** writes the table's filters,
   sort order and page as a `repository.find({ where, order, relations, skip,

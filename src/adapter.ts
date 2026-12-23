@@ -1246,39 +1246,53 @@ export class TypeormStudioAdapter {
     });
   }
 
-  /** What the changed columns of each row hold now, where that is more than is shown (digits, a time zone, a coordinate system): undoing an edit puts it back. */
-  private async formerMoments(em: EntityManager, m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>): Promise<Record<string, string>[] | undefined> {
+  /** The columns whose shown value can be less than what is stored: digits after the milliseconds, a time zone, a coordinate system. */
+  private abridged(m: EntityMetadata): ColumnMetadata[] {
     const t = this.dataSource.options.type;
-    const finer = t === "oracle" || SQLITE.test(t) ? [] : m.columns.filter((c) => !c.transformer && !c.isVirtualProperty && (this.spatial(c) === "wkt" || this.millisecond(c, new Date(0))) && updates.some((u) => c.databaseName in u.changes));
-    if (!finer.length) return undefined;
-    const digits = (ref: string) => (t === "mssql" ? `DATEPART(ns, ${ref})` : /mysql|mariadb/.test(t) ? `DATE_FORMAT(${ref}, '%f')` : `CAST(EXTRACT(microseconds FROM ${ref}) AS bigint) % 1000000`);
+    return t === "oracle" || SQLITE.test(t) ? [] : m.columns.filter((c) => !c.transformer && !c.isVirtualProperty && (this.spatial(c) === "wkt" || this.millisecond(c, new Date(0)) !== undefined));
+  }
+
+  /** Reads the rest of what these columns hold, for wholeValue(). */
+  private selectRest(columns: ColumnMetadata[], ref: (c: ColumnMetadata) => string, add: (sql: string, as: string) => void) {
+    const t = this.dataSource.options.type;
+    const digits = (of: string) => (t === "mssql" ? `DATEPART(ns, ${of})` : /mysql|mariadb/.test(t) ? `DATE_FORMAT(${of}, '%f')` : `CAST(EXTRACT(microseconds FROM ${of}) AS bigint) % 1000000`);
+    columns.forEach((c, i) => {
+      if (this.spatial(c)) return add(t === "mssql" ? `${ref(c)}.STSrid` : `ST_SRID(${ref(c)})`, `studio_srid${i}`);
+      add(digits(ref(c)), `studio_digits${i}`);
+      if (columnType(c).name === "datetimeoffset") add(`DATEPART(tz, ${ref(c)})`, `studio_offset${i}`);
+    });
+  }
+
+  /** All of what the i-th of these columns holds, as text that can be saved again, or undefined where `shown` is all. */
+  private wholeValue(c: ColumnMetadata, i: number, shown: unknown, row: Record<string, unknown>): string | undefined {
+    if (this.spatial(c)) {
+      const srid = row[`studio_srid${i}`];
+      return srid === null || srid === undefined || Number(srid) === this.ownSrid(c) ? undefined : `SRID=${Number(srid)};${String(shown)}`;
+    }
+    const fraction = String(row[`studio_digits${i}`] ?? "").padStart(this.dataSource.options.type === "mssql" ? 9 : 6, "0").replace(/0+$/, "");
+    // +00:00 too: what is sent without an offset gets that of the machine Studio runs on
+    const zoned = columnType(c).name === "datetimeoffset", offset = Number(row[`studio_offset${i}`] ?? 0);
+    if (!(shown instanceof Date) || (fraction.length <= 3 && !zoned)) return undefined;
+    const two = (n: number) => String(Math.floor(Math.abs(n))).padStart(2, "0");
+    const clock = new Date(shown.getTime() + offset * 60_000).toISOString().slice(0, 20);
+    return `${clock}${fraction.padEnd(3, "0")}${zoned ? `${offset < 0 ? "-" : "+"}${two(offset / 60)}:${two(offset % 60)}` : "Z"}`;
+  }
+
+  /** What the changed columns of each row hold now, where that is more than is shown: undoing an edit puts it back. */
+  private async formerValues(em: EntityManager, m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>): Promise<Record<string, string>[] | undefined> {
+    const abridged = this.abridged(m);
     const out: Record<string, string>[] = [];
     for (const u of updates) {
       const former: Record<string, string> = {};
-      const columns = finer.filter((c) => c.databaseName in u.changes);
+      const columns = abridged.filter((c) => c.databaseName in u.changes);
       const now = columns.length ? await this.lockedRow(em, m, u.row) : undefined;
       if (now) {
         const qb = em.createQueryBuilder().from(m.target, ALIAS).withDeleted().cache(false).select([]);
+        this.selectRest(columns, (c) => `${ALIAS}.${this.esc(c.databaseName)}`, (sql, as) => void qb.addSelect(sql, as));
+        const row = (await qb.where(...this.keyCondition(m, u.row)).getRawOne<Record<string, unknown>>()) ?? {};
         columns.forEach((c, i) => {
-          const ref = `${ALIAS}.${this.esc(c.databaseName)}`;
-          if (this.spatial(c)) return void qb.addSelect(t === "mssql" ? `${ref}.STSrid` : `ST_SRID(${ref})`, `s${i}`);
-          qb.addSelect(digits(ref), `d${i}`);
-          if (columnType(c).name === "datetimeoffset") qb.addSelect(`DATEPART(tz, ${ref})`, `o${i}`);
-        });
-        const row = await qb.where(...this.keyCondition(m, u.row)).getRawOne<Record<string, unknown>>();
-        columns.forEach((c, i) => {
-          const srid = row?.[`s${i}`];
-          if (srid !== undefined) {
-            if (srid !== null && Number(srid) !== this.ownSrid(c)) former[c.databaseName] = `SRID=${Number(srid)};${String(now[c.databaseName])}`;
-            return;
-          }
-          const at = now[c.databaseName], fraction = String(row?.[`d${i}`] ?? "").padStart(t === "mssql" ? 9 : 6, "0").replace(/0+$/, "");
-          // +00:00 too: what is sent without an offset gets that of the machine Studio runs on
-          const zoned = columnType(c).name === "datetimeoffset", offset = Number(row?.[`o${i}`] ?? 0);
-          if (!(at instanceof Date) || (fraction.length <= 3 && !zoned)) return;
-          const two = (n: number) => String(Math.floor(Math.abs(n))).padStart(2, "0");
-          const clock = new Date(at.getTime() + offset * 60_000).toISOString().slice(0, 20);
-          former[c.databaseName] = `${clock}${fraction.padEnd(3, "0")}${zoned ? `${offset < 0 ? "-" : "+"}${two(offset / 60)}:${two(offset % 60)}` : "Z"}`;
+          const whole = this.wholeValue(c, i, now[c.databaseName], row);
+          if (whole !== undefined) former[c.databaseName] = whole;
         });
       }
       out.push(former);
@@ -1475,7 +1489,7 @@ export class TypeormStudioAdapter {
     });
   }
 
-  async query(d: QueryDetails, { count = d.count !== false, plan: onPlan, limit }: { count?: boolean; plan?: (qb: SelectQueryBuilder<ObjectLiteral>) => void; limit?: number } = {}): Promise<QueryResult> {
+  async query(d: QueryDetails, { count = d.count !== false, plan: onPlan, limit, whole }: { count?: boolean; plan?: (qb: SelectQueryBuilder<ObjectLiteral>) => void; limit?: number; whole?: boolean } = {}): Promise<QueryResult> {
     const m = this.meta(d.table);
     const { pageSize, offset } = pageOf(d, limit);
     const joinKeys = [...new Set((d.joins ?? []).map(String))];
@@ -1502,6 +1516,7 @@ export class TypeormStudioAdapter {
     };
 
     // TypeORM adds "deleted date IS NULL" by itself unless told otherwise
+    const abridged = whole ? this.abridged(m) : []; // to export them as they are stored
     const rows = (start?: SelectQueryBuilder<ObjectLiteral>) => {
       // the SELECT that is shown to people (viewSql) has the columns themselves
       const select = this.baseSelect(m, start, onPlan ? (c, ref) => (this.mysqlDate(c) ? ref : this.readAs(c, ref)) : undefined);
@@ -1513,6 +1528,7 @@ export class TypeormStudioAdapter {
       const plan = new JoinPlan(m, (n) => this.esc(n));
       qb = rows();
       where(qb, plan, []);
+      this.selectRest(abridged, (c) => this.ref(c), (sql, as) => void qb.addSelect(sql, as));
       for (const o of order(plan)) qb.addOrderBy(o.ref, o.dir);
       qb = plan.apply(qb).offset(offset).limit(pageSize);
     } else {
@@ -1524,10 +1540,12 @@ export class TypeormStudioAdapter {
       const outerPlan = new JoinPlan(m, (n) => this.esc(n), R);
       joined = joinKeys.map((key, i) => ({ key, as: `jc${i}`, ref: outerPlan.resolve(key) }));
       let terms: { ref: string; dir: "ASC" | "DESC" }[] = [];
+      const rest: string[] = [];
       qb = this.reader().from((sub) => {
         const plan = new JoinPlan(m, (n) => this.esc(n));
         const inner = rows(sub);
         where(inner, plan, d.search ? joinKeys.map((k) => plan.resolve(k)) : []);
+        this.selectRest(abridged, (c) => this.ref(c), (sql, as) => { inner.addSelect(sql, as); rest.push(as); });
         terms = order(plan);
         terms.forEach((o, i) => inner.addSelect(o.ref, `sk${i}`).addOrderBy(o.ref, o.dir));
         return plan.apply(inner).offset(offset).limit(pageSize);
@@ -1537,6 +1555,7 @@ export class TypeormStudioAdapter {
         if (i === 0) qb.select(sel, c.databaseName);
         else qb.addSelect(sel, c.databaseName);
       });
+      for (const as of rest) qb.addSelect(`${this.esc(R)}.${this.esc(as)}`, as);
       for (const j of joined) qb.addSelect(this.readAs(j.ref.col, j.ref.ref), j.as);
       terms.forEach((o, i) => qb.addOrderBy(`${this.esc(R)}.${this.esc(`sk${i}`)}`, o.dir));
       qb = outerPlan.apply(qb);
@@ -1575,7 +1594,11 @@ export class TypeormStudioAdapter {
       };
       const [rows, countRow] = d.search?.trim() ? await this.guarded(run) : await run();
       return {
-        rows: await inTurns(rows, (r) => this.withJoined(this.hydrate(m, r), r, shown)),
+        rows: await inTurns(rows, (r) => {
+          const row = this.hydrate(m, r);
+          abridged.forEach((c, i) => { row[c.databaseName] = this.wholeValue(c, i, row[c.databaseName], r) ?? row[c.databaseName]; });
+          return this.withJoined(row, r, shown);
+        }),
         filteredRowCount: countQb ? Number(countRow?.count ?? 0) : -1,
         sql: qb.getQuery(),
         durationMs: Date.now() - started,
@@ -2354,7 +2377,7 @@ export class TypeormStudioAdapter {
       this.assertFits(m, changes, "updates", busy);
       const done = await this.transaction(async (em) => ({
         inserted: rows.length ? await this.assertKept(em, m, rows, await this.insertRows(em, m, rows, busy, existing), "rows", busy) : [],
-        former: updates.length ? await this.formerMoments(em, m, updates) : undefined,
+        former: updates.length ? await this.formerValues(em, m, updates) : undefined,
         updated: updates.length ? await this.assertKept(em, m, changes, await this.updateRows(em, m, updates, busy), "updates", busy) : [],
         affected: deletes.length ? await this.deleteRows(em, m, deletes, asLoaded === true) : 0,
       }));

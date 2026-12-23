@@ -371,6 +371,7 @@ export type StudioRequest = { timeZone?: string } & (
   | { procedure: "rows-sql"; table: string; rows: Record<string, unknown>[] }
   | ({ procedure: "query" } & QueryDetails)
   | ({ procedure: "view-sql" } & QueryDetails)
+  /** Rows as they are stored: a moment with its microseconds, and a time zone or coordinate system that "query" leaves out. */
   | ({ procedure: "export"; limit?: number } & Omit<QueryDetails, "pageIndex" | "pageSize" | "offset">)
   | {
       procedure: "insert";
