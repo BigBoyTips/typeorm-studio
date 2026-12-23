@@ -1,11 +1,14 @@
 import type { DataSource, EntityMetadata, ObjectLiteral } from "typeorm";
-import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
+import { Budget } from "./raw-result";
+import type { ColumnMetadata } from "./adapter";
 import {
   describeKey,
+  enumTexts,
   EditConflict,
   FILTER_OPERATORS,
   parseBoolean,
   SEARCH_TIMEOUT_MESSAGE,
+  STATS_TIMEOUT_MESSAGE,
   SEARCH_TIMEOUT_MS,
   sameSentValue, sentBinary,
   StudioError,
@@ -15,19 +18,23 @@ import {
   typeName,
   wholeDay,
   assertSaved,
+  namingRow,
   RowExists,
   inTurns,
   pageOf,
+  sortTerms,
   changedColumns,
   notDeleted,
 } from "./adapter";
+import { connectionId } from "./connection-id";
 import { EntityIds } from "./entity-id";
 import { logStudioOperation } from "./insights";
+import { nameFailedRules } from "./mongo-validation";
 import { relativeDate, relativeDay } from "./relative-date";
 import { readMoment } from "./zone";
 import { EjsonLib, fromExtendedJson, toExtendedJson } from "./extended-json";
 import { BsonFactory, parseShell, parseShellValue, ShellCommand, ShellParseError, shellCollection, shellStringify } from "./mongo-shell";
-import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable, TableStructure, RowEstimates, ColumnStats, SaveDetails } from "./types";
+import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable, TableStructure, RowEstimates, ColumnStats, SaveDetails, SentRow } from "./types";
 
 /* Minimal structural types for the parts of the `mongodb` driver Studio uses. */
 type Doc = Record<string, unknown>;
@@ -38,6 +45,7 @@ interface Cursor<T = Doc> {
   project(p: Doc): Cursor<T>;
   maxTimeMS(ms: number): Cursor<T>;
   toArray(): Promise<T[]>;
+  [Symbol.asyncIterator](): AsyncIterator<T>;
   close(): Promise<void>;
 }
 /** Runs one document's save, so that it can be put back if a later one fails. */
@@ -80,6 +88,17 @@ const DB_METHODS = new Set(["runCommand", "getCollectionNames", "getCollectionIn
 /** mongosh spellings that are other names for supported calls. */
 const COLLECTION_ALIASES: Record<string, string> = { count: "countDocuments", getIndexes: "indexes" };
 const MAX_RAW_ROWS = 1000;
+/** The documents of a cursor that fit in the budget. */
+async function keep(cursor: Cursor, budget: Budget): Promise<Doc[]> {
+  const kept: Doc[] = [];
+  for await (const doc of cursor) {
+    if (!budget.keeps(kept.length, doc)) break; // which closes the cursor
+    kept.push(doc);
+  }
+  return kept;
+}
+/** The server ended an operation that took longer than its maxTimeMS. */
+const isTooLong = (e: unknown) => (e as { codeName?: string }).codeName === "MaxTimeMSExpired" || (e as { code?: number }).code === 50;
 /** Server-side JavaScript is never accepted in filter-bar queries. */
 const FORBIDDEN_OPERATORS = new Set(["$where", "$function", "$accumulator"]);
 
@@ -124,7 +143,8 @@ function getPath(doc: unknown, path: string): unknown {
  * MongoDB counterpart of TypeormStudioAdapter: same procedures and wire
  * format, but collections are read with the native driver (TypeORM has no
  * query builder for MongoDB) and written through TypeORM's MongoRepository
- * so entity listeners, subscribers and transformers still run.
+ * so entity listeners and subscribers still run. A column's `transformer` does not: TypeORM leaves
+ * it out on MongoDB, and the application reads and stores the value as it is.
  *
  * Rows are keyed by each column's dotted document path (`address.city` for
  * embedded documents), which is also what Mongo filters, sorts and $set use.
@@ -153,9 +173,10 @@ export class MongoStudioAdapter {
   }
 
   private db(name?: string): Db {
-    const driver = this.dataSource.driver as unknown as { database?: string; queryRunner?: { databaseConnection: { db(n?: string): Db } } };
+    const driver = this.dataSource.driver as unknown as { database?: string; queryRunner?: { databaseConnection: { db(n?: string, options?: Doc): Db } } };
     if (!driver.queryRunner) throw new StudioError("The MongoDB connection is not initialized");
-    return driver.queryRunner.databaseConnection.db(name ?? driver.database);
+    // whatever the application has its own queries read
+    return driver.queryRunner.databaseConnection.db(name ?? driver.database, { promoteValues: true, promoteLongs: true, promoteBuffers: false });
   }
 
   private collection(m: EntityMetadata): Collection {
@@ -170,6 +191,7 @@ export class MongoStudioAdapter {
       logStudioOperation(text, performance.now() - started, null);
       return out;
     } catch (e) {
+      nameFailedRules(e);
       logStudioOperation(text, performance.now() - started, (e as Error).message);
       throw e;
     }
@@ -186,6 +208,7 @@ export class MongoStudioAdapter {
     return {
       driver: ds.options.type,
       database: driver.database ?? null,
+      connection: connectionId(ds),
       tables,
       filterOperators: FILTER_OPERATORS,
     };
@@ -237,7 +260,7 @@ export class MongoStudioAdapter {
       isUpdatable: c.isUpdate,
       isMasked: !c.isSelect,
       defaultValue: stringifyDefault(c.default),
-      enumValues: (c.enum ?? []).map(String),
+      enumValues: enumTexts(c),
       length: c.length ? String(c.length) : null,
       comment: c.comment || null,
       fk: null,
@@ -352,23 +375,13 @@ export class MongoStudioAdapter {
     return v;
   }
 
-  /** Entity-space value → stored value (column transformers), for filter parameters. */
-  private persist(c: ColumnMetadata, v: unknown): unknown {
-    if (v === null || v === undefined) return v;
-    try {
-      return this.dataSource.driver.preparePersistentValue(v, c);
-    } catch {
-      return v;
-    }
-  }
-
   private hydrate(m: EntityMetadata, doc: Doc | null | undefined): Record<string, unknown> {
     if (!doc) return doc as unknown as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     for (const c of m.columns) {
       const v = getPath(doc, c.databasePath);
       try {
-        out[c.databasePath] = v === undefined ? null : this.sent(c, this.dataSource.driver.prepareHydratedValue(v, c));
+        out[c.databasePath] = v === undefined ? null : this.sent(c, v);
       } catch {
         out[c.databasePath] = v ?? null;
       }
@@ -456,7 +469,7 @@ export class MongoStudioAdapter {
         throw new StudioError(`${(e as Error).message} (${c.databasePath})`);
       }
     };
-    const val = () => this.persist(c, this.coerce(c, relative(value)));
+    const val = () => this.coerce(c, relative(value));
     // MongoDB dates always carry a time: a plain date means that whole (local) day, as the grid shows it
     const day = ["=", "!=", ">", ">=", "<", "<="].includes(f.operator) ? wholeDay({ name: "datetime", group: this.group(c) }, relativeDay(value) ?? value) : undefined;
     if (day) {
@@ -494,7 +507,7 @@ export class MongoStudioAdapter {
       case "not in": {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         // On an array field $in / $nin test its elements, so each item is an element, not a whole array.
-        const item = typeName(c) === "array" ? (v: unknown) => this.element(v) : (v: unknown) => this.persist(c, this.coerce(c, relative(v)));
+        const item = typeName(c) === "array" ? (v: unknown) => this.element(v) : (v: unknown) => this.coerce(c, relative(v));
         const days = list.map((v) => (typeName(c) === "array" ? undefined : wholeDay({ name: "datetime", group: this.group(c) }, relativeDay(v) ?? v)));
         if (days.some(Boolean)) {
           // as with "=": a date is that whole day
@@ -550,7 +563,7 @@ export class MongoStudioAdapter {
 
   /* ---------- reading ---------- */
 
-  async query(d: QueryDetails, { limit }: { count?: boolean; limit?: number } = {}): Promise<QueryResult> {
+  async query(d: QueryDetails, { count = d.count !== false, limit, budget }: { count?: boolean; limit?: number; whole?: boolean; budget?: Budget } = {}): Promise<QueryResult> {
     if (d.joins?.length) throw new StudioError("Joined columns aren't available for MongoDB");
     const m = this.meta(d.table);
     const { pageSize, offset } = pageOf(d, limit);
@@ -564,7 +577,7 @@ export class MongoStudioAdapter {
     const filter: Doc = parts.length === 0 ? {} : parts.length === 1 ? parts[0] : { $and: parts };
 
     const sort: Doc = {};
-    for (const s of d.sortOrder ?? []) sort[this.column(m, s.column).databasePath] = s.direction === "desc" ? -1 : 1;
+    for (const s of sortTerms(d.sortOrder)) sort[this.column(m, s.column).databasePath] = s.direction === "desc" ? -1 : 1;
     // Stable pagination: fall back to the primary key (_id).
     for (const pk of m.primaryColumns) if (!(pk.databasePath in sort)) sort[pk.databasePath] = 1;
 
@@ -575,23 +588,34 @@ export class MongoStudioAdapter {
     const findText = `${name}.find(${shellStringify(filter)}).sort(${shellStringify(sort)}).skip(${offset}).limit(${pageSize})`;
     const countText = `${name}.countDocuments(${shellStringify(filter)})`;
     const started = Date.now();
+    // the server ends a count that takes longer than the page may wait for it
+    const within = search ? 0 : Math.min(Number(d.countWithin) || 0, 60_000);
+    let counting = false;
+    const counted = (): Promise<number> =>
+      this.track(countText, () => coll.countDocuments(filter, within > 0 ? { maxTimeMS: Math.ceil(within) } : limits)).catch((e) => {
+        if (!(within > 0) || !isTooLong(e)) throw e;
+        counting = true;
+        return -1;
+      });
     try {
-      const [docs, count] = await Promise.all([
-        this.track(findText, () =>
-          coll.find(filter, { sort, skip: offset, limit: pageSize, allowDiskUse: true, ...limits }).toArray(),
-        ),
-        this.track(countText, () => coll.countDocuments(filter, limits)),
+      if (d.rows === false) return { rows: [], filteredRowCount: await counted(), sql: countText, durationMs: Date.now() - started };
+      const [docs, total] = await Promise.all([
+        this.track(findText, async () => {
+          const cursor = coll.find(filter, { sort, skip: offset, limit: pageSize, allowDiskUse: true, ...limits });
+          return budget ? keep(cursor, budget) : cursor.toArray();
+        }),
+        count ? counted() : -1,
       ]);
       return {
         rows: await inTurns(docs, (doc) => this.hydrate(m, doc)),
-        filteredRowCount: count,
+        filteredRowCount: total,
+        ...(counting ? { counting: true as const } : {}),
         sql: findText,
         durationMs: Date.now() - started,
       };
     } catch (e) {
-      const err = e as Error & { codeName?: string; code?: number };
-      if (err.codeName === "MaxTimeMSExpired" || err.code === 50) throw new StudioError(SEARCH_TIMEOUT_MESSAGE, findText);
-      throw new StudioError(err.message, findText);
+      if (isTooLong(e)) throw new StudioError(SEARCH_TIMEOUT_MESSAGE, findText);
+      throw new StudioError((e as Error).message, findText);
     }
   }
 
@@ -620,32 +644,31 @@ export class MongoStudioAdapter {
       facets.distinct = [{ $match: present }, { $group: { _id: field } }, { $count: "n" }];
       facets.top = [{ $match: present }, { $group: { _id: field, n: { $sum: 1 } } }, { $sort: { n: -1, _id: 1 } }, { $limit: 10 }];
     }
-    const pipeline = [{ $match: match }, { $facet: facets }];
-    const text = `${shellCollection(m.tableName)}.aggregate(${shellStringify(pipeline)})`;
-    let out: Doc;
-    try {
-      [out] = (await this.track(text, () => this.collection(m).aggregate(pipeline, { maxTimeMS: SEARCH_TIMEOUT_MS, allowDiskUse: true }).toArray())) as Doc[];
-    } catch (e) {
-      const err = e as Error & { codeName?: string; code?: number };
-      if (err.codeName === "MaxTimeMSExpired" || err.code === 50) throw new StudioError(SEARCH_TIMEOUT_MESSAGE, text);
-      throw new StudioError(err.message, text);
-    }
-    const s = ((out.summary as Doc[])[0] ?? {}) as Doc;
-    const value = (v: unknown) => {
-      if (v === undefined || v === null) return null;
+    const read = async (parts: Doc): Promise<Doc> => {
+      const pipeline = [{ $match: match }, { $facet: parts }];
+      const text = `${shellCollection(m.tableName)}.aggregate(${shellStringify(pipeline)})`;
       try {
-        return this.dataSource.driver.prepareHydratedValue(v, c);
-      } catch {
-        return v;
+        return ((await this.track(text, () => this.collection(m).aggregate(pipeline, { maxTimeMS: SEARCH_TIMEOUT_MS, allowDiskUse: true }).toArray())) as Doc[])[0];
+      } catch (e) {
+        throw new StudioError(isTooLong(e) ? STATS_TIMEOUT_MESSAGE : (e as Error).message, text);
       }
     };
+    let partial = false;
+    const out = await read(facets).catch((e) => {
+      if (!groupable || e.message !== STATS_TIMEOUT_MESSAGE) throw e;
+      partial = true;
+      return read({ summary: facets.summary });
+    });
+    const s = ((out.summary as Doc[])[0] ?? {}) as Doc;
+    const value = (v: unknown) => v ?? null;
     const rows = Number(s.rows ?? 0);
     return {
       rows,
       nulls: rows - Number(s.nonnull ?? 0),
-      distinct: groupable ? Number(((out.distinct as Doc[])[0] as Doc | undefined)?.n ?? 0) : null,
+      distinct: groupable && !partial ? Number(((out.distinct as Doc[])[0] as Doc | undefined)?.n ?? 0) : null,
       ...(comparable ? { min: value(s.min), max: value(s.max) } : {}),
-      top: groupable ? (out.top as Doc[]).map((t) => ({ value: value(t._id), count: Number(t.n) })) : [],
+      top: groupable && !partial ? (out.top as Doc[]).map((t) => ({ value: value(t._id), count: Number(t.n) })) : [],
+      ...(partial ? { partial: true as const } : {}),
     };
   }
 
@@ -677,7 +700,7 @@ export class MongoStudioAdapter {
     return this.hydrate(m, doc);
   }
 
-  /* ---------- writing (through TypeORM so listeners/subscribers/transformers run) ---------- */
+  /* ---------- writing (through TypeORM so listeners/subscribers run) ---------- */
 
   private assertWritable(m: EntityMetadata) {
     if (m.tableType === "view") throw new StudioError(`${m.name} is a view and cannot be modified`);
@@ -737,6 +760,7 @@ export class MongoStudioAdapter {
         }
       });
     } catch (e) {
+      nameFailedRules(e);
       const key = m.primaryColumns[0].databasePath;
       const left: unknown[] = [];
       for (const { id, before, after } of written.reverse()) {
@@ -774,13 +798,15 @@ export class MongoStudioAdapter {
     this.assertWritable(m);
     assertSaved(m.columns, rows, "insert", (c) => c.databasePath);
     assertSaved(m.columns, updates.map((u) => u.changes), "update", (c) => c.databasePath);
-    const insert = await this.insertDocs(m, rows, existing);
-    const update = await this.updateDocs(m, updates);
-    const remove = await this.deleteDocs(m, deletes, asLoaded === true);
-    return this.allOrNone(m, async (write) => ({ inserted: await insert(write), updated: await update(write), affected: await remove() }));
+    return namingRow(async (busy) => {
+      const insert = await this.insertDocs(m, rows, busy, existing);
+      const update = await this.updateDocs(m, updates, busy);
+      const remove = await this.deleteDocs(m, deletes, asLoaded === true);
+      return this.allOrNone(m, async (write) => ({ inserted: await insert(write), updated: await update(write), affected: await remove() }));
+    });
   }
 
-  private async insertDocs(m: EntityMetadata, rows: Record<string, unknown>[], existing?: "update") {
+  private async insertDocs(m: EntityMetadata, rows: Record<string, unknown>[], busy: { at?: SentRow }, existing?: "update") {
     const repo = this.dataSource.getMongoRepository(m.target);
     const pk = m.primaryColumns[0];
     const out: Record<string, unknown>[] = [];
@@ -799,7 +825,8 @@ export class MongoStudioAdapter {
       if (taken.length) throw new RowExists(m.name, taken.map((r) => ({ [pk.databasePath]: r[pk.databasePath] })));
     }
     return async (write: Write) => {
-      for (const clean of given) {
+      for (const [index, clean] of given.entries()) {
+        busy.at = { in: "rows", index };
         const entity = this.apply(m, repo.create(), clean);
         const saved = await write(
           pk.getEntityValue(entity),
@@ -808,11 +835,12 @@ export class MongoStudioAdapter {
         );
         out.push(await this.reload(m, pk.getEntityValue(saved)));
       }
+      busy.at = undefined;
       return out;
     };
   }
 
-  private async updateDocs(m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>) {
+  private async updateDocs(m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>, busy: { at?: SentRow }) {
     const repo = this.dataSource.getMongoRepository(m.target);
     const pk = m.primaryColumns[0];
     if (updates.some((u) => pk.databasePath in u.changes)) throw new StudioError(`${pk.databasePath} can't be changed on MongoDB documents`);
@@ -833,7 +861,8 @@ export class MongoStudioAdapter {
     }
     const ids: unknown[] = [];
     return async (write: Write) => {
-      for (const u of updates) {
+      for (const [index, u] of updates.entries()) {
+        busy.at = { in: "updates", index };
         const id = this.pkValue(m, u.row);
         ids.push(id);
         if (!Object.keys(u.changes).length) continue;
@@ -846,6 +875,7 @@ export class MongoStudioAdapter {
           await repo.save(this.apply(m, entity, u.changes));
         }));
       }
+      busy.at = undefined;
       return this.readBack(m, ids);
     };
   }
@@ -930,7 +960,7 @@ export class MongoStudioAdapter {
       throw new StudioError((e as Error).message, sql);
     }
     if (!commands.length) throw new StudioError("Nothing to run. Try db.getCollectionNames()", sql);
-    let last: { rows: Doc[]; rowCount: number } = { rows: [], rowCount: 0 };
+    let last: { rows: Doc[]; rowCount: number; note?: string } = { rows: [], rowCount: 0 };
     for (const c of commands) {
       const text = sql.slice(c.from, c.to);
       try {
@@ -942,7 +972,7 @@ export class MongoStudioAdapter {
     return { ...last, durationMs: Date.now() - started };
   }
 
-  private async run(c: ShellCommand): Promise<{ rows: Doc[]; rowCount: number }> {
+  private async run(c: ShellCommand): Promise<{ rows: Doc[]; rowCount: number; note?: string }> {
     const db = this.db();
     const asRows = (v: unknown): Doc[] =>
       Array.isArray(v) ? v.map((x) => (x && typeof x === "object" && !Array.isArray(x) ? (x as Doc) : { value: x })) : v && typeof v === "object" ? [v as Doc] : [{ value: v }];
@@ -995,8 +1025,11 @@ export class MongoStudioAdapter {
       }
       // Never stream an unbounded collection into the browser.
       if (!limited) cursor = cursor.limit(MAX_RAW_ROWS + 1);
-      const docs = await cursor.toArray();
-      return { rows: docs.slice(0, limited ? undefined : MAX_RAW_ROWS), rowCount: docs.length };
+      const budget = new Budget();
+      const docs = await keep(cursor, budget);
+      if (budget.cut) return { rows: docs, rowCount: docs.length, note: `These are the first ${docs.length.toLocaleString("en-US")} documents: more would take too much memory` };
+      if (limited || docs.length <= MAX_RAW_ROWS) return { rows: docs, rowCount: docs.length };
+      return { rows: docs.slice(0, MAX_RAW_ROWS), rowCount: MAX_RAW_ROWS, note: `There are more than ${MAX_RAW_ROWS.toLocaleString("en-US")} documents: these are the first. Add .limit(n) to get others` };
     }
     const result = await (coll[c.method] as (...a: unknown[]) => Promise<unknown>).apply(coll, c.args);
     if (c.method === "indexes" || c.method === "listIndexes") {
@@ -1039,12 +1072,13 @@ export class MongoStudioAdapter {
   async structure(entity: string): Promise<TableStructure> {
     const m = this.meta(entity);
     const base = { primaryKey: ["_id"], uniques: [], checks: [], exclusions: [] };
-    let list: { name?: string; key: Record<string, unknown>; unique?: boolean; partialFilterExpression?: unknown }[];
+    let list: { name?: string; key: Record<string, unknown>; unique?: boolean; partialFilterExpression?: unknown; weights?: Record<string, number>; expireAfterSeconds?: number }[];
     try {
       list = (await this.collection(m).indexes()) as unknown as typeof list;
     } catch (e) {
       // a collection that doesn't exist yet has no indexes
       if ((e as { codeName?: string }).codeName === "NamespaceNotFound") return { ...base, indexes: [], note: `The collection ${m.tableName} doesn't exist yet.` };
+      if ((e as { codeName?: string }).codeName === "CommandNotSupportedOnView") return { ...base, indexes: [], note: "A view has no indexes or constraints of its own." };
       throw new StudioError((e as Error).message);
     }
     const indexes = list
@@ -1055,9 +1089,15 @@ export class MongoStudioAdapter {
         return {
           name: i.name ?? "",
           // ascending keys by name; others with their direction or type, as in mongosh
-          columns: Object.entries(i.key).map(([k, v]) => (v === 1 ? k : `${k} (${String(v)})`)),
+          columns: Object.entries(i.key).flatMap(([k, v]) => {
+            // a text index has names of its own for its fields, and lists them as its weights
+            if (k === "_ftsx") return [];
+            if (k === "_fts" && i.weights) return Object.keys(i.weights).map((name) => `${name} (text)`);
+            return v === 1 ? k : `${k} (${String(v)})`;
+          }),
           unique: !!i.unique,
           ...(kind ? { kind } : {}),
+          ...(typeof i.expireAfterSeconds === "number" ? { expireAfterSeconds: i.expireAfterSeconds } : {}),
           ...(i.partialFilterExpression ? { where: JSON.stringify(i.partialFilterExpression) } : {}),
         };
       })
