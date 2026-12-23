@@ -168,6 +168,12 @@ export function readsBack(c: ColumnMetadata, value: object, stored: unknown, key
 /** What a JSON column's transformer takes for the JSON `value`: the value itself, or the class, Set, Map or text that it is shown for. */
 export function jsonFor(c: ColumnMetadata, value: unknown): unknown {
   if (value === null || value === undefined) return value;
+  const made = shownFor(c, value);
+  return made ? made.value : value;
+}
+
+/** What the transformer takes for `value`, if that is something it shows. */
+export function shownFor(c: ColumnMetadata, value: unknown): { value: unknown } | undefined {
   const all = ([] as Transformer[]).concat(c.transformer as unknown as Transformer);
   const to = (v: unknown) => all.reduce((x, t) => t.to(x), v);
   const from = (v: unknown) => [...all].reverse().reduce((x, t) => t.from(x), sent(v)); // as it is read: from JSON
@@ -188,12 +194,12 @@ export function jsonFor(c: ColumnMetadata, value: unknown): unknown {
     ? fits(() => new Set(value), (x, stored) => from(stored) instanceof Set && shown(x, stored)) ??
       fits(() => new Map(value as [unknown, unknown][]), (x, stored) => from(stored) instanceof Map && shown(x, stored))
     : undefined;
-  const made =
+  return (
     listed ??
     fits(() => value, shown) ??
     fits(() => JSON.stringify(value), (x, stored) => typeof from(stored) === "string" && shown(x, stored)) ??
-    fits(() => from(value), kept); // as it is stored
-  return made ? made.value : value;
+    fits(() => from(value), kept) // as it is stored
+  );
 }
 
 function parsed(text: string): unknown {

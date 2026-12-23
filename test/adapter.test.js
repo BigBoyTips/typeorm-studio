@@ -4838,3 +4838,46 @@ test("an enum that lists null among its values offers the others", async () => {
     await own.destroy();
   }
 });
+
+test("a PostgreSQL array that its transformer shows as an object or a text is edited and copied", { skip: DB !== "postgres" }, async () => {
+  const given = (f) => (v) => (v === null || v === undefined ? v : f(v));
+  const column = (type, to, from) => ({ type, array: true, nullable: true, transformer: { to: given(to), from: given(from) } });
+  const own = await new DataSource({
+    ...CONNECTIONS[DB],
+    entities: [new EntitySchema({
+      name: "StudioPlaces", tableName: "studio_places",
+      columns: {
+        id: { type: Number, primary: true },
+        at: column("float8", (p) => [p.x, p.y], (v) => ({ x: v[0], y: v[1] })),
+        parts: column("int", (v) => v.split("+").map(Number), (v) => v.join("+")),
+        tags: column("text", (v) => [...v], (v) => new Set(v)),
+      },
+    })],
+    synchronize: true,
+  }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const send = async (request) => JSON.parse(JSON.stringify(await run({ table: "StudioPlaces", ...request }), jsonReplacer));
+    const ok = async (request) => {
+      const r = await send(request);
+      assert.equal(r.ok, true, r.error?.message);
+      return r.result;
+    };
+    const stored = async (id) => (await own.query("SELECT at, parts, tags FROM studio_places WHERE id = $1", [id]))[0];
+    await own.query("INSERT INTO studio_places (id, at, parts, tags) VALUES (1, '{1,2.5}', '{3,4}', '{a,b}')");
+    const [row] = (await ok({ procedure: "query", pageIndex: 0, pageSize: 5, sortOrder: [] })).rows;
+    assert.deepEqual(row, { id: 1, at: { x: 1, y: 2.5 }, parts: "3+4", tags: ["a", "b"] });
+    const { id, ...shown } = row, first = { at: [1, 2.5], parts: [3, 4], tags: ["a", "b"] };
+    await ok({ procedure: "save", updates: [{ row: { id }, changes: shown, original: shown }] });
+    assert.deepEqual(await stored(1), first);
+    await ok({ procedure: "insert", rows: [{ id: 2, ...shown }] });
+    assert.deepEqual(await stored(2), first);
+    await ok({ procedure: "save", updates: [{ row: { id }, changes: { at: '{"x":7,"y":8}', parts: "5+6+7", tags: '["c"]' }, original: shown }] });
+    assert.deepEqual(await stored(1), { at: [7, 8], parts: [5, 6, 7], tags: ["c"] });
+    const refused = await send({ procedure: "save", updates: [{ row: { id }, changes: { parts: "some" } }] });
+    assert.match(refused.error?.message ?? "", /"some" is not a number/);
+  } finally {
+    await own.query("DROP TABLE studio_places");
+    await own.destroy();
+  }
+});

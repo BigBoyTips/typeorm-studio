@@ -30,7 +30,7 @@ import { endSession, oracleSession, mssqlSession } from "./session";
 import { dateOnly, intervalText, mssqlTable, mysqlMoment, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
-import { jsonFor, readTransformed, readsBack, takes } from "./transformed";
+import { jsonFor, shownFor, readTransformed, readsBack, takes } from "./transformed";
 import { dayStart, readDay, readMoment } from "./zone";
 
 // TypeORM's index doesn't name these two, and their own files aren't found with `moduleResolution: "bundler"`
@@ -1904,10 +1904,17 @@ export class TypeormStudioAdapter {
     if (v === null || v === undefined) return v;
     // native arrays (Postgres int[], text[]…): each element is coerced like a value of the column's type
     if (c.isArray) {
-      const list = this.parseArray(c, v);
-      if (/^jsonb?$/.test(columnType(c).name)) return list; // its elements are values already
-      const each = (x: unknown): unknown => (x === null ? null : Array.isArray(x) ? x.map(each) : typeof x === "string" && isExactMoment(x) ? x : this.coerceValue(c, x));
-      return list.map(each);
+      try {
+        const list = this.parseArray(c, v);
+        if (/^jsonb?$/.test(columnType(c).name)) return list; // its elements are values already
+        const each = (x: unknown): unknown => (x === null ? null : Array.isArray(x) ? x.map(each) : typeof x === "string" && isExactMoment(x) ? x : this.coerceValue(c, x));
+        return list.map(each);
+      } catch (e) {
+        // no list, but it may be what the transformer makes of one: {"x":1,"y":2}
+        const made = c.transformer ? shownFor(c, typeof v === "string" ? (tryJson(v) ?? v) : v) : undefined;
+        if (!made) throw e;
+        return made.value;
+      }
     }
     if (c.transformer && typeof v === "boolean" && columnType(c).group === "boolean") v = String(v); // a true for the "yes" of its transformer
     if (c.transformer && (typeof v === "string" || typeof v === "number") && columnType(c).group !== "json" && !(typeof v === "number" && takes(c, v))) v = String(v);

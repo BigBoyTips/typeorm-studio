@@ -608,6 +608,8 @@ All notable changes to this project are listed here. The format follows
   `no` was shown as `true`, and picking `true` for it stored false. An enum offers the names its transformer shows.
 - **An enum that lists `null`** among its values no longer offers the word "null": the database refused it or, on SQLite,
   stored the word. Set NULL is there for that.
+- **PostgreSQL arrays whose transformer gives an object or a text**, such as a `{"x":1,"y":2}`, can be edited, filtered
+  for and duplicated. "Invalid array" was the answer to what the table itself showed.
 
 ## [2.2.2] - 2026-12-20
 
