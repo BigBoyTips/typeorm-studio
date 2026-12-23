@@ -26,12 +26,13 @@ import type {
   StudioTable,
   SaveDetails,
   SentRow,
+  SortOrderItem,
 } from "./types";
 import { type CapturedQuery, logStudioOperation, studioContext } from "./insights";
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
 import { EntityIds } from "./entity-id";
 import { endSession, isOnlyConnection, oracleSession, mssqlSession } from "./session";
-import { Budget, dateOnly, holding, intervalText, mssqlSets, mssqlTable, mysqlMoment, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
+import { Budget, dateOnly, heldRows, intervalText, mssqlSets, mssqlTable, mysqlMoment, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
 import { isPlain, jsonFor, shownFor, readTransformed, readsBack, takes } from "./transformed";
@@ -215,6 +216,9 @@ export function rangeBounds(value: unknown): [unknown, unknown] {
 
 export const MAX_PAGE_SIZE = 1000;
 
+/** The columns to sort by. One that is there twice counts once, as it is there first. */
+export const sortTerms = (order: SortOrderItem[] | undefined): SortOrderItem[] => (order ?? []).filter((s, i, all) => all.findIndex((x) => x.column === s.column) === i);
+
 /** The rows a request asks for. `limit` is Studio's own, for reading more than a page at once. */
 export function pageOf(d: QueryDetails, limit?: number): { pageSize: number; offset: number } {
   const pageSize = limit ?? Math.min(Math.max(1, Math.floor(d.pageSize) || 50), MAX_PAGE_SIZE);
@@ -335,6 +339,8 @@ class JoinPlan {
 /** Same budgets Prisma Studio uses for full-table search. */
 export const SEARCH_TIMEOUT_MS = 5000;
 export const SEARCH_LOCK_TIMEOUT_MS = 100;
+/** Where rows are saved many at once: SQLite is no way off, and the others weren't tried. */
+const BATCHES = /^(postgres|cockroachdb|mysql|mariadb|mssql)$/;
 export const STATS_TIMEOUT_MESSAGE = `Reading this column took longer than ${SEARCH_TIMEOUT_MS / 1000}s and was cancelled. Narrow the rows with a filter.`;
 export const SEARCH_TIMEOUT_MESSAGE = `Search took longer than ${SEARCH_TIMEOUT_MS / 1000}s and was cancelled. Narrow it with filters.`;
 
@@ -1607,7 +1613,7 @@ export class TypeormStudioAdapter {
       if (d.search) this.applySearch(m, qb, d.search, counter, plan, searchJoined);
     };
     const order = (plan: JoinPlan) => {
-      const terms = (d.sortOrder ?? []).map((s) => ({ ref: this.comparable(plan.resolve(s.column)), dir: s.direction === "desc" ? ("DESC" as const) : ("ASC" as const) }));
+      const terms = sortTerms(d.sortOrder).map((s) => ({ ref: this.comparable(plan.resolve(s.column)), dir: s.direction === "desc" ? ("DESC" as const) : ("ASC" as const) }));
       // Stable pagination: primary keys break ties (and are the order when there is no sort),
       // so rows with equal sort values are never repeated or skipped between pages.
       const sorted = new Set((d.sortOrder ?? []).map((x) => x.column));
@@ -1690,7 +1696,7 @@ export class TypeormStudioAdapter {
     const countWithin = canDrop(this.dataSource) ? Math.min(Number(d.countWithin) || 0, 60_000) : 0;
     const started = Date.now();
     try {
-      const read = (r: QueryRunner) => (budget ? holding(r, budget, () => qb.setQueryRunner(r).getRawMany()) : qb.setQueryRunner(r).getRawMany());
+      const read = (r: QueryRunner) => (budget ? heldRows(this.dataSource, r, qb, budget) : qb.setQueryRunner(r).getRawMany());
       const run = async (runner?: QueryRunner) => {
         if (runner) {
           qb.setQueryRunner(runner);
@@ -2484,6 +2490,64 @@ export class TypeormStudioAdapter {
   }
 
   /**
+   * Work on many rows at once, or null if it failed: then it is undone, and can be tried row by row. An error that ended
+   * the whole transaction, as a deadlock does, is thrown: what came after it would be saved without what came before.
+   */
+  private async inOne<T>(em: EntityManager, work: () => Promise<T>): Promise<T | null> {
+    const ms = this.dataSource.options.type === "mssql";
+    await em.query(ms ? "SAVE TRANSACTION studio_rows" : "SAVEPOINT studio_rows");
+    try {
+      const done = await work();
+      if (!ms) await em.query("RELEASE SAVEPOINT studio_rows");
+      return done;
+    } catch (e) {
+      await em.query(ms ? "ROLLBACK TRANSACTION studio_rows" : "ROLLBACK TO SAVEPOINT studio_rows").catch(() => { throw e; });
+      return null;
+    }
+  }
+
+  /** The same change to many rows, as a bulk edit makes it, in one statement. False, and nothing is changed, if they need to go one by one. */
+  private async updateAlike(em: EntityManager, m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>, locked: Map<Record<string, unknown>, Record<string, unknown>>): Promise<boolean> {
+    const [c] = m.primaryColumns;
+    const { changes } = updates[0];
+    const names = Object.keys(changes);
+    if (updates.length < 2 || !names.length || names.some((k) => m.primaryColumns.some((p) => p.databaseName === k) || m.treeParentRelation?.joinColumns.some((j) => j.databaseName === k))) return false;
+    const same = JSON.stringify(changes);
+    if (!updates.every((u) => locked.has(u.row) && JSON.stringify(u.changes) === same)) return false;
+    return (await this.inOne(em, async () => {
+      for (let i = 0; i < updates.length; i += 200) {
+        const set = this.toEntity(m, changes);
+        const keys = this.wholeKeys(m, set, changes);
+        const exact = this.exactlySaved(m, changes, true);
+        for (const e of exact) this.setValue(set, e.column, () => e.sql);
+        const some = updates.slice(i, i + 200);
+        const pks = some.map((u) => this.persist(c, this.coerce(c, u.row[c.databaseName])));
+        const res = await em.createQueryBuilder().update(m.target).set(set).where(`${this.esc(c.databaseName)} IN (:...pks)`, { pks }).setParameters(Object.assign(keys, ...exact.map((e) => e.params))).execute();
+        // MySQL doesn't count a row that had the value already. Elsewhere, one that isn't counted was left as it is by a trigger
+        if (!/mysql|mariadb/.test(this.dataSource.options.type) && res.affected !== some.length) throw new Error("fewer rows than sent");
+      }
+      return true;
+    })) ?? false; // one by one, to find the row that can't be saved
+  }
+
+  /** Many rows at once, by the objects that name them; those that need more than a plain key aren't there. */
+  private async lockedRows(em: EntityManager, m: EntityMetadata, rows: Record<string, unknown>[]) {
+    const out = new Map<Record<string, unknown>, Record<string, unknown>>();
+    const [c] = m.primaryColumns;
+    if (rows.length < 2 || m.primaryColumns.length !== 1 || !BATCHES.test(this.dataSource.options.type)) return out;
+    // of one kind: SQL Server would read text keys as numbers if one of them is a number
+    const kind = typeof this.coerce(c, rows[0][c.databaseName]);
+    const plain = ["number", "string", "bigint"].includes(kind) ? rows.filter((r) => { const v = this.coerce(c, r[c.databaseName]); return typeof v === kind && v !== ""; }) : [];
+    for (let i = 0; i < plain.length; i += 200) {
+      const some = plain.slice(i, i + 200);
+      const qb = this.baseSelect(m, em.createQueryBuilder()).withDeleted().andWhere(`${this.ref(c)} IN (:...pks)`, { pks: some.map((r) => this.persist(c, this.coerce(c, r[c.databaseName]))) }).setLock("pessimistic_write");
+      const found = new Map((await qb.getRawMany()).map((raw) => { const row = this.hydrate(m, raw)!; return [String(row[c.databaseName]), row]; }));
+      for (const r of some) { const row = found.get(String(r[c.databaseName])); if (row) out.set(r, row); }
+    }
+    return out;
+  }
+
+  /**
    * Fill in the parts of a new row's key that the database makes by default, like (uuid()), where it doesn't
    * say which key it made: TypeORM's save() refuses such a row, and nobody could find it afterwards.
    */
@@ -2505,6 +2569,20 @@ export class TypeormStudioAdapter {
     return (await qb.getRawOne()) !== undefined;
   }
 
+  /** Whether it is certain which new row got which key when several are inserted by one statement. */
+  private tellsKeys(m: EntityMetadata, rows: Record<string, unknown>[]): boolean {
+    const t = this.dataSource.options.type;
+    if (!m.primaryColumns.length || !BATCHES.test(t)) return false;
+    if (rows.every((r) => m.primaryColumns.every((c) => (r[c.databaseName] ?? "") !== ""))) return true;
+    // the rows that INSERT … RETURNING gives are in the order they were sent; nobody promises that for SQL Server's OUTPUT
+    return t === "postgres" || (/mysql|mariadb/.test(t) && this.dataSource.driver.isReturningSqlSupported("insert"));
+  }
+
+  /** A key as text that is equal for all that a database may take for one key: "é", "E" and "e ". */
+  private alike(key: unknown): string {
+    return (key !== null && typeof key === "object" ? JSON.stringify(key) : String(key)).normalize("NFKD").replace(/[^\p{L}\p{N}\p{P}\p{S}]/gu, "").toLowerCase();
+  }
+
   /**
    * True when no row of a batch can meet another one: a quick look, so that a large import isn't slowed
    * by one query per row. False only means that each row has to be checked.
@@ -2514,8 +2592,7 @@ export class TypeormStudioAdapter {
     const [c] = m.primaryColumns;
     if (this.millisecond(c, new Date(0))) return false;
     const keys = rows.map((r) => r[c.databaseName]).filter((v) => v !== null && v !== undefined && (v !== "" || columnType(c).group === "string")).map((v) => this.coerce(c, v));
-    // many databases take "é", "E" and "e " for one key
-    const alike = new Set(keys.map((k) => (k !== null && typeof k === "object" ? JSON.stringify(k) : String(k)).normalize("NFKD").replace(/[^\p{L}\p{N}\p{P}\p{S}]/gu, "").toLowerCase()));
+    const alike = new Set(keys.map((k) => this.alike(k)));
     if (alike.size < keys.length) return false;
     for (let i = 0; i < keys.length; i += 500) {
       const pks = keys.slice(i, i + 500).map((k) => this.persist(c, k));
@@ -2675,61 +2752,102 @@ export class TypeormStudioAdapter {
     const taken: Record<string, unknown>[] = [];
     await this.assertGeometry(em, m, rows);
     const check = existing !== "update" && !(await this.keysFree(em, m, rows));
-    for (const [index, given] of rows.entries()) {
-      busy.at = { in: "rows", index };
-      const as = this.insertedAs(m, given);
-      const repo = em.getRepository(as.target);
-      // the other types' columns are empty for this one
-      const row = as === m ? given : Object.fromEntries(Object.entries(given).filter(([k, v]) => {
-        if (as.columns.some((c) => c.databaseName === k)) return true;
-        if (v !== null && v !== undefined && v !== "") throw new StudioError(`${k} is not a column of ${as.name}`);
-        return false;
-      }));
-      // "" means "empty string" for text columns (as in Prisma Studio) and "not set" for everything else
-      const clean = Object.fromEntries(
-        Object.entries(row).filter(([k, v]) => v !== undefined && (v !== "" || columnType(this.column(m, k)).group === "string")),
-      );
-      await this.makeKeys(em, as, clean);
-      // also finds a key given twice in `rows`
-      if (check && (await this.keyTaken(em, m, clean))) {
-        taken.push(this.pkOnly(m, clean));
-        continue;
+    // Rows that need nothing of their own go together: each statement is a way to the database and back
+    // A key that an import has twice: the second row changes the first
+    const twice = () => new Set(rows.map((r) => this.alike(m.primaryColumns.map((c) => r[c.databaseName])))).size < rows.length;
+    const together = !check && rows.length > 1 && !m.treeType && this.tellsKeys(m, rows) && !(existing === "update" && twice());
+    const keyOf = (row: Record<string, unknown>, saved: ObjectLiteral) =>
+      Object.fromEntries(m.primaryColumns.map((c) => [c.databaseName, this.otherClock(c) && c.databaseName in row ? row[c.databaseName] : c.getEntityValue(saved)]));
+    let batch: { index: number; row: Record<string, unknown>; entity: ObjectLiteral }[] = [];
+    const flush = async () => {
+      const sent = batch;
+      batch = [];
+      const repo = em.getRepository(m.target);
+      if (sent.length > 1) {
+        const keys = await this.inOne(em, async () => {
+          const saved = await repo.save(sent.map((b) => repo.create(b.entity)));
+          const all = sent.map((b, i) => keyOf(b.row, saved[i]));
+          // a trigger that leaves a row out leaves the last ones without a key
+          if (all.some((k) => Object.values(k).some((v) => v === null || v === undefined))) throw new Error("fewer rows than sent");
+          return all;
+        });
+        if (keys) return void out.push(...keys);
+        // one by one, to find the row that can't be saved
       }
-      const entity = this.toEntity(as, clean, true);
-      const exact = this.exactlySaved(as, clean);
-      const rounded = exact.some((e) => e.column.isPrimary) || m.primaryColumns.some((c) => (this.exactDecimal(c) || this.bigInteger(c) || (SQLITE.test(String(this.dataSource.options.type)) && columnType(c).group === "numeric")) && !fitsNumber(String(clean[c.databaseName])));
-      const misread = as.columns.some((c) => c.databaseName in clean && ((c.isPrimary && this.millisecond(c, new Date(0)) !== undefined) || (columnType(c).name === "date" && (c.utc || this.driverOffset() !== null)) || (columnType(c).name === "time" && this.dataSource.options.type === "mssql")
-        || this.spatial(c) !== undefined || (c.type === Number && !c.isPrimary && SQLITE.test(String(this.dataSource.options.type))))); // 19.99 read as 19: see hydrated()
-      if (existing === "update" && (rounded || misread) && (await this.keyTaken(em, m, clean))) {
-        // save() would look for the rounded key, or compare with another day than the row has, or leave out a time's fraction
-        const key = this.pkOnly(m, clean);
-        await this.updateRows(em, m, [{ row: key, changes: Object.fromEntries(Object.entries(clean).filter(([k]) => !(k in key))) }], {});
-        out.push(key);
-        continue;
+      for (const b of sent) {
+        busy.at = { in: "rows", index: b.index };
+        out.push(keyOf(b.row, await repo.save(repo.create(b.entity))));
       }
-      const params: ObjectLiteral = Object.assign({}, ...exact.map((e) => e.params));
-      const junction = m.tableType === "junction";
-      for (const e of exact) this.setValue(entity, e.column, junction ? () => e.sql : e.near);
-      // A many-to-many junction's columns are virtual relation columns, which repo.create()
-      // drops, so the row would be inserted as NULLs; insert its values as they are.
-      const saved = junction ? (await em.createQueryBuilder().insert().into(m.target).values(entity).setParameters(params).execute(), entity) : await repo.save(repo.create(entity));
-      const pkRow: Record<string, unknown> = {};
-      for (const c of m.primaryColumns) {
-        pkRow[c.databaseName] = this.otherClock(c) && c.databaseName in clean ? clean[c.databaseName] : c.getEntityValue(saved);
+    };
+    try {
+      for (const [index, given] of rows.entries()) {
+        busy.at = { in: "rows", index };
+        const as = this.insertedAs(m, given);
+        const repo = em.getRepository(as.target);
+        // the other types' columns are empty for this one
+        const row = as === m ? given : Object.fromEntries(Object.entries(given).filter(([k, v]) => {
+          if (as.columns.some((c) => c.databaseName === k)) return true;
+          if (v !== null && v !== undefined && v !== "") throw new StudioError(`${k} is not a column of ${as.name}`);
+          return false;
+        }));
+        // "" means "empty string" for text columns (as in Prisma Studio) and "not set" for everything else
+        const clean = Object.fromEntries(
+          Object.entries(row).filter(([k, v]) => v !== undefined && (v !== "" || columnType(this.column(m, k)).group === "string")),
+        );
+        await this.makeKeys(em, as, clean);
+        // also finds a key given twice in `rows`
+        if (check && (await this.keyTaken(em, m, clean))) {
+          taken.push(this.pkOnly(m, clean));
+          continue;
+        }
+        const entity = this.toEntity(as, clean, true);
+        const exact = this.exactlySaved(as, clean);
+        const rounded = exact.some((e) => e.column.isPrimary) || m.primaryColumns.some((c) => (this.exactDecimal(c) || this.bigInteger(c) || (SQLITE.test(String(this.dataSource.options.type)) && columnType(c).group === "numeric")) && !fitsNumber(String(clean[c.databaseName])));
+        const misread = as.columns.some((c) => c.databaseName in clean && ((c.isPrimary && this.millisecond(c, new Date(0)) !== undefined) || (columnType(c).name === "date" && (c.utc || this.driverOffset() !== null)) || (columnType(c).name === "time" && this.dataSource.options.type === "mssql")
+          || this.spatial(c) !== undefined || (c.type === Number && !c.isPrimary && SQLITE.test(String(this.dataSource.options.type))))); // 19.99 read as 19: see hydrated()
+        if (existing === "update" && (rounded || misread) && (await this.keyTaken(em, m, clean))) {
+          // save() would look for the rounded key, or compare with another day than the row has, or leave out a time's fraction
+          const key = this.pkOnly(m, clean);
+          await this.updateRows(em, m, [{ row: key, changes: Object.fromEntries(Object.entries(clean).filter(([k]) => !(k in key))) }], {});
+          out.push(key);
+          continue;
+        }
+        const params: ObjectLiteral = Object.assign({}, ...exact.map((e) => e.params));
+        const junction = m.tableType === "junction";
+        if (together && as === m && !junction && !exact.length && !(existing === "update" && (rounded || misread))) {
+          const columns = Object.keys(clean).sort().join();
+          if (batch.length && (batch.length >= Math.min(100, Math.floor(2000 / m.columns.length)) || Object.keys(batch[0].row).sort().join() !== columns)) await flush();
+          batch.push({ index, row: clean, entity });
+          continue;
+        }
+        await flush();
+        busy.at = { in: "rows", index };
+        for (const e of exact) this.setValue(entity, e.column, junction ? () => e.sql : e.near);
+        // A many-to-many junction's columns are virtual relation columns, which repo.create()
+        // drops, so the row would be inserted as NULLs; insert its values as they are.
+        const saved = junction ? (await em.createQueryBuilder().insert().into(m.target).values(entity).setParameters(params).execute(), entity) : await repo.save(repo.create(entity));
+        const pkRow: Record<string, unknown> = keyOf(clean, saved);
+        // by table name, so that this isn't one more version of the row
+        if (exact.length && !junction) {
+          // the row as it was just written, and no other of the same millisecond
+          const written = m.primaryColumns.some((c) => this.millisecond(c, new Date(0))) && m.primaryColumns.every((c) => c.databaseName in clean);
+          const by: [string, ObjectLiteral] | undefined = written
+            ? [m.primaryColumns.map((c, i) => `${this.esc(c.databaseName)} = :own${i}`).join(" AND "), Object.fromEntries(m.primaryColumns.map((c, i) => [`own${i}`, this.persist(c, this.coerce(c, pkRow[c.databaseName]))]))]
+            : undefined;
+          if (!written) await this.assertOneRow(em, m, pkRow);
+          await this.writeColumns(em, m, pkRow, exact.map((e) => ({ column: e.column, sql: e.sql })), params, by);
+        }
+        for (const { column: c } of exact) if (c.isPrimary) pkRow[c.databaseName] = clean[c.databaseName];
+        out.push(pkRow);
       }
-      // by table name, so that this isn't one more version of the row
-      if (exact.length && !junction) {
-        // the row as it was just written, and no other of the same millisecond
-        const written = m.primaryColumns.some((c) => this.millisecond(c, new Date(0))) && m.primaryColumns.every((c) => c.databaseName in clean);
-        const by: [string, ObjectLiteral] | undefined = written
-          ? [m.primaryColumns.map((c, i) => `${this.esc(c.databaseName)} = :own${i}`).join(" AND "), Object.fromEntries(m.primaryColumns.map((c, i) => [`own${i}`, this.persist(c, this.coerce(c, pkRow[c.databaseName]))]))]
-          : undefined;
-        if (!written) await this.assertOneRow(em, m, pkRow);
-        await this.writeColumns(em, m, pkRow, exact.map((e) => ({ column: e.column, sql: e.sql })), params, by);
-      }
-      for (const { column: c } of exact) if (c.isPrimary) pkRow[c.databaseName] = clean[c.databaseName];
-      out.push(pkRow);
+    } catch (e) {
+      // a row that is refused before it is sent: one of those that still wait may be wrong too, and comes first
+      const { at } = busy;
+      if (e instanceof StudioError) await flush();
+      busy.at = at;
+      throw e;
     }
+    await flush();
     busy.at = undefined;
     if (taken.length) throw new RowExists(m.name, taken);
     return this.readBack(em, m, out);
@@ -2748,9 +2866,10 @@ export class TypeormStudioAdapter {
     const repo = em.getRepository(m.target);
     const conflicts: string[] = [];
     await this.assertGeometry(em, m, updates.map((u) => u.changes));
-    for (const u of updates) {
-      if (!u.original || typeof u.original !== "object" || !Object.keys(u.changes).length) continue;
-      const now = await this.lockedRow(em, m, u.row);
+    const compared = updates.filter((u) => u.original && typeof u.original === "object" && Object.keys(u.changes).length);
+    const locked = await this.lockedRows(em, m, compared.map((u) => u.row));
+    for (const u of compared) {
+      const now = locked.get(u.row) ?? (await this.lockedRow(em, m, u.row));
       if (!now) throw new StudioError(`Row no longer exists in ${m.name}`);
       const changed = Object.keys(u.changes).filter((k) => k in u.original! && !sameSentValue(now[k], u.original![k]));
       if (changed.length) conflicts.push(`${describeKey(this.pkOnly(m, u.row))} (${changed.join(", ")})`);
@@ -2760,7 +2879,8 @@ export class TypeormStudioAdapter {
         `Not saved: ${conflicts.length === 1 ? "a row" : `${conflicts.length} rows`} of ${m.name} changed since you loaded ${conflicts.length === 1 ? "it" : "them"}: ${conflicts.join("; ")}.`,
       );
     }
-    for (const [index, u] of updates.entries()) {
+    const done = await this.updateAlike(em, m, updates, locked);
+    for (const [index, u] of done ? [] : updates.entries()) {
       busy.at = { in: "updates", index };
       if (!Object.keys(u.changes).length) continue;
       this.pkWhere(m, u.row); // says which key is missing
@@ -2824,6 +2944,16 @@ export class TypeormStudioAdapter {
       if (changed) conflicts.push(`${describeKey(this.pkOnly(m, row))}${changed}`);
     }
     if (conflicts.length) throw notDeleted(m.name, conflicts);
+    const [c] = m.primaryColumns;
+    const key = (row: Record<string, unknown>) => this.coerce(c, row[c.databaseName]);
+    // together where a key is a plain one: each statement is a way to the database and back
+    if (rows.length > 1 && BATCHES.test(this.dataSource.options.type) && m.primaryColumns.length === 1 && !this.millisecond(c, new Date(0)) && !this.singleFloat(c) && ["number", "string"].includes(typeof key(rows[0])) && rows.every((r) => typeof key(r) === typeof key(rows[0]) && key(r) !== "")) {
+      for (let i = 0; i < rows.length; i += 200) {
+        const res = await em.createQueryBuilder().delete().from(m.target).where(`${this.esc(c.databaseName)} IN (:...pks)`, { pks: rows.slice(i, i + 200).map((r) => this.persist(c, key(r))) }).execute();
+        affected += res.affected ?? 0;
+      }
+      return affected;
+    }
     for (const row of rows) {
       this.pkWhere(m, row); // says which key is missing
       await this.assertOneRow(em, m, row);
