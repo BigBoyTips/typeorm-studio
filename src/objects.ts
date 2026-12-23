@@ -1347,7 +1347,7 @@ export async function callDbObject(ds: DataSource, type: DbObjectType, id: strin
 function checkArguments(o: DbObjectDetails, args: DbObjectArgument[]) {
   const type = o.type;
   if (!Array.isArray(args) || args.length !== o.parameters.length) {
-    throw new StudioError(`Expected ${o.parameters.length} arguments. If the ${label(type)} changed, reload it.`);
+    throw new StudioError(`Expected ${o.parameters.length} argument${o.parameters.length === 1 ? "" : "s"}. If the ${label(type)} changed, reload it.`);
   }
   o.parameters.forEach((p, i) => {
     const arg = args[i] as { value?: unknown; useDefault?: unknown } | null;

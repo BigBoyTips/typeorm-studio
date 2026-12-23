@@ -59,7 +59,7 @@ test("a TypeScript data source of an ES module project loads, with its entity gl
     const script = `process.argv.splice(1, 1, ${JSON.stringify(CLI)}); const log = console.log; console.log = (...a) => { log(...a); process.exit(); }; require(${JSON.stringify(CLI)});`;
     const load = (f) => spawnSync(process.execPath, ["-e", script, "-", "-d", f, "--no-token", "-p", "0"], { cwd: dir, encoding: "utf8", timeout: 30000 }); // tsx reads the tsconfig.json there
     const r = load(file);
-    assert.match(r.stdout, /is up on http.*\(1 entities, better-sqlite3\)/, r.stderr);
+    assert.match(r.stdout, /is up on http.*\(1 entity, better-sqlite3\)/, r.stderr);
     assert.match(load(path.join(dir, "wrong.ts")).stderr, /Could not load .*wrong\.ts: no luck/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -85,7 +85,7 @@ test("a data source that its file initializes itself, a promise of one, and a mo
     ];
     for (const file of files) {
       const r = load(file);
-      assert.match(r.stdout, /is up on http.*\(1 entities, better-sqlite3\)/, `${file}: ${r.stderr}`);
+      assert.match(r.stdout, /is up on http.*\(1 entity, better-sqlite3\)/, `${file}: ${r.stderr}`);
     }
     const failed = load(put("fails.js", `module.exports = Promise.reject(new Error("the vault is closed"));\n`));
     assert.match(failed.stderr, /^Could not load .*fails\.js: the vault is closed$/m);

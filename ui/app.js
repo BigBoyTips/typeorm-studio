@@ -1243,7 +1243,7 @@
     $("#infinite").checked = inf;
     const shown = S.rows.length;
     syncDeletedButton();
-    $("#row-count").textContent = S.total ? (inf ? `${shown.toLocaleString()} of ${S.total.toLocaleString()} rows` : `${(S.page * S.size + 1).toLocaleString()}–${(S.page * S.size + shown).toLocaleString()} of ${S.total.toLocaleString()} rows`) : "";
+    $("#row-count").textContent = S.total === 1 && shown === 1 ? "1 row" : S.total ? (inf ? `${shown.toLocaleString()} of ${S.total.toLocaleString()} rows` : `${(S.page * S.size + 1).toLocaleString()}–${(S.page * S.size + shown).toLocaleString()} of ${S.total.toLocaleString()} rows`) : "";
   }
 
   function colWidth(gc) {
@@ -2996,7 +2996,7 @@
     const show = (v, c) => (v === null || v === undefined ? el("span", { class: "cmp-null", text: "NULL" }) : masked(c, v) ? maskNote() : el("span", { class: "cmp-val", text: c.group === "datetime" && c.type !== "date" && !Number.isNaN(new Date(v).getTime()) ? localStamp(new Date(v)) : asText(v, c) }));
     const toggle = el("input", { type: "checkbox", id: "compare-only", checked: onlyDiff, onchange: (e) => { store.set("compare-only-diff", e.target.checked); openCompare(e.target.checked); } });
     pop.replaceChildren(el("div", { class: "pv-body compare", role: "dialog", "aria-label": "Compare two rows" },
-      el("div", { class: "imp-head" }, `${titleOf(t)}: `, el("span", { class: "muted", id: "compare-summary", text: diffs.length ? `${plural(diffs.length, "column")} differ` : "the rows are the same" })),
+      el("div", { class: "imp-head" }, `${titleOf(t)}: `, el("span", { class: "muted", id: "compare-summary", text: diffs.length ? `${plural(diffs.length, "column")} ${diffs.length === 1 ? "differs" : "differ"}` : "the rows are the same" })),
       el("label", { class: "check" }, toggle, " Only the columns that differ"),
       el("div", { class: "cmp-wrap" }, el("table", { class: "cmp", id: "compare-table" },
         el("thead", {}, el("tr", {}, el("th", { text: "column" }), el("th", { title: label(a), text: label(a) }), el("th", { title: label(b), text: label(b) }))),

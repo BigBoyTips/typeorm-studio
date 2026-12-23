@@ -397,7 +397,7 @@ async function main() {
   const host = args.host.includes(":") ? `[${args.host}]` : args.host;
   const query = token ? `?token=${token}` : "";
   console.log(
-    `TypeORM Studio is up on http://${host}:${port}/${query}  (${ds.entityMetadatas.length} entities, ${ds.options.type}${args.readOnly ? ", read-only" : ""})`,
+    `TypeORM Studio is up on http://${host}:${port}/${query}  (${ds.entityMetadatas.length} ${ds.entityMetadatas.length === 1 ? "entity" : "entities"}, ${ds.options.type}${args.readOnly ? ", read-only" : ""})`,
   );
   const made = newFiles.get(ds);
   if (made) console.warn(`Warning: there was no database file ${made}, so SQLite made an empty one. A relative path starts from the current directory (${process.cwd()}).`);

@@ -33,7 +33,8 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   const colIndex = async (name) => (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.querySelector(".name")?.textContent))).indexOf(name) - 1;
   // rows in the page: the grid holds only those in view (plus a margin), between two spacer rows
   const rowCount = () => page.locator("#grid tbody tr[data-r]").count();
-  const counter = () => page.textContent("#row-count");
+  // a single row is said as "1 row": as the others here, so the steps can read any count in one way
+  const counter = async () => (await page.textContent("#row-count")).replace(/^1 row$/, "1–1 of 1 rows");
   // a table's link in the sidebar, by its exact name (the link also shows the row count)
   const tableLink = (re) => page.locator("#tables a", { has: page.locator(".t-name", { hasText: re }) });
   const openView = async (view) => { await page.click("#more-btn"); await page.click(`#menu [data-view="${view}"]`); };
@@ -1336,12 +1337,12 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     const [tab] = await Promise.all([page.context().waitForEvent("page"), fk.click({ modifiers: ["ControlOrMeta"] })]);
     await tab.waitForSelector("#grid tbody tr[data-r]");
     await tab.waitForTimeout(600);
-    assert(/table=user/.test(tab.url()) && /of 1 rows?/.test(await tab.textContent("#row-count")), "new tab: " + tab.url());
+    assert(/table=user/.test(tab.url()) && (await tab.textContent("#row-count")) === "1 row", "new tab: " + tab.url());
     await tab.close();
     assert(/table=post/.test(page.url()), "this tab stays: " + page.url());
     await fk.click();
     await settle(600);
-    assert(/table=user/.test(page.url()) && /of 1 rows/.test(await counter()), page.url());
+    assert(/table=user/.test(page.url()) && (await page.textContent("#row-count")) === "1 row", page.url());
     const postsCol = (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.textContent.trim()))).findIndex((x) => x === "posts") - 1;
     await cell(0, postsCol).locator(".go").click();
     await settle(600);
@@ -1446,7 +1447,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/table=post/.test(page.url()), "the click only focused the cell");
     await page.keyboard.press("ControlOrMeta+Enter");
     await settle(600);
-    assert(/table=user/.test(page.url()) && /of 1 rows/.test(await counter()), "followed the FK: " + page.url());
+    assert(/table=user/.test(page.url()) && (await page.textContent("#row-count")) === "1 row", "followed the FK: " + page.url());
     assert((await cell(0, await colIndex("id")).textContent()).trim() === author, "the referenced user");
     await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     const postsCol = (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.textContent.trim()))).findIndex((x) => x === "posts") - 1;
