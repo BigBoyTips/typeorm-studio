@@ -5137,3 +5137,32 @@ test("CockroachDB: only a script that leaves a transaction open is said to", asy
     assert.ok(rolledBack);
   }
 });
+
+test("PostgreSQL: a script leaves nothing on its connection, which a pooler may hand to the application", { skip: DB !== "postgres" }, async () => {
+  const { Client } = require("pg");
+  const { end } = Client.prototype;
+  const state = "SELECT current_user::text AS who, current_setting('search_path') AS path, current_setting('statement_timeout') AS time, (SELECT count(*)::int FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()) AS locks, to_regclass('pg_temp.studio_left')::text AS temp";
+  const [clean] = await ds.query(state);
+  const left = [];
+  Client.prototype.end = async function (...args) {
+    if (!this.asked) {
+      this.asked = true; // the pool ends it once more
+      left.push((await this.query(state)).rows[0]);
+    }
+    return end.apply(this, args);
+  };
+  try {
+    const run = createStudioDispatcher(ds);
+    for (const sql of [
+      "SET ROLE pg_monitor; SET search_path TO nowhere; SET statement_timeout = '7s'; SELECT pg_advisory_lock(4212)",
+      "CREATE TEMP TABLE studio_left (id int); SET ROLE pg_monitor; SELECT nope",
+      "BEGIN; SET SESSION AUTHORIZATION pg_monitor; SELECT nope",
+    ]) {
+      const r = await run({ procedure: "raw", sql });
+      assert.ok(r.ok, r.error?.message);
+    }
+    assert.deepEqual(left, [clean, clean, clean]);
+  } finally {
+    Client.prototype.end = end;
+  }
+});

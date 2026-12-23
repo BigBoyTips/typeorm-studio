@@ -673,6 +673,9 @@ All notable changes to this project are listed here. The format follows
 - CockroachDB: the SQL editor said "The script left a transaction open, so Studio rolled it back" after every script,
   also when it had left none and all of its changes were stored. Tables and columns named `family` or `none`, reserved
   words there, are written in quotes.
+- **PostgreSQL behind PgBouncer, Supabase's or Neon's pooler** (in transaction mode): what a script in the SQL editor
+  set for its session, such as `SET ROLE` or `SET search_path`, its temporary tables and its advisory locks stayed on
+  the pooler's connection, and the application's queries met them there. They are now undone when the script ends.
 
 ## [2.2.2] - 2026-12-20
 
