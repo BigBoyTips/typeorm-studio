@@ -574,6 +574,8 @@ All notable changes to this project are listed here. The format follows
   as `0-43-03-15`. It can be filtered by, typed, imported and undone, which was refused.
 - **Running a routine takes the values that the database takes**: `infinity`, `NaN`, `now` and dates BC on PostgreSQL, and
   0000-00-00 on MySQL. The Run button stayed disabled.
+- **Tables whose entity has a `@VirtualColumn` can be opened.** Studio looked for the column in the table and showed only an
+  error. It now runs the column's query as TypeORM does: the value can be filtered, sorted, exported and joined, not edited.
 
 ## [2.2.2] - 2026-12-20
 

@@ -236,6 +236,11 @@ interface ColumnRef {
  * generated alias (`j0`, `j1`, …), whether a displayed column, a filter or a sort
  * order asked for it. Every name is checked against entity metadata.
  */
+/** A column in SQL. One of @VirtualColumn isn't in the table: the entity has a query for its value. */
+function columnRef(c: ColumnMetadata, alias: string, esc: (name: string) => string): string {
+  return c.isVirtualProperty && c.query ? `(${c.query(esc(alias))})` : `${esc(alias)}.${esc(c.databaseName)}`;
+}
+
 class JoinPlan {
   readonly joins: { path: string; alias: string; meta: EntityMetadata; on: string }[] = [];
   private readonly byPath = new Map<string, { alias: string; meta: EntityMetadata }>();
@@ -250,7 +255,7 @@ class JoinPlan {
   /** Resolve a column name or a `relation.column` path. Throws for anything unknown. */
   resolve(name: string): ColumnRef {
     const own = this.root.findColumnWithDatabaseName(name);
-    if (own) return { col: own, ref: `${this.esc(this.rootAlias)}.${this.esc(own.databaseName)}` };
+    if (own) return { col: own, ref: this.rootAlias === ALIAS ? columnRef(own, ALIAS, this.esc) : `${this.esc(this.rootAlias)}.${this.esc(own.databaseName)}` };
     const parts = this.follow(this.root, String(name)) ?? String(name).split(".");
     if (parts.length < 2) throw new StudioError(`Unknown column "${name}" on ${this.root.name}`);
     if (parts.length - 1 > MAX_JOIN_DEPTH) throw new StudioError(`"${name}" crosses more than ${MAX_JOIN_DEPTH} relations`);
@@ -258,7 +263,7 @@ class JoinPlan {
     const { alias, meta } = this.join(parts);
     const col = meta.findColumnWithDatabaseName(column);
     if (!col) throw new StudioError(`Unknown column "${column}" on ${meta.name} (in "${name}")`);
-    return { col, ref: `${this.esc(alias)}.${this.esc(col.databaseName)}` };
+    return { col, ref: columnRef(col, alias, this.esc) };
   }
 
   /**
@@ -739,8 +744,8 @@ export class TypeormStudioAdapter {
     return this.dataSource.driver.escape(name);
   }
 
-  private ref(column: string) {
-    return `${this.esc(ALIAS)}.${this.esc(column)}`;
+  private ref(c: ColumnMetadata) {
+    return columnRef(c, ALIAS, (n) => this.esc(n));
   }
 
   /**
@@ -750,8 +755,10 @@ export class TypeormStudioAdapter {
   async columnStats(d: { table: string; column: string; filter?: FilterGroup; search?: string; withDeleted?: boolean }): Promise<ColumnStats> {
     const m = this.meta(d.table);
     const col = this.column(m, d.column);
+    // SQL Server can't count or group by a query
+    if (col.isVirtualProperty) throw new StudioError(`${col.propertyPath} is not in the table: a query of the entity reads it for each row, so there are no statistics on it`);
     const { group } = columnType(col);
-    const ref = this.ref(col.databaseName);
+    const ref = this.ref(col);
     const scoped = (runner?: QueryRunner) => {
       const counter = { n: 0 };
       const plan = new JoinPlan(m, (n) => this.esc(n));
@@ -814,7 +821,7 @@ export class TypeormStudioAdapter {
   private baseSelect(m: EntityMetadata, start: SelectQueryBuilder<ObjectLiteral> = this.reader(), read: (c: ColumnMetadata, ref: string) => string = (c, ref) => this.readAs(c, ref)): SelectQueryBuilder<ObjectLiteral> {
     const qb = start.from(m.target, ALIAS).cache(false);
     m.columns.forEach((c, i) => {
-      const sel = read(c, this.ref(c.databaseName));
+      const sel = read(c, this.ref(c));
       if (i === 0) qb.select(sel, c.databaseName);
       else qb.addSelect(sel, c.databaseName);
     });
@@ -1191,7 +1198,7 @@ export class TypeormStudioAdapter {
   /** What the changed columns of each row hold now, where that has more digits than are shown: undoing an edit puts them back. */
   private async formerMoments(em: EntityManager, m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>): Promise<Record<string, string>[] | undefined> {
     const t = this.dataSource.options.type;
-    const finer = t === "oracle" || SQLITE.test(t) ? [] : m.columns.filter((c) => !c.transformer && this.millisecond(c, new Date(0)) && updates.some((u) => c.databaseName in u.changes));
+    const finer = t === "oracle" || SQLITE.test(t) ? [] : m.columns.filter((c) => !c.transformer && !c.isVirtualProperty && this.millisecond(c, new Date(0)) && updates.some((u) => c.databaseName in u.changes));
     if (!finer.length) return undefined;
     const digits = (ref: string) => (t === "mssql" ? `DATEPART(ns, ${ref})` : /mysql|mariadb/.test(t) ? `DATE_FORMAT(${ref}, '%f')` : `CAST(EXTRACT(microseconds FROM ${ref}) AS bigint) % 1000000`);
     const out: Record<string, string>[] = [];
@@ -1239,6 +1246,7 @@ export class TypeormStudioAdapter {
 
   /** A column as Studio reads it. Everything but geometry and SQLite's big integers comes as it is. */
   private readAs(c: ColumnMetadata, ref: string): string {
+    if (c.isVirtualProperty) return ref; // its query may be slow: not twice
     if (this.nativeArray(c)) return `CAST(${ref} AS text)`;
     if (this.jsonText(c)) return columnType(c).name === "simple-json" ? ref : this.textCast(ref);
     if (this.exactDecimal(c)) return this.decimalText(c, ref);
@@ -1308,6 +1316,7 @@ export class TypeormStudioAdapter {
     const needle = term.trim();
     if (needle.length < 1) return;
     const searchable = (c: ColumnMetadata) => {
+      if (c.isVirtualProperty) return false; // that would run its query for every row of the table
       const g = columnType(c).group;
       return g === "string" || g === "enum" || (g === "numeric" && /^-?\d+(\.\d+)?$/.test(needle)) || g === "json";
     };
@@ -1430,7 +1439,7 @@ export class TypeormStudioAdapter {
       // Stable pagination: primary keys break ties (and are the order when there is no sort),
       // so rows with equal sort values are never repeated or skipped between pages.
       const sorted = new Set((d.sortOrder ?? []).map((x) => x.column));
-      for (const pk of m.primaryColumns) if (!sorted.has(pk.databaseName)) terms.push({ ref: this.ref(pk.databaseName), dir: "ASC" });
+      for (const pk of m.primaryColumns) if (!sorted.has(pk.databaseName)) terms.push({ ref: this.ref(pk), dir: "ASC" });
       return terms;
     };
 
@@ -2041,7 +2050,7 @@ export class TypeormStudioAdapter {
         const any = rows.slice(from, from + 200).map((row, r) => `(${joins.map((c, i) => {
           const [column, source] = on(c);
           params[`v${r}_${i}`] = this.persist(column, this.coerce(column, row[source.databaseName]));
-          return `${this.ref(column.databaseName)} = :v${r}_${i}`;
+          return `${this.ref(column)} = :v${r}_${i}`;
         }).join(" AND ")})`).join(" OR ");
         for (const raw of await this.baseSelect(m, em.createQueryBuilder()).withDeleted().andWhere(`(${any})`, params).getRawMany()) found.push(this.hydrate(m, raw));
       }
@@ -2076,7 +2085,7 @@ export class TypeormStudioAdapter {
     const now = await this.lockedRow(em, m, before);
     if (!now || joins.every((c) => String(now[c.databaseName]) === String(before[c.databaseName]))) return;
     const qb = this.baseSelect(m, em.createQueryBuilder()).withDeleted();
-    joins.forEach((c, i) => qb.andWhere(`${this.ref(c.referencedColumn!.databaseName)} = :up${i}`, { [`up${i}`]: this.persist(c.referencedColumn!, this.coerce(c, now[c.databaseName])) }));
+    joins.forEach((c, i) => qb.andWhere(`${this.ref(c.referencedColumn!)} = :up${i}`, { [`up${i}`]: this.persist(c.referencedColumn!, this.coerce(c, now[c.databaseName])) }));
     const parent = await qb.getRawOne<Record<string, unknown>>();
     const [from, to, end] = [Number(now[lft.databaseName]), Number(now[rgt.databaseName]), Number(parent?.[rgt.databaseName])];
     if (![from, to, end].every(Number.isSafeInteger)) throw new StudioError(`${describeKey(this.pkOnly(m, before))} or its new parent has no place in the tree`);
@@ -2101,7 +2110,7 @@ export class TypeormStudioAdapter {
       if (seen.has(at)) return; // a loop that is there already
       seen.add(at);
       const qb = this.baseSelect(m, em.createQueryBuilder()).withDeleted();
-      joins.forEach((c, i) => qb.andWhere(`${this.ref(c.referencedColumn!.databaseName)} = :up${i}`, { [`up${i}`]: this.persist(c.referencedColumn!, this.coerce(c, up![c.databaseName])) }));
+      joins.forEach((c, i) => qb.andWhere(`${this.ref(c.referencedColumn!)} = :up${i}`, { [`up${i}`]: this.persist(c.referencedColumn!, this.coerce(c, up![c.databaseName])) }));
       up = JSON.parse(JSON.stringify(this.hydrate(m, await qb.getRawOne()) ?? null, jsonReplacer)) ?? undefined;
     }
   }
@@ -2130,7 +2139,7 @@ export class TypeormStudioAdapter {
    * The condition that finds a row by its primary key. TypeORM's own compares a SQL Server datetime2
    * with a datetime, which is never equal, so update() and delete() would do nothing without a word.
    */
-  private keyCondition(m: EntityMetadata, row: Record<string, unknown>, ref = (c: ColumnMetadata) => this.ref(c.databaseName)): [string, ObjectLiteral] {
+  private keyCondition(m: EntityMetadata, row: Record<string, unknown>, ref = (c: ColumnMetadata) => this.ref(c)): [string, ObjectLiteral] {
     const params: ObjectLiteral = {};
     const moments = this.exactMoments(m, this.pkOnly(m, row), "pkmoment");
     const parts = m.primaryColumns.map((c, i) => {
@@ -2226,7 +2235,7 @@ export class TypeormStudioAdapter {
     if (alike.size < keys.length) return false;
     for (let i = 0; i < keys.length; i += 500) {
       const pks = keys.slice(i, i + 500).map((k) => this.persist(c, k));
-      const qb = em.createQueryBuilder().select("1", "taken").from(m.target, ALIAS).withDeleted().cache(false).where(`${this.ref(c.databaseName)} IN (:...pks)`, { pks }).limit(1);
+      const qb = em.createQueryBuilder().select("1", "taken").from(m.target, ALIAS).withDeleted().cache(false).where(`${this.ref(c)} IN (:...pks)`, { pks }).limit(1);
       if ((await qb.getRawOne()) !== undefined) return false;
     }
     return true;
@@ -2246,7 +2255,7 @@ export class TypeormStudioAdapter {
       // several at once where a key has one spelling; the others are read by themselves below
       const plain = keys.map((k) => this.coerce(c, k[c.databaseName])).filter((v) => typeof v === "number" || typeof v === "string" || typeof v === "bigint");
       for (let i = 0; i < plain.length; i += 500) {
-        const qb = read().andWhere(`${this.ref(c.databaseName)} IN (:...pks)`, { pks: plain.slice(i, i + 500).map((v) => this.persist(c, v)) });
+        const qb = read().andWhere(`${this.ref(c)} IN (:...pks)`, { pks: plain.slice(i, i + 500).map((v) => this.persist(c, v)) });
         for (const raw of await qb.getRawMany()) {
           const row = this.hydrate(m, raw);
           found.set(text(row), row);
@@ -2552,7 +2561,7 @@ export class TypeormStudioAdapter {
       const qb = this.baseSelect(m, undefined, (c, ref) => this.exactText(c, ref, single)).withDeleted();
       if (single) {
         const c = m.primaryColumns[0];
-        qb.where(`${this.ref(c.databaseName)} IN (:...pks)`, { pks: batch.map((r) => this.persist(c, this.coerce(c, r[c.databaseName]))) });
+        qb.where(`${this.ref(c)} IN (:...pks)`, { pks: batch.map((r) => this.persist(c, this.coerce(c, r[c.databaseName]))) });
       } else {
         await this.assertOneRow(this.dataSource, m, batch[0]);
         qb.where(...this.keyCondition(m, batch[0]));
@@ -2914,7 +2923,7 @@ export class TypeormStudioAdapter {
                 : "standard";
     const namespace: Record<string, string[]> = {};
     for (const m of this.dataSource.entityMetadatas) {
-      namespace[m.tablePath] = m.columns.map((c) => c.databaseName);
+      namespace[m.tablePath] = m.columns.filter((c) => !c.isVirtualProperty).map((c) => c.databaseName);
     }
     return { dialect, namespace, entities: Object.fromEntries(this.dataSource.entityMetadatas.map((m) => [this.ids.of(m), m.tablePath])) };
   }

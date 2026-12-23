@@ -4199,3 +4199,60 @@ test("PostgreSQL's dates before the year 1 and after 9999 are shown, found and u
     await own.destroy();
   }
 });
+
+test("a @VirtualColumn, which the entity has a query for, is shown, filtered, sorted and exported like the others", async () => {
+  const q = (n) => own.driver.escape(n);
+  const own = new DataSource({
+    ...CONNECTIONS[DB],
+    entities: [
+      new EntitySchema({
+        name: "StudioTeam", tableName: "studio_team",
+        columns: {
+          id: { type: Number, primary: true }, name: { type: String },
+          size: { type: Number, virtualProperty: true, query: (alias) => `SELECT COUNT(*) FROM ${q("studio_player")} ${q("p")} WHERE ${q("p")}.${q("teamId")} = ${alias}.${q("id")}` },
+        },
+      }),
+      new EntitySchema({ name: "StudioPlayer", tableName: "studio_player", columns: { id: { type: Number, primary: true }, name: { type: String } }, relations: { team: { type: "many-to-one", target: "StudioTeam", nullable: true } } }),
+    ],
+    synchronize: true,
+  });
+  await own.initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const ok = async (request) => {
+      const r = await run(request);
+      assert.equal(r.ok, true, `${request.procedure}: ${r.error?.message}`);
+      return r.result;
+    };
+    const added = await ok({ procedure: "insert", table: "StudioTeam", rows: [{ id: 1, name: "Red" }, { id: 2, name: "Blue" }, { id: 3, name: "Green" }] });
+    assert.deepEqual(added.rows.map((r) => Number(r.size)), [0, 0, 0]);
+    await ok({ procedure: "insert", table: "StudioPlayer", rows: [{ id: 1, name: "Ann", teamId: 2 }, { id: 2, name: "Bob", teamId: 2 }, { id: 3, name: "Cy", teamId: 1 }] });
+
+    const column = (await ok({ procedure: "introspect" })).tables.find((t) => t.id === "StudioTeam").columns.find((c) => c.name === "size");
+    assert.deepEqual([column.isInsertable, column.isUpdatable], [false, false]);
+    const query = (more = {}) => ok({ procedure: "query", table: "StudioTeam", pageIndex: 0, pageSize: 2, sortOrder: [{ column: "size", direction: "desc" }], ...more });
+    const filter = (column, operator, value) => ({ kind: "FilterGroup", id: "g", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column, operator, value, after: "and" }] });
+    assert.deepEqual((await query()).rows.map((r) => [r.name, r.size]), [["Blue", 2], ["Red", 1]]);
+    assert.deepEqual((await query({ filter: filter("size", "=", 0) })).rows.map((r) => r.name), ["Green"]);
+    assert.equal((await query({ filter: filter("size", ">=", 1) })).filteredRowCount, 2);
+    assert.deepEqual((await query({ search: "0" })).rows, []); // the search doesn't run the query for every row
+    assert.match((await ok({ procedure: "view-sql", table: "StudioTeam", pageIndex: 0, pageSize: 2, sortOrder: [] })).sql, /COUNT\(\*\)/);
+
+    // of a related row
+    const players = await ok({ procedure: "query", table: "StudioPlayer", pageIndex: 0, pageSize: 9, sortOrder: [{ column: "team.size", direction: "asc" }, { column: "id", direction: "asc" }], joins: ["team.name", "team.size"], filter: filter("team.size", ">", 0) });
+    assert.deepEqual(players.rows.map((r) => [r.name, r["team.name"], Number(r["team.size"])]), [["Cy", "Red", 1], ["Ann", "Blue", 2], ["Bob", "Blue", 2]]);
+
+    const saved = await ok({ procedure: "save", table: "StudioTeam", updates: [{ row: { id: 2 }, changes: { name: "Navy" }, original: { name: "Blue" } }] });
+    assert.deepEqual([saved.updated[0].name, Number(saved.updated[0].size)], ["Navy", 2]);
+    assert.equal((await run({ procedure: "update", table: "StudioTeam", updates: [{ row: { id: 2 }, changes: { size: 5 } }] })).ok, false);
+    const file = await ok({ procedure: "export", table: "StudioTeam", sortOrder: [] });
+    assert.deepEqual(file.rows.map((r) => Number(r.size)), [1, 2, 0]);
+    assert.doesNotMatch((await ok({ procedure: "rows-sql", table: "StudioTeam", rows: [{ id: 1 }] })).sql, /size/);
+    assert.match((await run({ procedure: "column-stats", table: "StudioTeam", column: "size" })).error.message, /no statistics/);
+    assert.equal((await ok({ procedure: "delete", table: "StudioTeam", rows: [{ id: 3 }] })).affected, 1);
+    assert.deepEqual((await ok({ procedure: "sql-schema" })).namespace.studio_team, ["id", "name"]);
+  } finally {
+    for (const t of ["studio_player", "studio_team"]) await own.query(`DROP TABLE ${q(t)}`);
+    await own.destroy();
+  }
+});

@@ -437,7 +437,7 @@
   /** Why a column can't be written, or not always: the entity's `insert: false` and `update: false`, or a computed value. */
   const writeNote = (c) => (c.isUpdatable !== false && c.isInsertable !== false ? "" : c.isUpdatable !== false ? "can't be set in a new row" : c.isInsertable !== false ? "can't be changed once saved" : "can't be edited");
   /** What a draft row stores in a column that was left alone. */
-  const unsetText = (c) => (c.isGenerated || c.isManaged || c.defaultValue !== null ? "(default value)" : c.nullable ? "NULL" : c.group === "string" ? "(empty string)" : "(required)");
+  const unsetText = (c) => (c.isGenerated || c.isManaged || c.defaultValue !== null || c.isInsertable === false ? "(default value)" : c.nullable ? "NULL" : c.group === "string" ? "(empty string)" : "(required)");
   const hasDefault = (c) => c.defaultValue !== null || c.isGenerated || c.isManaged;
   const isRequired = (c) => !c.nullable && !hasDefault(c) && c.isInsertable !== false;
 
