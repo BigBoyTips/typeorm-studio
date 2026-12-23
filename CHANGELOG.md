@@ -692,6 +692,9 @@ All notable changes to this project are listed here. The format follows
   without a type of its own is told so, instead of the advice to set `emitDecoratorMetadata`, which `tsx` ignores.
 - **TiDB:** Explain works; it failed with a syntax error. Analyze shows all that the database measured, not only the names of
   the steps.
+- **YugabyteDB**, through PostgreSQL's driver: changing one column of a foreign key of two could empty the other one, as this
+  database makes `SET a = a` NULL. And a mistake in an edited materialized view lost the view, as a `DROP` isn't rolled
+  back there: the old version is put back now.
 
 ## [2.2.2] - 2026-12-20
 

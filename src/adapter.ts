@@ -2133,6 +2133,12 @@ export class TypeormStudioAdapter {
     return !c.isVirtual && !!c.relationMetadata && !!c.referencedColumn && typeof v === "object" && v !== null && !(v instanceof Date) && !(v instanceof Uint8Array);
   }
 
+  /** For SET: the value that the column has. YugabyteDB, through PostgreSQL's driver, makes `SET a = a` of one row NULL. */
+  private asItIs(c: ColumnMetadata): string {
+    const name = this.esc(c.databaseName);
+    return this.dataSource.options.type === "postgres" ? `COALESCE(${name}, ${name})` : name;
+  }
+
   /** As the column's setEntityValue(), which leaves out that the other entity's key may itself be embedded (`unit.key.code`). */
   private setValue(entity: ObjectLiteral, c: ColumnMetadata, v: unknown): void {
     const rel = c.isVirtual && !c.entityMetadata.isJunction && c.referencedColumn ? c.relationMetadata : undefined;
@@ -2174,7 +2180,7 @@ export class TypeormStudioAdapter {
         const name = `key${Object.keys(params).length}`;
         const changed = c.databaseName in changes;
         if (changed) params[name] = this.persist(c, this.coerce(c, changes[c.databaseName]));
-        this.setValue(key, c.referencedColumn!, () => (changed ? `:${name}` : this.esc(c.databaseName)));
+        this.setValue(key, c.referencedColumn!, () => (changed ? `:${name}` : this.asItIs(c)));
       }
       this.holder(set, rel)[rel.propertyName] = key;
     }

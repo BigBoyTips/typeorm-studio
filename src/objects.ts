@@ -440,7 +440,21 @@ function postgresReader(ds: DataSource): CatalogReader {
       const kind = o.type === "materialized-view" ? "MATERIALIZED VIEW" : o.type === "type" && o.detail === "domain" ? "DOMAIN" : o.type.toUpperCase();
       return `DROP ${kind} ${qualified(o)}${o.signature ?? ""}`;
     },
-    recreate: (_o, drop, create) => recreateInTransaction(ds, [drop, create]),
+    async recreate(o, drop, create, original) {
+      try {
+        await recreateInTransaction(ds, [drop, create]);
+      } catch (e) {
+        // YugabyteDB, through PostgreSQL's driver, commits a DROP by itself: put the old one back
+        const [there] = await query(`${queries[o.type]!.sql} AND ${queries[o.type]!.id} = $1`, [o.id]).catch(() => [{}]);
+        if (there) throw e;
+        await ds.query(original).catch((e2) => {
+          throw new StudioError(
+            `The ${o.type} was dropped, and neither the new nor the old version could be created. ${(e as Error).message} / ${(e2 as Error).message}\n\nThe old version, to create by hand:\n${original}`,
+          );
+        });
+        throw new StudioError(`${(e as Error).message} (the old version was restored)`, create);
+      }
+    },
   };
 }
 

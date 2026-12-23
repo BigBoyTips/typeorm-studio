@@ -2760,6 +2760,19 @@ test("database objects", async (t) => {
       assert.equal(await named("view", "top_view"), undefined);
     });
 
+    await t.test("PostgreSQL: a view that a failed edit has dropped is put back, where a DROP isn't rolled back", { skip: DB !== "postgres" }, async () => {
+      const before = await fresh("materialized-view", "book_totals");
+      const own = Object.getOwnPropertyDescriptor(ds, "transaction");
+      ds.transaction = (work) => work({ query: (...args) => ds.query(...args) }); // as YugabyteDB does
+      try {
+        await assert.rejects(save("materialized-view", before.edit.sql.replace(/\bAS\b/, "AS broken"), { id: before.id }), /the old version was restored/);
+        assert.equal((await fresh("materialized-view", "book_totals")).definition, before.definition);
+      } finally {
+        if (own) Object.defineProperty(ds, "transaction", own);
+        else delete ds.transaction;
+      }
+    });
+
     await t.test("SQLite: a view keeps its INSTEAD OF triggers", { skip: DB !== "sqlite" }, async () => {
       await ds.query("CREATE VIEW book_ids AS SELECT id FROM book");
       await ds.query("CREATE TRIGGER book_ids_del INSTEAD OF DELETE ON book_ids BEGIN SELECT 1; END");
@@ -3404,7 +3417,9 @@ for (const embedded of [true, false]) {
       columns: { id: { type: Number, primary: true }, qty: { type: Number, nullable: true } },
       relations: { unit: { type: "many-to-one", target: "StudioUnit", nullable: true, createForeignKeyConstraints: false } },
     });
-    const own = new DataSource({ ...CONNECTIONS[DB], entities: [Unit, Item], synchronize: true });
+    const asked = [];
+    const logger = Object.fromEntries(["logQuery", "logQueryError", "logQuerySlow", "logSchemaBuild", "logMigration", "log"].map((k) => [k, k === "logQuery" ? (sql) => asked.push(sql) : () => {}]));
+    const own = new DataSource({ ...CONNECTIONS[DB], entities: [Unit, Item], synchronize: true, logging: ["query"], logger });
     await own.initialize();
     try {
       const run = createStudioDispatcher(own);
@@ -3427,6 +3442,8 @@ for (const embedded of [true, false]) {
       assert.deepEqual(await change([undefined, "b"], { qty: "4" }), [1, "b"]);
       assert.deepEqual(await change(["0", undefined]), [0, "b"]);
       assert.deepEqual(await change([undefined, null]), [0, null], "the other half stays");
+      // YugabyteDB makes that NULL, where it is written as itself
+      if (DB === "postgres") assert.deepEqual(asked.filter((sql) => /^UPDATE/.test(sql) && /("\w+") = \1/.test(sql)), []);
       assert.deepEqual(await change([null, null]), [null, null]);
       const [after] = await ok({ procedure: "query", table: "StudioItem", pageIndex: 0, pageSize: 9, sortOrder: [{ column: "id", direction: "desc" }] });
       assert.equal(after.qty, 4);
