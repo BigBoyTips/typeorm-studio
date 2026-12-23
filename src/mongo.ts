@@ -1,4 +1,5 @@
 import type { DataSource, EntityMetadata, ObjectLiteral } from "typeorm";
+import { Budget } from "./raw-result";
 import type { ColumnMetadata } from "./adapter";
 import {
   describeKey,
@@ -7,6 +8,7 @@ import {
   FILTER_OPERATORS,
   parseBoolean,
   SEARCH_TIMEOUT_MESSAGE,
+  STATS_TIMEOUT_MESSAGE,
   SEARCH_TIMEOUT_MS,
   sameSentValue, sentBinary,
   StudioError,
@@ -20,12 +22,14 @@ import {
   RowExists,
   inTurns,
   pageOf,
+  sortTerms,
   changedColumns,
   notDeleted,
 } from "./adapter";
 import { connectionId } from "./connection-id";
 import { EntityIds } from "./entity-id";
 import { logStudioOperation } from "./insights";
+import { nameFailedRules } from "./mongo-validation";
 import { relativeDate, relativeDay } from "./relative-date";
 import { readMoment } from "./zone";
 import { EjsonLib, fromExtendedJson, toExtendedJson } from "./extended-json";
@@ -41,6 +45,7 @@ interface Cursor<T = Doc> {
   project(p: Doc): Cursor<T>;
   maxTimeMS(ms: number): Cursor<T>;
   toArray(): Promise<T[]>;
+  [Symbol.asyncIterator](): AsyncIterator<T>;
   close(): Promise<void>;
 }
 /** Runs one document's save, so that it can be put back if a later one fails. */
@@ -83,6 +88,17 @@ const DB_METHODS = new Set(["runCommand", "getCollectionNames", "getCollectionIn
 /** mongosh spellings that are other names for supported calls. */
 const COLLECTION_ALIASES: Record<string, string> = { count: "countDocuments", getIndexes: "indexes" };
 const MAX_RAW_ROWS = 1000;
+/** The documents of a cursor that fit in the budget. */
+async function keep(cursor: Cursor, budget: Budget): Promise<Doc[]> {
+  const kept: Doc[] = [];
+  for await (const doc of cursor) {
+    if (!budget.keeps(kept.length, doc)) break; // which closes the cursor
+    kept.push(doc);
+  }
+  return kept;
+}
+/** The server ended an operation that took longer than its maxTimeMS. */
+const isTooLong = (e: unknown) => (e as { codeName?: string }).codeName === "MaxTimeMSExpired" || (e as { code?: number }).code === 50;
 /** Server-side JavaScript is never accepted in filter-bar queries. */
 const FORBIDDEN_OPERATORS = new Set(["$where", "$function", "$accumulator"]);
 
@@ -175,6 +191,7 @@ export class MongoStudioAdapter {
       logStudioOperation(text, performance.now() - started, null);
       return out;
     } catch (e) {
+      nameFailedRules(e);
       logStudioOperation(text, performance.now() - started, (e as Error).message);
       throw e;
     }
@@ -546,7 +563,7 @@ export class MongoStudioAdapter {
 
   /* ---------- reading ---------- */
 
-  async query(d: QueryDetails, { limit }: { count?: boolean; limit?: number; whole?: boolean } = {}): Promise<QueryResult> {
+  async query(d: QueryDetails, { count = d.count !== false, limit, budget }: { count?: boolean; limit?: number; whole?: boolean; budget?: Budget } = {}): Promise<QueryResult> {
     if (d.joins?.length) throw new StudioError("Joined columns aren't available for MongoDB");
     const m = this.meta(d.table);
     const { pageSize, offset } = pageOf(d, limit);
@@ -560,7 +577,7 @@ export class MongoStudioAdapter {
     const filter: Doc = parts.length === 0 ? {} : parts.length === 1 ? parts[0] : { $and: parts };
 
     const sort: Doc = {};
-    for (const s of d.sortOrder ?? []) sort[this.column(m, s.column).databasePath] = s.direction === "desc" ? -1 : 1;
+    for (const s of sortTerms(d.sortOrder)) sort[this.column(m, s.column).databasePath] = s.direction === "desc" ? -1 : 1;
     // Stable pagination: fall back to the primary key (_id).
     for (const pk of m.primaryColumns) if (!(pk.databasePath in sort)) sort[pk.databasePath] = 1;
 
@@ -571,23 +588,34 @@ export class MongoStudioAdapter {
     const findText = `${name}.find(${shellStringify(filter)}).sort(${shellStringify(sort)}).skip(${offset}).limit(${pageSize})`;
     const countText = `${name}.countDocuments(${shellStringify(filter)})`;
     const started = Date.now();
+    // the server ends a count that takes longer than the page may wait for it
+    const within = search ? 0 : Math.min(Number(d.countWithin) || 0, 60_000);
+    let counting = false;
+    const counted = (): Promise<number> =>
+      this.track(countText, () => coll.countDocuments(filter, within > 0 ? { maxTimeMS: Math.ceil(within) } : limits)).catch((e) => {
+        if (!(within > 0) || !isTooLong(e)) throw e;
+        counting = true;
+        return -1;
+      });
     try {
-      const [docs, count] = await Promise.all([
-        this.track(findText, () =>
-          coll.find(filter, { sort, skip: offset, limit: pageSize, allowDiskUse: true, ...limits }).toArray(),
-        ),
-        this.track(countText, () => coll.countDocuments(filter, limits)),
+      if (d.rows === false) return { rows: [], filteredRowCount: await counted(), sql: countText, durationMs: Date.now() - started };
+      const [docs, total] = await Promise.all([
+        this.track(findText, async () => {
+          const cursor = coll.find(filter, { sort, skip: offset, limit: pageSize, allowDiskUse: true, ...limits });
+          return budget ? keep(cursor, budget) : cursor.toArray();
+        }),
+        count ? counted() : -1,
       ]);
       return {
         rows: await inTurns(docs, (doc) => this.hydrate(m, doc)),
-        filteredRowCount: count,
+        filteredRowCount: total,
+        ...(counting ? { counting: true as const } : {}),
         sql: findText,
         durationMs: Date.now() - started,
       };
     } catch (e) {
-      const err = e as Error & { codeName?: string; code?: number };
-      if (err.codeName === "MaxTimeMSExpired" || err.code === 50) throw new StudioError(SEARCH_TIMEOUT_MESSAGE, findText);
-      throw new StudioError(err.message, findText);
+      if (isTooLong(e)) throw new StudioError(SEARCH_TIMEOUT_MESSAGE, findText);
+      throw new StudioError((e as Error).message, findText);
     }
   }
 
@@ -616,25 +644,31 @@ export class MongoStudioAdapter {
       facets.distinct = [{ $match: present }, { $group: { _id: field } }, { $count: "n" }];
       facets.top = [{ $match: present }, { $group: { _id: field, n: { $sum: 1 } } }, { $sort: { n: -1, _id: 1 } }, { $limit: 10 }];
     }
-    const pipeline = [{ $match: match }, { $facet: facets }];
-    const text = `${shellCollection(m.tableName)}.aggregate(${shellStringify(pipeline)})`;
-    let out: Doc;
-    try {
-      [out] = (await this.track(text, () => this.collection(m).aggregate(pipeline, { maxTimeMS: SEARCH_TIMEOUT_MS, allowDiskUse: true }).toArray())) as Doc[];
-    } catch (e) {
-      const err = e as Error & { codeName?: string; code?: number };
-      if (err.codeName === "MaxTimeMSExpired" || err.code === 50) throw new StudioError(SEARCH_TIMEOUT_MESSAGE, text);
-      throw new StudioError(err.message, text);
-    }
+    const read = async (parts: Doc): Promise<Doc> => {
+      const pipeline = [{ $match: match }, { $facet: parts }];
+      const text = `${shellCollection(m.tableName)}.aggregate(${shellStringify(pipeline)})`;
+      try {
+        return ((await this.track(text, () => this.collection(m).aggregate(pipeline, { maxTimeMS: SEARCH_TIMEOUT_MS, allowDiskUse: true }).toArray())) as Doc[])[0];
+      } catch (e) {
+        throw new StudioError(isTooLong(e) ? STATS_TIMEOUT_MESSAGE : (e as Error).message, text);
+      }
+    };
+    let partial = false;
+    const out = await read(facets).catch((e) => {
+      if (!groupable || e.message !== STATS_TIMEOUT_MESSAGE) throw e;
+      partial = true;
+      return read({ summary: facets.summary });
+    });
     const s = ((out.summary as Doc[])[0] ?? {}) as Doc;
     const value = (v: unknown) => v ?? null;
     const rows = Number(s.rows ?? 0);
     return {
       rows,
       nulls: rows - Number(s.nonnull ?? 0),
-      distinct: groupable ? Number(((out.distinct as Doc[])[0] as Doc | undefined)?.n ?? 0) : null,
+      distinct: groupable && !partial ? Number(((out.distinct as Doc[])[0] as Doc | undefined)?.n ?? 0) : null,
       ...(comparable ? { min: value(s.min), max: value(s.max) } : {}),
-      top: groupable ? (out.top as Doc[]).map((t) => ({ value: value(t._id), count: Number(t.n) })) : [],
+      top: groupable && !partial ? (out.top as Doc[]).map((t) => ({ value: value(t._id), count: Number(t.n) })) : [],
+      ...(partial ? { partial: true as const } : {}),
     };
   }
 
@@ -726,6 +760,7 @@ export class MongoStudioAdapter {
         }
       });
     } catch (e) {
+      nameFailedRules(e);
       const key = m.primaryColumns[0].databasePath;
       const left: unknown[] = [];
       for (const { id, before, after } of written.reverse()) {
@@ -925,7 +960,7 @@ export class MongoStudioAdapter {
       throw new StudioError((e as Error).message, sql);
     }
     if (!commands.length) throw new StudioError("Nothing to run. Try db.getCollectionNames()", sql);
-    let last: { rows: Doc[]; rowCount: number } = { rows: [], rowCount: 0 };
+    let last: { rows: Doc[]; rowCount: number; note?: string } = { rows: [], rowCount: 0 };
     for (const c of commands) {
       const text = sql.slice(c.from, c.to);
       try {
@@ -937,7 +972,7 @@ export class MongoStudioAdapter {
     return { ...last, durationMs: Date.now() - started };
   }
 
-  private async run(c: ShellCommand): Promise<{ rows: Doc[]; rowCount: number }> {
+  private async run(c: ShellCommand): Promise<{ rows: Doc[]; rowCount: number; note?: string }> {
     const db = this.db();
     const asRows = (v: unknown): Doc[] =>
       Array.isArray(v) ? v.map((x) => (x && typeof x === "object" && !Array.isArray(x) ? (x as Doc) : { value: x })) : v && typeof v === "object" ? [v as Doc] : [{ value: v }];
@@ -990,8 +1025,11 @@ export class MongoStudioAdapter {
       }
       // Never stream an unbounded collection into the browser.
       if (!limited) cursor = cursor.limit(MAX_RAW_ROWS + 1);
-      const docs = await cursor.toArray();
-      return { rows: docs.slice(0, limited ? undefined : MAX_RAW_ROWS), rowCount: docs.length };
+      const budget = new Budget();
+      const docs = await keep(cursor, budget);
+      if (budget.cut) return { rows: docs, rowCount: docs.length, note: `These are the first ${docs.length.toLocaleString("en-US")} documents: more would take too much memory` };
+      if (limited || docs.length <= MAX_RAW_ROWS) return { rows: docs, rowCount: docs.length };
+      return { rows: docs.slice(0, MAX_RAW_ROWS), rowCount: MAX_RAW_ROWS, note: `There are more than ${MAX_RAW_ROWS.toLocaleString("en-US")} documents: these are the first. Add .limit(n) to get others` };
     }
     const result = await (coll[c.method] as (...a: unknown[]) => Promise<unknown>).apply(coll, c.args);
     if (c.method === "indexes" || c.method === "listIndexes") {
@@ -1034,12 +1072,13 @@ export class MongoStudioAdapter {
   async structure(entity: string): Promise<TableStructure> {
     const m = this.meta(entity);
     const base = { primaryKey: ["_id"], uniques: [], checks: [], exclusions: [] };
-    let list: { name?: string; key: Record<string, unknown>; unique?: boolean; partialFilterExpression?: unknown }[];
+    let list: { name?: string; key: Record<string, unknown>; unique?: boolean; partialFilterExpression?: unknown; weights?: Record<string, number>; expireAfterSeconds?: number }[];
     try {
       list = (await this.collection(m).indexes()) as unknown as typeof list;
     } catch (e) {
       // a collection that doesn't exist yet has no indexes
       if ((e as { codeName?: string }).codeName === "NamespaceNotFound") return { ...base, indexes: [], note: `The collection ${m.tableName} doesn't exist yet.` };
+      if ((e as { codeName?: string }).codeName === "CommandNotSupportedOnView") return { ...base, indexes: [], note: "A view has no indexes or constraints of its own." };
       throw new StudioError((e as Error).message);
     }
     const indexes = list
@@ -1050,9 +1089,15 @@ export class MongoStudioAdapter {
         return {
           name: i.name ?? "",
           // ascending keys by name; others with their direction or type, as in mongosh
-          columns: Object.entries(i.key).map(([k, v]) => (v === 1 ? k : `${k} (${String(v)})`)),
+          columns: Object.entries(i.key).flatMap(([k, v]) => {
+            // a text index has names of its own for its fields, and lists them as its weights
+            if (k === "_ftsx") return [];
+            if (k === "_fts" && i.weights) return Object.keys(i.weights).map((name) => `${name} (text)`);
+            return v === 1 ? k : `${k} (${String(v)})`;
+          }),
           unique: !!i.unique,
           ...(kind ? { kind } : {}),
+          ...(typeof i.expireAfterSeconds === "number" ? { expireAfterSeconds: i.expireAfterSeconds } : {}),
           ...(i.partialFilterExpression ? { where: JSON.stringify(i.partialFilterExpression) } : {}),
         };
       })
