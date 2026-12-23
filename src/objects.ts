@@ -1,3 +1,4 @@
+import { databaseMessage } from "./database-error";
 import type { DataSource, QueryRunner } from "typeorm";
 import { StudioError } from "./adapter";
 import { logStudioOperation } from "./insights";
@@ -449,10 +450,10 @@ function postgresReader(ds: DataSource): CatalogReader {
         if (there) throw e;
         await ds.query(original).catch((e2) => {
           throw new StudioError(
-            `The ${o.type} was dropped, and neither the new nor the old version could be created. ${(e as Error).message} / ${(e2 as Error).message}\n\nThe old version, to create by hand:\n${original}`,
+            `The ${o.type} was dropped, and neither the new nor the old version could be created. ${databaseMessage(e)} / ${databaseMessage(e2)}\n\nThe old version, to create by hand:\n${original}`,
           );
         });
-        throw new StudioError(`${(e as Error).message} (the old version was restored)`, create);
+        throw new StudioError(`${databaseMessage(e)} (the old version was restored)`, create);
       }
     },
   };
@@ -494,7 +495,7 @@ function mysqlReader(ds: DataSource): CatalogReader {
       const key = Object.keys(r ?? {}).find((k) => /^(create (view|table|procedure|function|event|sequence)|sql original statement)$/i.test(k));
       definition = key ? text(r[key]) : null;
     } catch (e) {
-      return { definitionNote: `The definition can't be read: ${(e as Error).message}` };
+      return { definitionNote: `The definition can't be read: ${databaseMessage(e)}` };
     }
     if (definition === null) return { definitionNote: "This database user isn't allowed to see the definition." };
     // SHOW CREATE leaves out the database name, so the statement only fits the connected database
@@ -544,10 +545,10 @@ function mysqlReader(ds: DataSource): CatalogReader {
           await runner.query(original);
         } catch (e2) {
           throw new StudioError(
-            `The ${o.type} was dropped, and neither the new nor the old version could be created. ${(e as Error).message} / ${(e2 as Error).message}\n\nThe old version, to create by hand:\n${original}`,
+            `The ${o.type} was dropped, and neither the new nor the old version could be created. ${databaseMessage(e)} / ${databaseMessage(e2)}\n\nThe old version, to create by hand:\n${original}`,
           );
         }
-        throw new StudioError(`${(e as Error).message} (the old version was restored)`, create);
+        throw new StudioError(`${databaseMessage(e)} (the old version was restored)`, create);
       }
     } finally {
       // the connection goes back to the app's pool; this only fails if the connection is lost
@@ -566,7 +567,7 @@ function mysqlReader(ds: DataSource): CatalogReader {
     try {
       await runner.query(copy);
     } catch (e) {
-      throw new StudioError((e as Error).message, create);
+      throw new StudioError(databaseMessage(e), create);
     }
     await runner.query(`DROP ${o.type.toUpperCase()} ${temporary}`);
   }
@@ -845,7 +846,7 @@ function mssqlReader(ds: DataSource): CatalogReader {
       const set = (on: unknown) => (on ? "ON" : "OFF");
       await query(`SET ANSI_NULLS ${set(m.ansi_nulls)}; SET QUOTED_IDENTIFIER ${set(m.quoted)}; DECLARE @sql nvarchar(max) = @0; EXEC sys.sp_executesql @sql;`, [sql]);
     } catch (e) {
-      throw new StudioError((e as Error).message, sql);
+      throw new StudioError(databaseMessage(e), sql);
     }
   }
 
@@ -876,7 +877,7 @@ function mssqlReader(ds: DataSource): CatalogReader {
         result = await request.query(sql);
         logStudioOperation(sql, performance.now() - started, null);
       } catch (e) {
-        logStudioOperation(sql, performance.now() - started, (e as Error).message);
+        logStudioOperation(sql, performance.now() - started, databaseMessage(e));
         if (transaction) {
           // EABORT: the error already rolled the transaction back. Any other failure means the
           // batch ended it itself, so what ran before may have been committed.
@@ -884,7 +885,7 @@ function mssqlReader(ds: DataSource): CatalogReader {
             () => null,
             (r: { code?: string }) => r?.code !== "EABORT",
           );
-          if (ended) throw new StudioError(`${(e as Error).message}\n${ENDED_TRANSACTION}`);
+          if (ended) throw new StudioError(`${databaseMessage(e)}\n${ENDED_TRANSACTION}`);
         }
         throw e;
       } finally {
@@ -1206,7 +1207,7 @@ export async function listDbObjects(ds: DataSource): Promise<DbObjectList> {
       }
       for (const o of found) result.objects.push(o);
     } catch (e) {
-      result.errors.push({ type, message: (e as Error).message });
+      result.errors.push({ type, message: databaseMessage(e) });
     }
   }
   return result;
@@ -1281,7 +1282,7 @@ export async function saveDbObject(
     try {
       await ds.query(req.sql);
     } catch (e) {
-      throw new StudioError((e as Error).message, req.sql);
+      throw new StudioError(databaseMessage(e), req.sql);
     }
   };
   if (req.id === undefined) {
@@ -1342,7 +1343,7 @@ export async function runDbObject(ds: DataSource, type: DbObjectType, id: string
       const reason = signal.reason instanceof Error ? signal.reason.message : "Stopped";
       throw new StudioError(`${reason}. ${rollback ? "What it changed was rolled back." : "What it changed before it stopped may have been kept."}`);
     }
-    throw e instanceof StudioError ? e : new StudioError((e as Error).message);
+    throw e instanceof StudioError ? e : new StudioError(databaseMessage(e));
   }
 }
 
@@ -1382,7 +1383,7 @@ export async function dropDbObject(ds: DataSource, type: DbObjectType, id: strin
   try {
     await ds.query(sql);
   } catch (e) {
-    throw new StudioError((e as Error).message, sql);
+    throw new StudioError(databaseMessage(e), sql);
   }
   return { sql };
 }

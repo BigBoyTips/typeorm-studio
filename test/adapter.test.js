@@ -5388,3 +5388,35 @@ test("an update that a trigger throws away isn't reported as saved", { skip: !["
     await own.destroy();
   }
 });
+
+test("database errors: what the server has beside its message, and nothing of the driver", async () => {
+  const entity = new EntitySchema({ name: "StudioStrict", tableName: "studio_strict", columns: {
+    id: { type: Number, primary: true }, mail: { type: String, length: 20, nullable: true }, code: { type: String, length: 5 },
+  } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [entity] }).initialize();
+  const run = createStudioDispatcher(own);
+  const message = async (request) => {
+    const r = await run(request);
+    return r.ok ? "" : r.error.message;
+  };
+  try {
+    await own.query("DROP TABLE IF EXISTS studio_strict");
+    await own.query("CREATE TABLE studio_strict (id int PRIMARY KEY, mail varchar(20), code varchar(5) NOT NULL, CONSTRAINT uq_strict UNIQUE (mail))");
+    await own.query("INSERT INTO studio_strict VALUES (1, 'a@b.c', 'x')");
+    const add = (row) => message({ procedure: "insert", table: "StudioStrict", rows: [{ id: 2, code: "y", ...row }] });
+    const twice = [await add({ mail: "a@b.c" }), await message({ procedure: "raw", sql: "INSERT INTO studio_strict VALUES (3, 'a@b.c', 'z')" })];
+    for (const text of twice) {
+      assert.match(text, /unique|duplicate/i);
+      assert.doesNotMatch(text, /^\w*Error: /);
+      if (DB === "postgres") assert.equal(text, 'duplicate key value violates unique constraint "uq_strict". Key (mail)=(a@b.c) already exists.');
+    }
+    const empty = await message({ procedure: "raw", sql: "INSERT INTO studio_strict (id) VALUES (4)" });
+    assert.match(empty, /code/);
+    assert.doesNotMatch(empty, /Failing row/);
+    if (DB === "postgres") assert.match(await message({ procedure: "raw", sql: "SELECT mial FROM studio_strict" }), /^column "mial" does not exist\. Perhaps you meant to reference the column "studio_strict\.mail"\.$/);
+    if (DB === "mssql") assert.equal(await add({ code: "abcdefgh" }), "8 characters are too many for code, which takes 5");
+  } finally {
+    await own.query("DROP TABLE IF EXISTS studio_strict");
+    await own.destroy();
+  }
+});

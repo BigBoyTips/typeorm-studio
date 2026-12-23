@@ -706,6 +706,9 @@ All notable changes to this project are listed here. The format follows
   10; title is missing", or the description that the schema has for a field.
 - **MongoDB's indexes:** a text index lists its fields instead of `_fts`, and a TTL index says when it removes documents. A
   view says that it has no indexes, instead of an error.
+- **Database errors say what helps:** on PostgreSQL also the detail and the hint, such as "Key (email)=(a@b.c) already exists."
+  or "Perhaps you meant to reference the column …". Errors don't start with "Error: " or "SqliteError: " any more, and text
+  too long for a SQL Server column is refused with its length and the column's, instead of a message about the protocol.
 
 ## [2.2.2] - 2026-12-20
 

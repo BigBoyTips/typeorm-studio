@@ -3,6 +3,7 @@ import { isExactMoment, jsonArrayText, parsePgArray, pgMoment, quoteNumbers } fr
 import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTableForeignKey, DataSource, EntityManager, EntityMetadata, ObjectLiteral, QueryRunner, SelectQueryBuilder, TableIndex, WhereExpressionBuilder } from "typeorm";
 import { connectionId, databaseName } from "./connection-id";
 import { inShare } from "./share";
+import { databaseMessage } from "./database-error";
 import { readIndexKeys, type IndexKeys } from "./index-keys";
 import type {
   TableStructure,
@@ -2508,7 +2509,7 @@ export class TypeormStudioAdapter {
     const columns = m.columns.filter((c) => !c.transformer).map((c) => ({
       name: c.databaseName,
       whole: /^((tiny|small|medium|big)?int|integer)$/.test(this.dataSource.driver.normalizeType(c)),
-      most: type === "mssql" && /^n?(var)?char$/.test(columnType(c).name) ? Number(c.length || NaN) : NaN, // NaN for MAX too
+      most: type === "mssql" && /^n?(var)?char$/.test(this.dataSource.driver.normalizeType(c)) ? Number(c.length || NaN) : NaN, // NaN for MAX too
     }));
     rows.forEach((row, index) => {
       busy.at = { in: sent, index };
@@ -2934,8 +2935,8 @@ export class TypeormStudioAdapter {
           // a MySQL procedure can answer with several results
           for (const r of sets) results.push({ ...base, ...r, durationMs, error: null });
         } catch (e) {
-          if (statements.length === 1) throw new StudioError((e as Error).message, sql);
-          results.push({ ...base, columns: [], rows: [], rowCount: 0, durationMs: Date.now() - t0, error: (e as Error).message });
+          if (statements.length === 1) throw new StudioError(databaseMessage(e), sql);
+          results.push({ ...base, columns: [], rows: [], rowCount: 0, durationMs: Date.now() - t0, error: databaseMessage(e) });
           break;
         }
       }
@@ -3238,7 +3239,7 @@ export class TypeormStudioAdapter {
           if (planner) plan.text = await planner.showPlan(text);
           else Object.assign(plan, await this.explainOne(text, analyze));
         } catch (e) {
-          plan.error = (e as Error).message.replace(/^SQLITE_ERROR: /, "");
+          plan.error = databaseMessage(e);
         }
       }
     } finally {
@@ -3416,7 +3417,7 @@ function wordAt(sql: string, word: string, from: number, to: number, driver: str
 /** Map a database error to an editor range: by character position, line number, or the token it names. */
 function lintDiagnostic(sql: string, stmt: { text: string; from: number; to: number; leading: number }, e: unknown, driver: string) {
   const err = e as Error & { position?: string; lineNumber?: number; driverError?: { position?: string; lineNumber?: number } };
-  const message = err.message.replace(/^(SQLITE_ERROR|SqliteError|ER_[A-Z_]+): /, "");
+  const message = databaseMessage(err);
   const start = stmt.from + stmt.leading;
   let from = stmt.from;
   let to = stmt.to;

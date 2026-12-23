@@ -1,3 +1,4 @@
+import { databaseMessage } from "./database-error";
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as http from "http";
@@ -366,7 +367,7 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       return { ok: true, result, queries: ctx.log };
     } catch (e) {
       const err = e as Error & { query?: string; at?: SentRow };
-      return { ok: false, error: { name: err.name || "Error", message: err.message, query: err.query, at: err.at }, queries: ctx.log };
+      return { ok: false, error: { name: err.name || "Error", message: databaseMessage(err), query: err.query, at: err.at }, queries: ctx.log };
     }
   };
 }
