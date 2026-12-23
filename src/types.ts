@@ -370,6 +370,8 @@ export interface ColumnStats {
   max?: unknown;
   /** The most common values, most frequent first (at most 10); left out for JSON and binary columns. */
   top: { value: unknown; count: number }[];
+  /** `distinct` and `top` are left out because they took too long. */
+  partial?: true;
 }
 
 /** What each part means: see the `insert`, `update` and `delete` requests. */

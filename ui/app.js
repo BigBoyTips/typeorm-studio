@@ -1596,7 +1596,7 @@
       body.firstChild,
       el("dl", { class: "cs-facts" }, facts.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v, title: v })])),
       r.top.length ? el("div", { class: "cs-head", text: r.distinct > r.top.length ? `Top ${r.top.length} of ${r.distinct.toLocaleString()} values` : "Values" }) : null,
-      r.top.length ? el("ul", { class: "cs-list" }, topRows) : el("p", { class: "note", text: r.distinct === null ? "Values of this type aren't grouped." : "No values." }),
+      r.top.length ? el("ul", { class: "cs-list" }, topRows) : el("p", { class: "note", text: r.partial ? "The table is large: finding its distinct and most common values took too long. A filter helps." : r.distinct === null ? "Values of this type aren't grouped." : "No values." }),
       r.nulls ? el("button", { class: "btn cs-nulls", onclick: () => filterOn("is null") }, `Only the ${plural(r.nulls, "null row")}`) : null,
     ].filter(Boolean));
     pop.querySelector(".cs-top.pick")?.focus();

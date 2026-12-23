@@ -5571,3 +5571,20 @@ test("the rows of a page don't wait for a slow count", async () => {
     await own.destroy();
   }
 });
+
+test("column statistics: what one pass gives, when the distinct values take too long", async () => {
+  const { TypeormStudioAdapter } = require("../dist");
+  const { SEARCH_TIMEOUT_MESSAGE, StudioError } = require("../dist/adapter");
+  const adapter = new TypeormStudioAdapter(ds);
+  const whole = await adapter.columnStats({ table: "Book", column: "pages" });
+  assert.ok(whole.top.length && whole.distinct > 0 && !("partial" in whole));
+  const guarded = adapter.guarded;
+  let slow = 1;
+  adapter.guarded = function (...args) {
+    return slow-- > 0 ? Promise.reject(new StudioError(SEARCH_TIMEOUT_MESSAGE)) : guarded.apply(this, args);
+  };
+  const { rows, nulls, min, max } = whole;
+  assert.deepEqual(await adapter.columnStats({ table: "Book", column: "pages" }), { rows, nulls, distinct: null, min, max, top: [], partial: true });
+  slow = 2;
+  await assert.rejects(adapter.columnStats({ table: "Book", column: "pages" }), /^StudioError: Reading this column took longer than 5s/);
+});

@@ -7,6 +7,7 @@ import {
   FILTER_OPERATORS,
   parseBoolean,
   SEARCH_TIMEOUT_MESSAGE,
+  STATS_TIMEOUT_MESSAGE,
   SEARCH_TIMEOUT_MS,
   sameSentValue, sentBinary,
   StudioError,
@@ -618,25 +619,32 @@ export class MongoStudioAdapter {
       facets.distinct = [{ $match: present }, { $group: { _id: field } }, { $count: "n" }];
       facets.top = [{ $match: present }, { $group: { _id: field, n: { $sum: 1 } } }, { $sort: { n: -1, _id: 1 } }, { $limit: 10 }];
     }
-    const pipeline = [{ $match: match }, { $facet: facets }];
-    const text = `${shellCollection(m.tableName)}.aggregate(${shellStringify(pipeline)})`;
-    let out: Doc;
-    try {
-      [out] = (await this.track(text, () => this.collection(m).aggregate(pipeline, { maxTimeMS: SEARCH_TIMEOUT_MS, allowDiskUse: true }).toArray())) as Doc[];
-    } catch (e) {
-      const err = e as Error & { codeName?: string; code?: number };
-      if (err.codeName === "MaxTimeMSExpired" || err.code === 50) throw new StudioError(SEARCH_TIMEOUT_MESSAGE, text);
-      throw new StudioError(err.message, text);
-    }
+    const read = async (parts: Doc): Promise<Doc> => {
+      const pipeline = [{ $match: match }, { $facet: parts }];
+      const text = `${shellCollection(m.tableName)}.aggregate(${shellStringify(pipeline)})`;
+      try {
+        return ((await this.track(text, () => this.collection(m).aggregate(pipeline, { maxTimeMS: SEARCH_TIMEOUT_MS, allowDiskUse: true }).toArray())) as Doc[])[0];
+      } catch (e) {
+        const err = e as Error & { codeName?: string; code?: number };
+        throw new StudioError(err.codeName === "MaxTimeMSExpired" || err.code === 50 ? STATS_TIMEOUT_MESSAGE : err.message, text);
+      }
+    };
+    let partial = false;
+    const out = await read(facets).catch((e) => {
+      if (!groupable || e.message !== STATS_TIMEOUT_MESSAGE) throw e;
+      partial = true;
+      return read({ summary: facets.summary });
+    });
     const s = ((out.summary as Doc[])[0] ?? {}) as Doc;
     const value = (v: unknown) => v ?? null;
     const rows = Number(s.rows ?? 0);
     return {
       rows,
       nulls: rows - Number(s.nonnull ?? 0),
-      distinct: groupable ? Number(((out.distinct as Doc[])[0] as Doc | undefined)?.n ?? 0) : null,
+      distinct: groupable && !partial ? Number(((out.distinct as Doc[])[0] as Doc | undefined)?.n ?? 0) : null,
       ...(comparable ? { min: value(s.min), max: value(s.max) } : {}),
-      top: groupable ? (out.top as Doc[]).map((t) => ({ value: value(t._id), count: Number(t.n) })) : [],
+      top: groupable && !partial ? (out.top as Doc[]).map((t) => ({ value: value(t._id), count: Number(t.n) })) : [],
+      ...(partial ? { partial: true as const } : {}),
     };
   }
 

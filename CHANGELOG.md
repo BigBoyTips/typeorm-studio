@@ -716,6 +716,8 @@ All notable changes to this project are listed here. The format follows
   another table, sort or filter by then. On a large table such queries piled up, and after some the next one was refused.
 - **The rows of a very large table don't wait for their count** on PostgreSQL, MySQL and MariaDB. If counting takes long, the
   page shows the rows and "1–50 of … rows", and fills the number in when it is there.
+- **The statistics of a column of a large table** show its nulls, minimum and maximum when the distinct values take too long.
+  Before, there was only an error, which spoke of a search.
 
 ## [2.2.2] - 2026-12-20
 

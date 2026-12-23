@@ -551,6 +551,21 @@ test("column-stats aggregates a field under the filter", { skip }, async () => {
   assert.deepEqual(city.top.map((t) => [t.value, t.count]), [["Lima", 15], ["Oslo", 15]]);
   const meta = await call({ procedure: "column-stats", table: "Book", column: "meta" });
   assert.deepEqual([meta.nulls, meta.distinct, meta.top], [29, null, []]);
+
+  // the distinct values take too long: what one pass gives
+  const { MongoStudioAdapter } = require("../dist/mongo");
+  const adapter = new MongoStudioAdapter(ds);
+  const collection = adapter.collection;
+  let slow = 1;
+  adapter.collection = function (m) {
+    const real = collection.call(this, m);
+    const late = { toArray: () => Promise.reject(Object.assign(new Error("operation exceeded time limit"), { code: 50 })) };
+    return { aggregate: (...args) => (slow-- > 0 ? late : real.aggregate(...args)) };
+  };
+  const stats = () => adapter.columnStats({ table: "Book", column: "pages" });
+  assert.deepEqual(await stats(), { rows: 30, nulls: 0, distinct: null, min: 0, max: 290, top: [], partial: true });
+  slow = 2;
+  await assert.rejects(stats(), /^StudioError: Reading this column took longer than 5s/);
 });
 
 test("\"is one of\" takes whole days", { skip }, async () => {

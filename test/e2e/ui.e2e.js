@@ -283,6 +283,21 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Escape");
     await page.locator(".pill .remove").click();
     await settle(400);
+    // a large table: its distinct values take too long
+    const late = async (route) => {
+      if (route.request().postDataJSON().procedure !== "column-stats") return route.fallback();
+      const json = await (await route.fetch()).json();
+      Object.assign(json.result, { distinct: null, top: [], partial: true });
+      await route.fulfill({ json });
+    };
+    await page.route("**/api", late);
+    await th.hover();
+    await th.locator("button.stats").click();
+    await page.waitForSelector("#popover .cs-facts");
+    const part = await page.innerText("#popover");
+    assert(/Rows\s+56/.test(part) && !/Distinct\s/.test(part) && /took too long/.test(part), part);
+    await page.unroute("**/api", late);
+    await page.keyboard.press("Escape");
   });
 
   await step("sort and pin from the header controls", async () => {

@@ -332,6 +332,7 @@ class JoinPlan {
 /** Same budgets Prisma Studio uses for full-table search. */
 export const SEARCH_TIMEOUT_MS = 5000;
 export const SEARCH_LOCK_TIMEOUT_MS = 100;
+export const STATS_TIMEOUT_MESSAGE = `Reading this column took longer than ${SEARCH_TIMEOUT_MS / 1000}s and was cancelled. Narrow the rows with a filter.`;
 export const SEARCH_TIMEOUT_MESSAGE = `Search took longer than ${SEARCH_TIMEOUT_MS / 1000}s and was cancelled. Narrow it with filters.`;
 
 /**
@@ -806,14 +807,14 @@ export class TypeormStudioAdapter {
     const groupable = !col.isArray && !["json", "binary", "raw"].includes(group) && !legacyText && !/^(xml|clob|nclob|simple-array)$/.test(typeName);
     const comparable = groupable && (["numeric", "datetime", "time"].includes(group)
       || (group === "string" && /^(varchar|character varying|char|character|nvarchar|nchar|citext|string|text|tinytext|mediumtext|longtext|varchar2|nvarchar2)$/.test(typeName)));
-    const run = async (runner?: QueryRunner) => {
+    const run = (whole: boolean) => async (runner?: QueryRunner) => {
       // not COUNT(col): SQL Server refuses it for ntext and image columns
       const q = scoped(runner).select("COUNT(*)", "rows").addSelect(`SUM(CASE WHEN ${ref} IS NULL THEN 0 ELSE 1 END)`, "nonnull");
-      if (groupable) q.addSelect(`COUNT(DISTINCT ${ref})`, "distinct");
+      if (groupable && whole) q.addSelect(`COUNT(DISTINCT ${ref})`, "distinct");
       if (comparable) q.addSelect(this.readAs(col, `MIN(${ref})`), "min").addSelect(this.readAs(col, `MAX(${ref})`), "max");
       const s = (await q.getRawOne<Record<string, unknown>>()) ?? {};
       let top: { value: unknown; count: number }[] = [];
-      if (groupable) {
+      if (groupable && whole) {
         const raw = await scoped(runner)
           .select(this.readAs(col, ref), "value")
           .addSelect("COUNT(*)", "n")
@@ -827,7 +828,14 @@ export class TypeormStudioAdapter {
       }
       return { s, top };
     };
-    const { s, top } = await this.guarded(run);
+    // sorting the values takes long on a large table: then only what one pass over the rows gives
+    const tooLong = (e: unknown) => (e as Error).message === SEARCH_TIMEOUT_MESSAGE;
+    let partial = false;
+    const { s, top } = await this.guarded(run(true)).catch((e) => {
+      if (!groupable || !tooLong(e)) throw e;
+      partial = true;
+      return this.guarded(run(false));
+    }).catch((e) => { throw tooLong(e) ? new StudioError(STATS_TIMEOUT_MESSAGE) : e; });
     // values as the grid shows them (dates, booleans, numbers the driver returns as text)
     const value = (v: unknown) => {
       if (v === null || v === undefined) return null;
@@ -841,9 +849,10 @@ export class TypeormStudioAdapter {
     return {
       rows,
       nulls: rows - Number(s.nonnull ?? 0),
-      distinct: groupable ? Number(s.distinct ?? 0) : null,
+      distinct: groupable && !partial ? Number(s.distinct ?? 0) : null,
       ...(comparable ? { min: value(s.min), max: value(s.max) } : {}),
       top: top.map((t) => ({ value: value(t.value), count: t.count })),
+      ...(partial ? { partial: true as const } : {}),
     };
   }
 
