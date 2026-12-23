@@ -4881,3 +4881,40 @@ test("a PostgreSQL array that its transformer shows as an object or a text is ed
     await own.destroy();
   }
 });
+
+test("a class that only sometimes reads back from JSON is shown the same whatever was read before it", async () => {
+  // saves the first of its parts; "a b" can't be made again from {"parts":["a","b"]}, "a" can
+  class Words { constructor(parts) { this.parts = parts; } }
+  let calls = 0;
+  class Code { constructor(v) { this.v = v; } text() { return this.v; } }
+  const own = await new DataSource({
+    ...CONNECTIONS[DB],
+    entities: [new EntitySchema({
+      name: "StudioWords", tableName: "studio_words",
+      columns: {
+        id: { type: Number, primary: true },
+        w: { type: String, transformer: { to: (v) => (v instanceof Words ? v.parts.join(" ") : v?.parts?.[0] ?? v), from: (v) => new Words(v.split(" ")) } },
+        c: { type: String, transformer: { to: (v) => { calls++; return v.text(); }, from: (v) => new Code(v) } },
+      },
+    })],
+    synchronize: true,
+  }).initialize();
+  try {
+    const q = (n) => own.driver.escape(n);
+    for (const [id, w] of [[1, "a"], [2, "a b"], [3, "c"]]) await own.query(`INSERT INTO ${q("studio_words")} (${q("id")}, ${q("w")}, ${q("c")}) VALUES (${id}, '${w}', 'k${id}')`);
+    const run = createStudioDispatcher(own);
+    const rows = async () => {
+      const r = await run({ procedure: "query", table: "StudioWords", pageIndex: 0, pageSize: 9, sortOrder: [{ column: "id", direction: "asc" }] });
+      assert.equal(r.ok, true, r.error?.message);
+      return JSON.parse(JSON.stringify(r.result.rows));
+    };
+    const first = await rows();
+    assert.deepEqual(first.map((x) => x.w), [{ parts: ["a"] }, "a b", { parts: ["c"] }]);
+    assert.deepEqual(first.map((x) => x.c), ["k1", "k2", "k3"]);
+    assert.equal(calls, 1); // the others of its class need not be tried
+    assert.deepEqual(await rows(), first);
+  } finally {
+    await own.query(`DROP TABLE ${own.driver.escape("studio_words")}`);
+    await own.destroy();
+  }
+});

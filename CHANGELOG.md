@@ -610,6 +610,7 @@ All notable changes to this project are listed here. The format follows
   stored the word. Set NULL is there for that.
 - **PostgreSQL arrays whose transformer gives an object or a text**, such as a `{"x":1,"y":2}`, can be edited, filtered
   for and duplicated. "Invalid array" was the answer to what the table itself showed.
+- **Tables with ids and values that are classes** of the application are read up to four times as fast.
 
 ## [2.2.2] - 2026-12-20
 

@@ -30,7 +30,7 @@ import { endSession, oracleSession, mssqlSession } from "./session";
 import { dateOnly, intervalText, mssqlTable, mysqlMoment, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
-import { jsonFor, shownFor, readTransformed, readsBack, takes } from "./transformed";
+import { isPlain, jsonFor, shownFor, readTransformed, readsBack, takes } from "./transformed";
 import { dayStart, readDay, readMoment } from "./zone";
 
 // TypeORM's index doesn't name these two, and their own files aren't found with `moduleResolution: "bundler"`
@@ -1764,6 +1764,9 @@ export class TypeormStudioAdapter {
     return name === "simple-json" || (/^jsonb?$/.test(name) && /postgres|cockroach|mysql|mariadb/.test(this.dataSource.options.type));
   }
 
+  /** The classes, by column, whose values are always shown as they are stored: see hydrated(). */
+  private shownStored = new WeakMap<ColumnMetadata, WeakSet<object>>();
+
   private hydrated(v: unknown, c: ColumnMetadata): unknown {
     if (typeof v === "string" && this.jsonText(c)) {
       try {
@@ -1789,11 +1792,21 @@ export class TypeormStudioAdapter {
     // SQLite stores the 19.99 of a property of type Number, whose column is an integer. TypeORM reads 19, and rounds what exactInteger() gives as text.
     if (c.type === Number && !c.transformer && SQLITE.test(String(this.dataSource.options.type)) && (typeof v === "number" || (typeof v === "string" && /^-?\d{16,}$/.test(v)))) return v;
     let value: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
-    if (c.transformer && value && typeof value === "object") {
+    if (c.transformer && value && typeof value === "object" && !isPlain(value)) {
       // of a class that only the application can make, such as an id of its own, what is stored is shown: that can be sent back,
-      // and for a key it is what the foreign keys to it hold
-      const stored: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), Object.create(c, { transformer: { value: undefined } }) as ColumnMetadata);
-      if (!readsBack(c, value, stored, c.isPrimary || !!c.referencedColumn)) value = stored;
+      // and for a key it is what the foreign keys to it hold. Asked once for a class that never can be: that is slow.
+      const known = this.shownStored.get(c), kind = Object.getPrototypeOf(value) as object;
+      const stored = (): unknown => this.dataSource.driver.prepareHydratedValue(intervalText(v), Object.create(c, { transformer: { value: undefined } }) as ColumnMetadata);
+      if (known?.has(kind)) value = stored();
+      else {
+        const x = stored();
+        const back = readsBack(c, value, x, c.isPrimary || !!c.referencedColumn);
+        if (back !== true) value = x;
+        if (back === "never") {
+          if (known) known.add(kind);
+          else this.shownStored.set(c, new WeakSet([kind]));
+        }
+      }
     }
     return columnType(c).name === "bit" && columnType(c).group === "boolean" ? bitAsBoolean(value) : value;
   }
