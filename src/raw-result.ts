@@ -79,7 +79,7 @@ const MYSQL_DATE = new Set([10, 14]);
 const MYSQL_MOMENT = new Set([7, 12]);
 
 type Field = { name: string; dataTypeID?: number; columnType?: number; type?: number };
-type PgResult = { fields?: Field[]; rows?: unknown[]; rowCount?: number | null };
+type PgResult = { fields?: Field[]; rows?: unknown[]; rowCount?: number | null; affectedRows?: number };
 
 /**
  * `mysql`, which TypeORM 0.3 takes before `mysql2`, knows no rows as arrays and no dates as text for one query. But it
@@ -111,6 +111,8 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
   const cells: unknown[] = []; // of the package `mysql`: every value of every row, in order
   const pg = /postgres|cockroach/.test(t);
   const mysql = /mysql|mariadb/.test(t);
+  // PGlite, pg-mem and others in the place of node-postgres take the text of a statement, not its options
+  const plain = pg && !!conn && !("connectionParameters" in conn);
   if ((pg || mysql) && typeof conn?.query === "function") {
     const own = Object.getOwnPropertyDescriptor(conn, "query");
     const original = conn.query;
@@ -123,15 +125,16 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
       waiting = false;
       const arrays = { ...config, ...(pg ? { rowMode: "array" } : { rowsAsArray: true, dateStrings: true }) }; // the driver makes 0000-00-00 another day
       if (mysql && !("execute" in conn)) Object.assign(arrays, { typeCast: collect(cells, conn) });
+      const sent = plain ? q : arrays;
       const done = rest[rest.length - 1];
       if (typeof done === "function") {
         rest[rest.length - 1] = (err: unknown, r: unknown, f: unknown) => {
           [rows, fields] = [r, f];
           (done as (...a: unknown[]) => void)(err, r, f);
         };
-        return original.call(this, arrays, ...rest);
+        return original.call(this, sent, ...rest);
       }
-      const answer = original.call(this, arrays, ...rest);
+      const answer = original.call(this, sent, ...rest);
       if (answer && typeof (answer as Promise<unknown>).then === "function") return (answer as Promise<unknown>).then((r) => (rows = r));
       return answer;
     };
@@ -168,8 +171,12 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
 
 function pgTable(r: PgResult): RawTable {
   const fields = r.fields ?? [];
-  const table = tableOf(fields.map((f) => f.name), (r.rows ?? []) as unknown[][], fields.map((f) => PG_READS.get(f.dataTypeID)));
-  return fields.length ? { ...table, rowCount: table.rows.length || (r.rowCount ?? 0) } : { ...table, rows: [], rowCount: r.rowCount ?? 0 };
+  const changed = r.rowCount ?? r.affectedRows ?? 0; // PGlite's name for it
+  if (!fields.length && r.rows?.length) return objectRows(r.rows, changed);
+  // rows as objects, of a driver in the place of node-postgres: of equal names only the last is there
+  const rows = (r.rows ?? []).map((row) => (Array.isArray(row) ? row : fields.map((f) => (row as Record<string, unknown>)[f.name])));
+  const table = tableOf(fields.map((f) => f.name), rows, fields.map((f) => PG_READS.get(f.dataTypeID)));
+  return fields.length ? { ...table, rowCount: table.rows.length || changed } : { ...table, rows: [], rowCount: changed };
 }
 
 interface SqljsStatement {

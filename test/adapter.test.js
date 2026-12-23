@@ -5219,3 +5219,45 @@ test("SQL results of the package `mysql`, which TypeORM 0.3 takes before `mysql2
   const own = connection([{ fields: [id], rows: [["1"], ["2"]] }, { fields: [name], rows: [] }, { fields: [name, name], rows: [["x", "y"]] }], { typeCast: (field, next) => (field.type === "LONG" ? Number(field.string()) : next()) });
   assert.deepEqual((await read(own, "CALL p()")).map((t) => [t.columns, t.rows]), [[["id"], [{ id: 1 }, { id: 2 }]], [["name"], []], [["name", "name (2)"], [{ name: "x", "name (2)": "y" }]]]);
 });
+
+test("a driver with one connection for everything, as PGlite's, keeps it", { skip: DB !== "postgres" }, async () => {
+  const { Client } = require("pg");
+  const client = new Client(CONNECTIONS[DB].url);
+  await client.connect();
+  let ended = 0;
+  // as the driver of typeorm-pglite: it is its own client, takes text only, gives rows as objects, and counts milliseconds
+  class Pool extends require("events").EventEmitter {
+    connect(callback) { callback(null, this, () => {}); }
+    async query(sql, values) {
+      if (typeof sql !== "string") throw new TypeError("The \"src\" argument must be of type string");
+      const r = await client.query(sql.replace(/now\(\) <> statement_timestamp\(\)/, "false"), values);
+      const { rows, fields, rowCount } = Array.isArray(r) ? r[r.length - 1] : r;
+      return { rows, fields, affectedRows: rowCount };
+    }
+    end(callback) { ended++; callback(null); }
+  }
+  const own = await new DataSource({ type: "postgres", driver: { Pool }, entities: [] }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const raw = async (sql) => {
+      const r = await run({ procedure: "raw", sql });
+      assert.ok(r.ok, r.error?.message);
+      return r.result;
+    };
+    const state = async () => (await client.query("SELECT now() = statement_timestamp() AS idle")).rows[0].idle;
+    const read = await raw("CREATE TEMP TABLE one_left (id int, day date); INSERT INTO one_left VALUES (1, '2026-02-03'), (2, NULL); SELECT day, id FROM one_left ORDER BY id");
+    assert.deepEqual([read.error, read.columns, read.results[1].rowCount], [null, ["day", "id"], 2]);
+    assert.deepEqual(read.rows.map((r) => ({ ...r })), [{ day: "2026-02-03", id: 1 }, { day: null, id: 2 }]);
+    assert.deepEqual((await raw("SELECT id FROM one_left WHERE false")).columns, ["id"]);
+    for (const sql of ["BEGIN; DELETE FROM one_left", "BEGIN; SELECT nope"]) assert.match((await raw(sql)).note, /left a transaction open/, sql);
+    assert.equal((await raw("BEGIN; DELETE FROM one_left WHERE id = 2; COMMIT")).note, null);
+    assert.equal((await raw("SELECT nope; SELECT 1")).note, null);
+    assert.ok(await state(), "no transaction is left open");
+    assert.deepEqual((await client.query("SELECT id FROM one_left")).rows, [{ id: 1 }]);
+    assert.equal(ended, 0, "the only connection isn't closed");
+  } finally {
+    await own.destroy();
+    await client.end();
+  }
+  assert.equal(ended, 1, "the application closes it");
+});

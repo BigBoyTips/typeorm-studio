@@ -683,6 +683,8 @@ All notable changes to this project are listed here. The format follows
 - **With the package `mysql`**, which TypeORM 0.3 takes before `mysql2` when both are installed: a result in the SQL
   editor with two columns of the same name showed only one of them, and dates before the year 100 as other ones. The
   editor also underlined the whole statement instead of the name that is wrong.
+- **PGlite** (`typeorm-pglite`): a script in the SQL editor failed and, as its driver has one connection for everything,
+  closed the application's database; one in memory lost its data. Scripts work there now, and leave the connection open.
 
 ## [2.2.2] - 2026-12-20
 

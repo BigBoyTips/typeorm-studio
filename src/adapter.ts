@@ -27,7 +27,7 @@ import type {
 import { logStudioOperation } from "./insights";
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
 import { EntityIds } from "./entity-id";
-import { endSession, oracleSession, mssqlSession } from "./session";
+import { endSession, isOnlyConnection, oracleSession, mssqlSession } from "./session";
 import { dateOnly, intervalText, mssqlTable, mysqlMoment, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
@@ -2991,6 +2991,13 @@ export class TypeormStudioAdapter {
    */
   private async endOpenTransaction(runner: QueryRunner, sql: string): Promise<string | null> {
     const t = this.dataSource.options.type;
+    if (t === "postgres" && isOnlyConnection(this.dataSource, await runner.connect())) {
+      // PGlite's clock counts milliseconds: too few for what is below
+      const open = await runner.query("SAVEPOINT studio_end").then(() => true, (e: Error) => /aborted/.test(e.message));
+      if (!open) return null;
+      await runner.query("ROLLBACK");
+      return LEFT_OPEN;
+    }
     if (/postgres|cockroach/.test(t)) {
       // inside a transaction block now() is when it began; on its own a statement is its own transaction.
       // CockroachDB's two clocks never agree, but it has a statement that says it
