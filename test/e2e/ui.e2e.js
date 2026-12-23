@@ -4021,6 +4021,19 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("a browser that translates the page leaves names and data as they are", async () => {
+    const translated = (sel) => page.$$eval(sel, (all) => all.filter((x) => x.translate).length);
+    await go("#table=post&view=table");
+    assert((await page.locator("#grid td").count()) && !(await translated("#grid td, #grid th *, #tables a, #conn")), "the grid and the names of tables");
+    await page.locator('#grid td[data-r="0"][data-c="1"]').dblclick();
+    await page.waitForSelector("#popover:not(.hidden)");
+    assert(!(await translated("#popover *")), "a cell's editor");
+    await page.keyboard.press("Escape");
+    await go("#view=visualizer");
+    assert((await page.locator("#viz .card, #viz .erd-card, #viz [data-col]").count()) && !(await translated("#viz *")), "the diagram");
+    assert((await translated("#toolbar button, .toolbar button")) > 0, "the page's own words can be");
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

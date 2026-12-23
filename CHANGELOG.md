@@ -658,6 +658,7 @@ All notable changes to this project are listed here. The format follows
   nothing there, or what the browser does with them. Typing a Khmer or Hindi letter of two characters now starts an edit.
 - **Phones and tablets:** the keyboard no longer starts a cell's value, a filter or a name with a capital, nor replaces
   words in it.
+- **Pages translated by the browser:** the values in the grid, names of tables and columns, and SQL are left as they are.
 
 ## [2.2.2] - 2026-12-20
 
