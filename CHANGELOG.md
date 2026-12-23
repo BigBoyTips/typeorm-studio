@@ -670,6 +670,74 @@ All notable changes to this project are listed here. The format follows
   without quotes.
 - MySQL 5.7, and 8.0 before 8.0.18: "Explain" in the SQL editor failed with "Unknown EXPLAIN format name: 'TREE'". It
   now shows the plan as a table there.
+- CockroachDB: the SQL editor said "The script left a transaction open, so Studio rolled it back" after every script,
+  also when it had left none and all of its changes were stored. Tables and columns named `family` or `none`, reserved
+  words there, are written in quotes.
+- **PostgreSQL behind PgBouncer, Supabase's or Neon's pooler** (in transaction mode): what a script in the SQL editor
+  set for its session, such as `SET ROLE` or `SET search_path`, its temporary tables and its advisory locks stayed on
+  the pooler's connection, and the application's queries met them there. They are now undone when the script ends.
+- The SQL editor no longer marks every statement as an error ("SHOWPLAN permission denied") for a user of SQL Server
+  without the right to see plans, nor one that reads a view for a user of MySQL or MariaDB without `SHOW VIEW`.
+- The README says which versions of each database the tests have passed on: PostgreSQL 11 to 18, MySQL 5.7 to 9, MariaDB
+  10.6 to 12, SQL Server 2019 to 2025 and MongoDB 4.4 to 8.
+- **With the package `mysql`**, which TypeORM 0.3 takes before `mysql2` when both are installed: a result in the SQL
+  editor with two columns of the same name showed only one of them, and dates before the year 100 as other ones. The
+  editor also underlined the whole statement instead of the name that is wrong.
+- **PGlite** (`typeorm-pglite`): a script in the SQL editor failed and, as its driver has one connection for everything,
+  closed the application's database; one in memory lost its data. Scripts work there now, and leave the connection open.
+- **One of a kind** is said as one: "1 row" under a table with a single row, not "1–1 of 1 rows", "1 column differs" when
+  comparing rows, and "1 entity" when the CLI starts.
+- **TypeScript 7:** the CLI said that `ts-node` isn't installed, as `ts-node` can't compile with that version. It works now
+  when Microsoft's `@typescript/typescript6` is there too, and else the message says what to install. With `tsx`, a column
+  without a type of its own is told so, instead of the advice to set `emitDecoratorMetadata`, which `tsx` ignores.
+- **TiDB:** Explain works; it failed with a syntax error. Analyze shows all that the database measured, not only the names of
+  the steps.
+- **YugabyteDB**, through PostgreSQL's driver: changing one column of a foreign key of two could empty the other one, as this
+  database makes `SET a = a` NULL. And a mistake in an edited materialized view lost the view, as a `DROP` isn't rolled
+  back there: the old version is put back now.
+- **PostgreSQL's partitioned tables** have their rows counted in the sidebar, which said ~0; so do TimescaleDB's hypertables
+  and other tables that some inherit from.
+- **Indexes and constraints** of a table are shown as the database has them: the columns in the order of the index, not of
+  the table, and expressions such as `lower(name)`, which were left out or empty. The columns that an index only
+  carries along (`INCLUDE`) and the condition of a partial index of SQLite are told as such.
+- **A change that a trigger throws away** without an error, as one of PostgreSQL or SQLite can, was reported as saved. It is
+  reported as not saved now, and the edit stays.
+- **MongoDB: "Document failed validation" names the rules** of the collection that failed, with their fields: "pages: maximum
+  10; title is missing", or the description that the schema has for a field.
+- **MongoDB's indexes:** a text index lists its fields instead of `_fts`, and a TTL index says when it removes documents. A
+  view says that it has no indexes, instead of an error.
+- **Database errors say what helps:** on PostgreSQL also the detail and the hint, such as "Key (email)=(a@b.c) already exists."
+  or "Perhaps you meant to reference the column …". Errors don't start with "Error: " or "SqliteError: " any more, and text
+  too long for a SQL Server column is refused with its length and the column's, instead of a message about the protocol.
+- **A statement that takes too long can be stopped** in the SQL view: **Stop** appears while it runs, on PostgreSQL, MySQL,
+  MariaDB and SQL Server. Before, it went on, with one of the application's connections, even after the page was closed.
+  **Analyze** can be stopped too.
+- **A query that nobody waits for is cancelled** on PostgreSQL, MySQL and MariaDB: when the page is closed, or asks for
+  another table, sort or filter by then. On a large table such queries piled up, and after some the next one was refused.
+- **The rows of a very large table don't wait for their count** on PostgreSQL, MySQL and MariaDB. If counting takes long, the
+  page shows the rows and "1–50 of … rows", and fills the number in when it is there.
+- **The statistics of a column of a large table** show its nulls, minimum and maximum when the distinct values take too long.
+  Before, there was only an error, which spoke of a search.
+- **Very long values don't freeze the page.** The grid and the results of the SQL view hold the first 1,000 characters of a value,
+  the row preview the first 50,000 with a button for the rest. Copying, editing and exporting take the whole value, as before.
+- **The first rows don't wait for the comparison with the database**, which takes seconds with very many entities.
+- **A statement in the SQL view that gives millions of rows no longer ends the process.** `SELECT * FROM` a very large table filled
+  the memory, and an application with Studio in it went down with it. Studio keeps the first 100,000 rows of a statement
+  now, and says how many there were (PostgreSQL, MySQL and MariaDB through `mysql2`, SQL Server, SQLite).
+  The same goes for a procedure that is run in the Objects view on MySQL and SQL Server.
+- **Exports and SQL results with very large rows no longer end the process.** An export of 20,000 rows with some JSON was enough
+  where Node had 512 MB. Studio now holds rows for an eighth of the memory that Node may use, and 250 MB at most, and says how
+  many of them there are.
+- **Large MongoDB collections:** turning a page no longer counts all documents again, the rows don't wait for a slow count, and an
+  export holds only as many documents as fit in memory. `db.x.find()` says when there are more than the 1,000 it shows.
+- **Tables that store files open at once.** Every page came with the content of all its files: 25 rows of 10 MB took 16 seconds, and 50
+  couldn't be shown at all. Binary values of more than 100 KB now come as their size. The preview, copying and editing get the
+  content when they need it. PostgreSQL, MySQL, MariaDB, SQL Server and SQLite, for tables with a primary key.
+- **Saving many rows is much faster when the database is far away.** Each row was a statement of its own, or two. New rows on
+  PostgreSQL and MariaDB, one change to many rows, and deletions go together now: with 20 ms to the database, 300 rows
+  take 0.1 to 0.3 seconds instead of 7 to 13. Different edits take half as long.
+- API: a column that is in `sortOrder` twice counts once, as it is there first. With joined columns, the pages could repeat
+  rows and leave out others.
 
 ## [2.2.2] - 2026-12-20
 
