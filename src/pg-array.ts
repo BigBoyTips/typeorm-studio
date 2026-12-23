@@ -59,10 +59,10 @@ export function jsonArrayText(list: unknown[]): string {
 }
 
 /** A JSON list of numbers with each number as text, so that no digit is lost in reading it. */
-export const quoteNumbers = (json: string) => json.replace(/"(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*/g, (m) => (m[0] === '"' ? m : `"${m}"`));
+export const quoteNumbers = (json: string) => json.replace(/"(?:[^"\\]|\\.)*(?:"|\\?$)|-?\d[\d.eE+-]*/g, (m) => (m[0] === '"' ? m : `"${m}"`));
 
 /** A moment with more digits than a Date holds. PostgreSQL reads it back as it is. */
-export const isExactMoment = (v: string) => /^\d{4,}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}\d*[1-9]\d*(?:[+-]\d\d(?::?\d\d){0,2})?$/.test(v);
+export const isExactMoment = (v: string) => /^\d{4,}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}(?=0*[1-9])\d+(?:[+-]\d\d(?::?\d\d){0,2})?$/.test(v);
 
 /** PostgreSQL's text for a moment as a Date, or the text when a Date can't hold it. */
 export function pgMoment(text: string): Date | number | string {
