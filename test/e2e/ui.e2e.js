@@ -4059,6 +4059,36 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("copying works on a page of http:// that isn't localhost, where the browser has no navigator.clipboard", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+      await tab.goto(`${BASE}#table=post&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const pasted = async () => {
+        await tab.evaluate(() => { const t = document.createElement("textarea"); t.id = "pasted"; document.body.append(t); t.focus(); });
+        await tab.keyboard.press("Control+v");
+        const text = await tab.inputValue("#pasted");
+        await tab.evaluate(() => document.querySelector("#pasted").remove());
+        return text;
+      };
+      const column = (await tab.$$eval("#grid thead th", (all) => all.map((h) => h.querySelector(".name")?.textContent))).indexOf("title") - 1;
+      const cell = tab.locator(`#grid td[data-r="1"][data-c="${column}"]`);
+      const title = await cell.textContent();
+      await cell.click({ button: "right" });
+      await tab.locator("#menu .m-item", { hasText: "Copy value" }).first().click();
+      await tab.waitForFunction(() => /Copied/.test(document.querySelector("#toast").textContent));
+      assert((await pasted()) === title, "a cell's value");
+      await tab.click("#export-btn");
+      await tab.locator("#find-code-item").click();
+      await tab.click("#find-code-copy");
+      await tab.waitForFunction(() => /Copied the find/.test(document.querySelector("#toast").textContent));
+      assert(/find\(/.test(await pasted()), "from a popover");
+    } finally {
+      await tab.close();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

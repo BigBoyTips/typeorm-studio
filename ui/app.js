@@ -31,6 +31,19 @@
     for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) n.append(c);
     return n;
   };
+  /** The browser has no `navigator.clipboard` on a page of http:// that isn't localhost, such as http://192.168.1.20:5555. */
+  function copyText(text) {
+    if (navigator.clipboard) return navigator.clipboard.writeText(text);
+    const from = document.activeElement;
+    const box = el("textarea", { readonly: true, "aria-hidden": "true", style: { position: "fixed", top: "0", left: "0", width: "1px", height: "1px", opacity: "0" } });
+    box.value = text;
+    (document.querySelector("dialog[open]") || document.body).append(box); // a dialog keeps the focus inside
+    box.select();
+    const copied = document.execCommand("copy");
+    box.remove();
+    from?.focus({ preventScroll: true });
+    return copied ? Promise.resolve() : Promise.reject(new Error("Not copied"));
+  }
   const ico = (name, extra = "") => el("span", { class: `ico ico-${name} ${extra}`.trim(), "aria-hidden": "true" });
   const store = {
     get(k, d) { try { const v = localStorage.getItem("typeorm-studio:" + k); return (v && JSON.parse(v)) ?? d; } catch { return d; } },
@@ -847,7 +860,7 @@
         requestAnimationFrame(() => requestAnimationFrame(() => selectErd(t.id, true)));
       }),
       el("div", { class: "m-sep" }),
-      item("copy", "Copy name", "copy-name", () => navigator.clipboard.writeText(t.tableName).then(() => toast(`Copied “${t.tableName}”`), () => toast("Clipboard is not available here", true))),
+      item("copy", "Copy name", "copy-name", () => copyText(t.tableName).then(() => toast(`Copied “${t.tableName}”`), () => toast("Clipboard is not available here", true))),
     ];
     const list = el("div", { class: "m-items", role: "menu", "aria-label": `Table ${titleOf(t)}` }, items);
     list.addEventListener("keydown", (e) => {
@@ -1844,7 +1857,7 @@
       }
     }
     if (items.length) items.push(el("div", { class: "m-sep" }));
-    const copy = (text, what) => navigator.clipboard.writeText(text).then(() => toast(`Copied ${what}`), () => toast("Clipboard is not available here", true));
+    const copy = (text, what) => copyText(text).then(() => toast(`Copied ${what}`), () => toast("Clipboard is not available here", true));
     items.push(item("copy", "Copy value", () => copy(asText(v, c), "value"), { "data-act": "copy-value", disabled: v === undefined }));
     if (selectionRange()) items.push(item("copy", "Copy selected cells", () => { const t = rangeAsTsv(); if (t !== null) copy(t, "cells"); }));
     items.push(item("copy", "Copy row as JSON", () => copyPreviewed(dr)));
@@ -2145,7 +2158,7 @@
   }
   function copyPreviewed(dr) {
     const row = Object.fromEntries(allGridColumns().filter((gc) => gc.col).map((gc) => [gc.key, cellValue(dr, gc.key)]).filter(([, v]) => v !== undefined));
-    navigator.clipboard.writeText(JSON.stringify(row, null, 2)).then(() => toast("Copied row as JSON"), () => toast("Clipboard is not available here", true));
+    copyText(JSON.stringify(row, null, 2)).then(() => toast("Copied row as JSON"), () => toast("Clipboard is not available here", true));
   }
   function wireRowPanel() {
     const app = $("#app");
@@ -2912,7 +2925,7 @@
       toast(e.message, true);
       return;
     }
-    navigator.clipboard.writeText(r.sql).then(() => toast(`Copied ${plural(r.rows, "row")} as SQL INSERT`), () => toast("Clipboard is not available here", true));
+    copyText(r.sql).then(() => toast(`Copied ${plural(r.rows, "row")} as SQL INSERT`), () => toast("Clipboard is not available here", true));
   }
   function copyAs(format) {
     if (format === "sql") return copyAsSql();
@@ -2927,7 +2940,7 @@
     else if (format === "tsv") text = [cols.join("\t"), ...objs.map((o) => cols.map((c) => tsvCell(o[c])).join("\t"))].join("\n");
     else text = [`| ${cols.join(" | ")} |`, `| ${cols.map(() => "---").join(" | ")} |`, ...objs.map((o) => `| ${cols.map((c) => cellText(o[c]).replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`)].join("\n");
     closeFloating();
-    navigator.clipboard.writeText(text).then(() => toast(`Copied ${plural(objs.length, "row")} as ${format.toUpperCase()}`), () => toast("Clipboard is not available here", true));
+    copyText(text).then(() => toast(`Copied ${plural(objs.length, "row")} as ${format.toUpperCase()}`), () => toast("Clipboard is not available here", true));
   }
   function openCopyMenu() {
     const m = $("#menu");
@@ -3729,7 +3742,7 @@
     const code = findCode();
     const pop = $("#popover");
     closeFloating();
-    const copy = el("button", { type: "button", class: "btn primary", id: "find-code-copy", onclick: () => navigator.clipboard.writeText(code).then(() => { toast("Copied the find() call"); closeFloating(); }, () => toast("Clipboard is not available here", true)) }, ico("copy"), "Copy");
+    const copy = el("button", { type: "button", class: "btn primary", id: "find-code-copy", onclick: () => copyText(code).then(() => { toast("Copied the find() call"); closeFloating(); }, () => toast("Clipboard is not available here", true)) }, ico("copy"), "Copy");
     pop.replaceChildren(el("div", { class: "pv-body find-code" },
       el("div", { class: "imp-head" }, "TypeORM ", el("code", { text: "find()" }), " for this view"),
       el("pre", { class: "code", id: "find-code", text: code }),
@@ -4376,7 +4389,7 @@
       gc.joined
         ? item("x", "Remove joined column", () => setJoins(joinKeys().filter((k) => k !== c.name)), { "data-act": "unjoin" })
         : item("eye", "Hide column", () => setHidden([...hiddenKeys(), gc.key]), { "data-act": "hide" }),
-      item("copy", "Copy name", () => navigator.clipboard.writeText(gc.joined ? c.name : name).then(() => toast(`Copied “${gc.joined ? c.name : name}”`), () => toast("Clipboard is not available here", true)), { "data-act": "copy-name" }));
+      item("copy", "Copy name", () => copyText(gc.joined ? c.name : name).then(() => toast(`Copied “${gc.joined ? c.name : name}”`), () => toast("Clipboard is not available here", true)), { "data-act": "copy-name" }));
     const m = $("#menu");
     const list = el("div", { class: "m-items", role: "menu", "aria-label": `Column ${name}` }, items);
     list.addEventListener("keydown", (e) => {
@@ -4419,7 +4432,7 @@
     return url.toString();
   }
   function copyRowLink(dr) {
-    navigator.clipboard.writeText(rowLink(dr)).then(() => toast("Copied a link to this row"), () => toast("Clipboard is not available here", true));
+    copyText(rowLink(dr)).then(() => toast("Copied a link to this row"), () => toast("Clipboard is not available here", true));
   }
   const eqFilter = (pairs) => ({ kind: "FilterGroup", id: "root", after: "and", filters: pairs.map(([column, value]) => ({ kind: "ColumnFilter", id: uid(), column, operator: "=", value: isBinary(value) ? binaryText(value) : value, after: "and" })) });
   /** The referenced columns and the values that a foreign-key cell looks for: all of a key of several columns, from its row. */
@@ -5271,7 +5284,7 @@
           sql ? el("pre", { class: "ddl code", text: sql }) : null,
           r.note ? el("p", { class: "note", text: r.note }) : null,
           sql ? el("div", { class: "ep-ddl-actions" },
-            el("button", { class: "btn", onclick: () => navigator.clipboard.writeText(sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"), "Copy"),
+            el("button", { class: "btn", onclick: () => copyText(sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"), "Copy"),
             S.caps.sqlEditor ? el("button", { class: "btn", onclick: () => openSqlWith(sql) }, ico("code"), "Open in SQL") : null) : null,
         ].filter(Boolean));
       } catch (e) {
@@ -5319,7 +5332,7 @@
         const sql = d.up.map((q) => q.query.trim() + ";").join("\n");
         parts.push(...d.up.map((q) => el("pre", { class: "ddl", text: q.query.trim() + ";" })));
         parts.push(el("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
-          el("button", { class: "btn", onclick: () => navigator.clipboard.writeText(sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"), "Copy SQL"),
+          el("button", { class: "btn", onclick: () => copyText(sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"), "Copy SQL"),
           S.caps.sqlEditor ? el("button", { class: "btn", onclick: () => openSqlWith(sql) }, "Open in SQL") : null));
         parts.push(el("p", { class: "note", text: "`npx typeorm migration:generate -d <data-source> <Name>` turns this into a migration." }));
       }
@@ -5356,7 +5369,7 @@
       return el("div", { class: "op-q" },
         el("div", { class: "op-qhead" }, toggle,
           canOpen ? el("button", { class: "icon-btn bare op-open", title: isMongo() ? "Open in the Query view" : "Open in the SQL view", "aria-label": "Open in the editor", onclick: () => openSqlWith(q.sql) }, ico("code")) : null,
-          el("button", { class: "icon-btn bare", title: "Copy SQL", "aria-label": "Copy SQL", onclick: () => navigator.clipboard.writeText(q.sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"))),
+          el("button", { class: "icon-btn bare", title: "Copy SQL", "aria-label": "Copy SQL", onclick: () => copyText(q.sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"))),
         sqlBox,
         el("div", { class: "lbl", text: "Parameters" }),
         el("div", { class: "box", text: JSON.stringify(q.parameters) }),
@@ -6194,7 +6207,7 @@
     const text = format === "tsv"
       ? [cols.join("\t"), ...rows.map((o) => cols.map((c) => tsvCell(o[c])).join("\t"))].join("\n")
       : [`| ${cols.join(" | ")} |`, `| ${cols.map(() => "---").join(" | ")} |`, ...rows.map((o) => `| ${cols.map((c) => cellText(o[c]).replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`)].join("\n");
-    navigator.clipboard.writeText(text).then(() => toast(`Copied ${plural(rows.length, "row")} as ${format === "tsv" ? "TSV" : "Markdown"}`), () => toast("Clipboard is not available here", true));
+    copyText(text).then(() => toast(`Copied ${plural(rows.length, "row")} as ${format === "tsv" ? "TSV" : "Markdown"}`), () => toast("Clipboard is not available here", true));
   }
   function openSqlExportMenu() {
     if (!lastResult || !lastResult.length) return;
@@ -6418,7 +6431,7 @@
     const canEdit = !!S.caps.dbObjectsEdit;
     const entity = entityOf(d);
     const source = d.definition;
-    const copy = () => navigator.clipboard.writeText(source).then(() => toast("Copied definition"), () => toast("Clipboard unavailable", true));
+    const copy = () => copyText(source).then(() => toast("Copied definition"), () => toast("Clipboard unavailable", true));
     const host = el("div", { class: "ob-code", id: "ob-code" });
     const section = (title, ...body) => el("section", { class: "ep-sec" }, el("h3", {}, title), body);
     box.replaceChildren(
@@ -7052,7 +7065,7 @@
     $("#views-btn").onclick = () => T() && openViewsMenu();
     $("#columns-btn").onclick = () => T() && openColumnsMenu();
     $("#export-btn").onclick = () => T() && openExportMenu();
-    $("#sel-stats").onclick = () => navigator.clipboard.writeText($("#sel-stats").textContent).then(() => toast("Copied the selection summary"), () => toast("Clipboard is not available here", true));
+    $("#sel-stats").onclick = () => copyText($("#sel-stats").textContent).then(() => toast("Copied the selection summary"), () => toast("Clipboard is not available here", true));
     $("#import-btn").onclick = () => T() && pickImportFile();
     $("#import-file").addEventListener("change", onImportFile);
     $("#refresh-btn").onclick = () => T() && confirmDiscard() && (resetPending(), load());

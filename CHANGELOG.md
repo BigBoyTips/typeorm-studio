@@ -661,6 +661,8 @@ All notable changes to this project are listed here. The format follows
 - **Pages translated by the browser:** the values in the grid, names of tables and columns, and SQL are left as they are.
 - **Contrast themes of Windows:** Studio's icons were blank there, and nothing showed the open table, selected rows and
   cells, or unsaved changes.
+- **Copy buttons and menus on a page of `http://` that isn't localhost** (`http://192.168.1.20:5555`, say) did nothing,
+  because the browser has no clipboard for pages there. They now copy in another way.
 
 ## [2.2.2] - 2026-12-20
 
