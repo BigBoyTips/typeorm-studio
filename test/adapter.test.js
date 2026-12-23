@@ -5088,3 +5088,33 @@ test("a vector column of SQL Server 2025 can be sorted and filtered by its value
     await own.destroy();
   }
 });
+
+test("sql-explain shows a table where MySQL has no tree, and no ANALYZE", { skip: DB !== "mysql" }, async () => {
+  const createQueryRunner = ds.createQueryRunner;
+  const asked = [];
+  // answers as MySQL 5.7 does
+  ds.createQueryRunner = function (...args) {
+    const runner = createQueryRunner.apply(this, args);
+    const query = runner.query;
+    runner.query = function (sql, ...rest) {
+      asked.push(sql);
+      if (/^EXPLAIN FORMAT=TREE/.test(sql)) return Promise.reject(new Error("Unknown EXPLAIN format name: 'TREE'"));
+      if (/^EXPLAIN ANALYZE/.test(sql)) return Promise.reject(new Error(`You have an error in your SQL syntax; check the manual for the right syntax to use near '${sql.slice(8)}' at line 1`));
+      return query.call(this, sql, ...rest);
+    };
+    return runner;
+  };
+  try {
+    for (const analyze of [false, true]) {
+      const { plans: [select, wrong] } = await call({ procedure: "sql-explain", sql: "SELECT * FROM book WHERE id = 1; SELECT nothing FROM book", analyze });
+      assert.equal(select.error, null, select.error);
+      assert.equal(select.text, null);
+      assert.ok("select_type" in select.rows[0], JSON.stringify(select.rows));
+      assert.equal(select.note ?? null, analyze ? "This version of MySQL can't analyze, so this is the estimated plan. Nothing ran." : null);
+      assert.match(wrong.error, /Unknown column 'nothing'/);
+    }
+    assert.ok(asked.some((sql) => /^EXPLAIN ANALYZE/.test(sql)));
+  } finally {
+    ds.createQueryRunner = createQueryRunner;
+  }
+});

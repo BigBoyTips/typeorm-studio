@@ -3234,14 +3234,18 @@ export class TypeormStudioAdapter {
           // MariaDB has no tree format: its table, with the measured r_ columns when analyzed
           return { text: null, rows: (await runner.query(`${analyze ? "ANALYZE" : "EXPLAIN"} ${text}`)) as Record<string, unknown>[] };
         }
-        const rows = (await runner.query(`EXPLAIN ${analyze ? "ANALYZE" : "FORMAT=TREE"} ${text}`)) as Record<string, unknown>[];
-        const tree = rows.map((r) => String(Object.values(r)[0])).join("\n");
+        const rows = (await runner.query(`EXPLAIN ${analyze ? "ANALYZE" : "FORMAT=TREE"} ${text}`).catch((e) => {
+          // MySQL 5.7 knows neither, and 8.0 has them from 8.0.16 and 8.0.18 on
+          if (!/Unknown EXPLAIN format|near 'ANALYZE\b/i.test(e.message)) throw e;
+          return null;
+        })) as Record<string, unknown>[] | null;
+        const tree = rows?.map((r) => String(Object.values(r)[0])).join("\n");
         // MySQL can't draw (or analyze) single-table UPDATE and DELETE as a tree: its table instead
-        if (!/not executable by iterator executor/.test(tree)) return { text: tree, rows: null };
+        if (tree !== undefined && !/not executable by iterator executor/.test(tree)) return { text: tree, rows: null };
         return {
           text: null,
           rows: (await runner.query(`EXPLAIN FORMAT=TRADITIONAL ${text}`)) as Record<string, unknown>[], // from 9 on, a plain EXPLAIN is a tree
-          note: analyze ? "MySQL analyzes only SELECT and multi-table UPDATE and DELETE statements, so this is the estimated plan. Nothing ran." : null,
+          note: !analyze ? null : !rows ? "This version of MySQL can't analyze, so this is the estimated plan. Nothing ran." : "MySQL analyzes only SELECT and multi-table UPDATE and DELETE statements, so this is the estimated plan. Nothing ran.",
         };
       } finally {
         if (runner.isTransactionActive) await runner.rollbackTransaction().catch(() => undefined);

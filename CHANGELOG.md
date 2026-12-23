@@ -668,6 +668,8 @@ All notable changes to this project are listed here. The format follows
 - MySQL 9: "Explain" of an UPDATE or DELETE said "not executable by iterator executor" instead of the plan, a filter for
   one of several dates left out `0000-00-00`, and the SQL editor wrote a table named `library`, a reserved word there,
   without quotes.
+- MySQL 5.7, and 8.0 before 8.0.18: "Explain" in the SQL editor failed with "Unknown EXPLAIN format name: 'TREE'". It
+  now shows the plan as a table there.
 
 ## [2.2.2] - 2026-12-20
 
