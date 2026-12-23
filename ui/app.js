@@ -6632,12 +6632,12 @@
     "current_date current_role current_schema current_time current_timestamp current_user cursor database databases day_hour day_microsecond day_minute " +
     "day_second dbcc deallocate dec decimal declare default deferrable delayed delete delete_domain_id dense_rank deny desc describe deterministic distinct " +
     "distinctrow distributed div do do_domain_ids double drop dual each else elseif empty enclosed end errlvl escape escaped except exec execute exists " +
-    "exit explain external false fetch file fillfactor first_value float float4 float8 for force foreign freetext freetexttable freeze from full fulltext " +
+    "exit explain external false family fetch file fillfactor first_value float float4 float8 for force foreign freetext freetexttable freeze from full fulltext " +
     "function generated get goto grant group grouping groups having high_priority holdlock hour_microsecond hour_minute hour_second identity " +
     "identity_insert identitycol if ignore ignore_domain_ids ilike in index infile initially inner inout insensitive insert int int1 int2 int3 int4 int8 " +
     "integer intersect interval into io_after_gtids io_before_gtids is isnull iterate join json_table key keys kill lag last_value lateral lead leading " +
     "leave left library like limit linear lineno lines load localtime localtimestamp lock long longblob longtext loop low_priority match maxvalue mediumblob " +
-    "mediumint mediumtext merge middleint minute_microsecond minute_second mod modifies national natural no_write_to_binlog nocheck nonclustered not " +
+    "mediumint mediumtext merge middleint minute_microsecond minute_second mod modifies national natural no_write_to_binlog nocheck nonclustered none not " +
     "nothing notnull nth_value ntile null nullif numeric of off offset offsets on only open opendatasource openquery openrowset openxml optimize " +
     "optimizer_costs option optionally or order out outer outfile over overlaps page_checksum partition percent percent_rank pivot placing plan precision " +
     "primary print proc procedure public purge qualify raise raiserror range rank read read_write reads readtext real reconfigure recursive ref_system_id " +

@@ -5118,3 +5118,22 @@ test("sql-explain shows a table where MySQL has no tree, and no ANALYZE", { skip
     ds.createQueryRunner = createQueryRunner;
   }
 });
+
+test("CockroachDB: only a script that leaves a transaction open is said to", async () => {
+  const { TypeormStudioAdapter } = require("../dist");
+  const adapter = Object.assign(Object.create(TypeormStudioAdapter.prototype), { dataSource: { options: { type: "cockroachdb" } } });
+  const end = async (status) => {
+    const asked = [];
+    const query = async (sql) => {
+      asked.push(sql);
+      return sql === "SHOW TRANSACTION STATUS" ? [{ "TRANSACTION STATUS": status }] : /now\(\)/.test(sql) ? [{ open: true }] : [];
+    };
+    return [await adapter.endOpenTransaction({ query }, "SELECT 1"), asked.includes("ROLLBACK")];
+  };
+  assert.deepEqual(await end("NoTxn"), [null, false]);
+  for (const status of ["Open", "Aborted"]) {
+    const [note, rolledBack] = await end(status);
+    assert.match(note, /left a transaction open/);
+    assert.ok(rolledBack);
+  }
+});

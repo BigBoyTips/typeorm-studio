@@ -670,6 +670,9 @@ All notable changes to this project are listed here. The format follows
   without quotes.
 - MySQL 5.7, and 8.0 before 8.0.18: "Explain" in the SQL editor failed with "Unknown EXPLAIN format name: 'TREE'". It
   now shows the plan as a table there.
+- CockroachDB: the SQL editor said "The script left a transaction open, so Studio rolled it back" after every script,
+  also when it had left none and all of its changes were stored. Tables and columns named `family` or `none`, reserved
+  words there, are written in quotes.
 
 ## [2.2.2] - 2026-12-20
 

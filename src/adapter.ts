@@ -2992,9 +2992,10 @@ export class TypeormStudioAdapter {
   private async endOpenTransaction(runner: QueryRunner, sql: string): Promise<string | null> {
     const t = this.dataSource.options.type;
     if (/postgres|cockroach/.test(t)) {
-      // inside a transaction block now() is when it began; on its own a statement is its own transaction
-      const open = await runner.query("SELECT now() <> statement_timestamp() AS open").then(
-        (rows: { open: boolean }[]) => rows[0]?.open === true,
+      // inside a transaction block now() is when it began; on its own a statement is its own transaction.
+      // CockroachDB's two clocks never agree, but it has a statement that says it
+      const open = await runner.query(t === "postgres" ? "SELECT now() <> statement_timestamp() AS open" : "SHOW TRANSACTION STATUS").then(
+        ([row]: Record<string, unknown>[]) => (t === "postgres" ? row?.open === true : Object.values(row ?? {})[0] !== "NoTxn"),
         () => true, // "current transaction is aborted"
       );
       if (!open) return null;
