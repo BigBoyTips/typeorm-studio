@@ -718,6 +718,8 @@ All notable changes to this project are listed here. The format follows
   page shows the rows and "1–50 of … rows", and fills the number in when it is there.
 - **The statistics of a column of a large table** show its nulls, minimum and maximum when the distinct values take too long.
   Before, there was only an error, which spoke of a search.
+- **Very long values don't freeze the page.** The grid and the results of the SQL view hold the first 1,000 characters of a value,
+  the row preview the first 50,000 with a button for the rest. Copying, editing and exporting take the whole value, as before.
 
 ## [2.2.2] - 2026-12-20
 

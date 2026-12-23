@@ -570,17 +570,21 @@
     return el("button", { class: on ? "on" : "", title: on ? label : `${label} (select: false in the entity)`, "aria-label": label, "aria-pressed": String(on), "data-act": "reveal", onclick: (e) => { e.stopPropagation(); toggleReveal(c); } }, ico("eye"));
   }
   const maskNote = () => el("span", { class: "null", title: "Hidden: select: false in the entity", "aria-label": "hidden value", role: "img", text: MASK });
-  function format(c, v) {
+  /** The start of a long text. A cell shows one line: some megabytes in each would keep the browser busy for seconds. */
+  const clip = (text, max = 1000) => (text.length > max ? text.slice(0, max) + "…" : text);
+  /** The size of the binary data that base64 text stands for. */
+  const binarySize = (b64) => (b64.length / 4) * 3 - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+  function format(c, v, max) {
     if (v === null || v === undefined) return el("span", { class: "null", text: "NULL" });
     const d = asDate(c, v);
     if (d) return el("span", {}, highlight(localStamp(d)));
     if (isBinary(v)) {
-      const size = atob(v.$binary).length;
+      const size = binarySize(v.$binary);
       return size && size <= 32 && !v.subType ? el("span", {}, highlight(binaryText(v))) : el("span", { class: "null", text: `<binary ${plural(size, "byte")}>` });
     }
     if ((c && c.group === "boolean") || typeof v === "boolean") return String(isTrue(v));
     const text = typeof v === "object" ? JSON.stringify(v) : String(v);
-    return el("span", {}, highlight(text));
+    return el("span", {}, highlight(clip(text, max)));
   }
   /*
    * In a JSON column, a string is JSON text everywhere in this file, as typed in the editor or found in a
@@ -2160,13 +2164,22 @@
       return el("span", { class: "v" }, highlight(v), el("span", { class: "null rp-utc", title: "The time in the ObjectId: when it was made", text: `made ${localStamp(made)} (${made.toISOString()})` }));
     }
     const isJson = v !== null && v !== undefined && !isBinary(v) && (typeof v === "object" || c.group === "json");
-    if (isJson) return el("pre", { class: "v json" }, highlight(typeof v === "string" ? prettyJson(v) : JSON.stringify(v, null, 2)));
+    if (isJson) return longText(el("pre", { class: "v json" }), typeof v === "string" ? prettyJson(v) : JSON.stringify(v, null, 2));
     if (c.fk && dr.kind === "row" && v !== null && v !== undefined) {
       const line = el("span", { class: "null rp-utc rp-fk" });
       fkLabel(c, v, dr).then((label) => { if (label) line.textContent = `→ ${label}`; });
       return el("span", { class: "v" }, format(c, v), line);
     }
-    return el("span", { class: "v" }, format(c, v));
+    if (typeof v === "string" && v.length > PANEL_TEXT) return longText(el("span", { class: "v" }), v);
+    return el("span", { class: "v" }, format(c, v, Infinity));
+  }
+  const PANEL_TEXT = 50_000;
+  /** `text` in `box`; of a very long one the start, and a button for the rest. */
+  function longText(box, text) {
+    if (text.length <= PANEL_TEXT) { box.append(...[highlight(text)].flat()); return box; }
+    const all = el("button", { type: "button", class: "btn sm rp-all", onclick: (e) => { e.stopPropagation(); box.replaceChildren(...[highlight(text)].flat()); } }, `Show all ${text.length.toLocaleString()} characters`);
+    box.append(...[highlight(clip(text, PANEL_TEXT))].flat(), all);
+    return box;
   }
   const panelFieldEl = (key) => $(`#rp-body .rp-field[data-col="${CSS.escape(key)}"] .rp-edit`);
   function editPanelField(key) {
@@ -6170,7 +6183,7 @@
         x.error ? el("pre", { class: "err-msg", text: x.error }) : null,
         cols.length ? el("div", { class: "sql-plan-rows" }, el("table", { class: "plain-grid" },
           el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c })))),
-          el("tbody", {}, x.rows.slice(0, shown).map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c])))))))) : null);
+          el("tbody", {}, x.rows.slice(0, shown).map((row) => el("tr", {}, cols.map((c) => el("td", { title: clip(asText(row[c]), 400) }, format(null, row[c])))))))) : null);
     }));
     box.classList.remove("hidden");
     const failedAt = r.results.findIndex((x) => x.error);
@@ -6209,7 +6222,7 @@
           const cols = [...new Set(p.rows.flatMap((x) => Object.keys(x)))];
           return el("div", { class: "sql-plan-rows" }, el("table", { class: "plain-grid sql-plan-table" },
             el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c })))),
-            el("tbody", {}, p.rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c]))))))));
+            el("tbody", {}, p.rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: clip(asText(row[c]), 400) }, format(null, row[c]))))))));
         })() : null)));
       box.classList.remove("hidden");
       const failed = plans.filter((p) => p.error).length;
@@ -6258,7 +6271,7 @@
           onclick: () => sortSqlBy(c), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); sortSqlBy(c); } } },
           el("span", { text: c }), dir ? ico(dir === "asc" ? "up" : "down", "sorted") : null);
       }))),
-      el("tbody", {}, rows.slice(0, 5000).map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c])))))));
+      el("tbody", {}, rows.slice(0, 5000).map((row) => el("tr", {}, cols.map((c) => el("td", { title: clip(asText(row[c]), 400) }, format(null, row[c])))))));
   }
   function sortSqlBy(col) {
     const dir = !sqlSort || sqlSort.col !== col ? "asc" : sqlSort.dir === "asc" ? "desc" : null;
@@ -6677,7 +6690,7 @@
       const cols = [...new Set(rows.flatMap((x) => Object.keys(x)))];
       return el("div", { class: "ob-result" }, el("table", { class: "plain-grid" },
         el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c || "(no name)" })))),
-        el("tbody", {}, rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c]))))))));
+        el("tbody", {}, rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: clip(asText(row[c]), 400) }, format(null, row[c]))))))));
     };
     const count = (set, i) => r.truncated?.[i] ? `first ${plural(set.length, "row")} (more not shown)` : plural(set.length, "row");
     const summary = [r.rolledBack ? "Done, then rolled back" : "Done", r.sets.length === 1 ? count(r.sets[0], 0) : null, r.affected ? `${plural(r.affected, "row")} ${r.rolledBack ? "changed" : "affected"}` : null, `${r.durationMs} ms`];

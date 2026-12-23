@@ -4220,6 +4220,38 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("very long values: the grid holds their start, the preview gives all of it on request, and an editor the whole", async () => {
+    const tab = await browser.newPage();
+    try {
+      const long = "word ".repeat(200_000);
+      await tab.route("**/api", async (route) => {
+        const body = route.request().postDataJSON();
+        if (body.procedure !== "query" || body.table !== "Post") return route.continue();
+        const json = await (await route.fetch()).json();
+        if (json.result.rows.length) json.result.rows[0].title = long;
+        await route.fulfill({ json });
+      });
+      await tab.goto(`${BASE}#table=post&view=table`);
+      const cell = tab.locator('#grid tbody tr[data-r="0"] td', { hasText: "word word" });
+      await cell.waitFor();
+      const text = await cell.innerText();
+      assert(text.length < 1100 && text.endsWith("…"), `${text.length} characters in the cell`);
+      await cell.click();
+      await tab.click("#preview-btn");
+      const field = tab.locator('#rp-body .rp-field[data-col="title"]');
+      const all = field.locator(".rp-all");
+      assert((await all.innerText()) === "Show all 1,000,000 characters", await all.innerText());
+      await all.click();
+      assert((await field.locator(".v").evaluate((n) => n.textContent.length)) === long.length, "the whole text");
+      assert((await tab.locator("#rp-body textarea").count()) === 0 && (await tab.evaluate(() => document.activeElement.tagName)) !== "TEXTAREA", "no editor opened");
+      await cell.dblclick();
+      await tab.waitForFunction((n) => document.activeElement.value?.length === n, long.length);
+      await tab.keyboard.press("Escape");
+    } finally {
+      await tab.close();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");
