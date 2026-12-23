@@ -7045,7 +7045,8 @@
     S.caps = S.meta.capabilities || {};
     // a boolean[] isn't true or false, and a timestamptz[] isn't a date: such a list is shown and edited as [a, b]
     for (const t of S.meta.tables) {
-      for (const c of t.columns) if (c.isArray && ["boolean", "enum", "datetime", "time"].includes(c.group)) { c.itemGroup = c.group; c.group = "raw"; }
+      // nor is one that its transformer shows as yes or 31/01/2024
+      for (const c of t.columns) if ((c.isArray && ["boolean", "enum", "datetime", "time"].includes(c.group)) || c.shownAsText) { c.itemGroup = c.group; c.group = "raw"; }
     }
     S.tables = new Map(S.meta.tables.map((t) => [t.id, t]));
   }

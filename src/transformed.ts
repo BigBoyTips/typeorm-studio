@@ -120,7 +120,8 @@ export function readTransformed(c: ColumnMetadata, text: string, read: (v: unkno
   });
   if (!refused && problem === undefined && !/array|object|boolean/.test(shownAs)) {
     // nothing says it is wrong, unless nothing at all came of it: a class whose own field is stored
-    return (to(typed) === undefined ? own()?.value : undefined) ?? typed;
+    // or it is a true where the transformer shows, and takes, yes
+    return (to(typed) === undefined || typeof typed === "boolean" ? own()?.value : undefined) ?? typed;
   }
   const why = problem instanceof Error ? ` (its transformer: ${problem.message})` : "";
   const kind = shownAs;

@@ -47,6 +47,8 @@ export interface StudioColumn {
   isMasked: boolean;
   /** The entity has a `transformer` for it: values are what that shows, whatever the column's type. */
   hasTransformer?: boolean;
+  /** The transformer shows a boolean, date or time as something else (yes, 31/01/2024), which is edited as text. */
+  shownAsText?: boolean;
   defaultValue: string | null;
   enumValues: string[];
   /** For the column that says which entity a row is (table inheritance): the entity of each value. */

@@ -650,9 +650,9 @@ export class TypeormStudioAdapter {
       isInsertable: c.isInsert && !c.generatedType && !rowVersion,
       isUpdatable: c.isUpdate && !c.generatedType && !rowVersion,
       isMasked: !c.isSelect,
-      ...(c.transformer ? { hasTransformer: true } : {}),
+      ...(c.transformer ? { hasTransformer: true, ...(this.shownAsText(c) ? { shownAsText: true } : {}) } : {}),
       defaultValue: stringifyDefault(c.default),
-      enumValues: (c.enum ?? []).map(String),
+      enumValues: this.shownEnum(c),
       length: c.length ? String(c.length) : null,
       ...(c.precision ? { precision: c.precision, scale: c.scale } : {}),
       comment: c.comment || null,
@@ -1389,6 +1389,38 @@ export class TypeormStudioAdapter {
     return t === "CLOB" || t === "NCLOB" || t === "BLOB" ? t : undefined;
   }
 
+  /** What the transformer of a column shows for a value of the database, as the UI gets it. */
+  private sample(c: ColumnMetadata, value: unknown): unknown {
+    try {
+      const shown = this.hydrated(value, c);
+      return shown === undefined ? null : JSON.parse(JSON.stringify(shown, jsonReplacer));
+    } catch {
+      return null; // it takes other values than this one
+    }
+  }
+
+  /** Whether the transformer of a boolean, date or time column shows it as something else, which no checkbox or calendar can edit. */
+  private shownAsText(c: ColumnMetadata): boolean {
+    if (c.isArray) return false;
+    const { group, name } = columnType(c);
+    const looks = (value: unknown, like: RegExp) => {
+      const shown = this.sample(c, value);
+      return shown === null || (typeof shown === "string" && like.test(shown));
+    };
+    if (group === "boolean") return [true, false].some((v) => !["boolean", "object"].includes(typeof this.sample(c, v)));
+    if (group === "datetime") return !looks(name === "date" ? "2024-01-31" : new Date(Date.UTC(2024, 0, 31, 10, 30)), /^\d{4}-\d\d-\d\d([T ]\d\d:\d\d|$)/);
+    if (group === "time") return !looks("10:30:00", /^\d\d:\d\d/);
+    return false;
+  }
+
+  /** The values of an enum, as its transformer shows them. */
+  private shownEnum(c: ColumnMetadata): string[] {
+    const stored = (c.enum ?? []).map(String);
+    if (!c.transformer || c.isArray || columnType(c).group !== "enum") return stored;
+    const shown = stored.map((v) => this.sample(c, v));
+    return shown.every((v) => typeof v === "string") && new Set(shown).size === stored.length ? (shown as string[]) : stored;
+  }
+
   /** Whether a column with a transformer shows some value as just this text. */
   private shownAs(c: ColumnMetadata, text: string): boolean {
     if (!c.transformer || c.isArray || columnType(c).group === "json") return false;
@@ -1874,6 +1906,7 @@ export class TypeormStudioAdapter {
       const each = (x: unknown): unknown => (x === null ? null : Array.isArray(x) ? x.map(each) : typeof x === "string" && isExactMoment(x) ? x : this.coerceValue(c, x));
       return list.map(each);
     }
+    if (c.transformer && typeof v === "boolean" && columnType(c).group === "boolean") v = String(v); // a true for the "yes" of its transformer
     if (c.transformer && (typeof v === "string" || typeof v === "number") && columnType(c).group !== "json" && !(typeof v === "number" && takes(c, v))) v = String(v);
     if (c.transformer && typeof v === "string" && columnType(c).group !== "json") return readTransformed(c, v, (x) => this.coerceValue(c, x));
     const out = this.coerceValue(c, v);

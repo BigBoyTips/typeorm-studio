@@ -604,6 +604,8 @@ All notable changes to this project are listed here. The format follows
   stored as NULL, though the save was reported as done.
 - **Searching a table without a text column** for a word shows no rows. It showed all of them, as if each one matched.
   What a transformer shows for a number or a date (`usr_12`, `high`) can be searched for.
+- **Booleans, dates and times that a transformer shows as text** (`yes`, `31/01/2024`) are shown and edited as that text. A
+  `no` was shown as `true`, and picking `true` for it stored false. An enum offers the names its transformer shows.
 
 ## [2.2.2] - 2026-12-20
 

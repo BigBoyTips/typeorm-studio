@@ -4761,3 +4761,51 @@ test("a search shows the rows that match, also where no column holds text", asyn
     await own.destroy();
   }
 });
+
+test("the page is told of booleans, dates and times that a transformer shows as text, and of its names for an enum", async () => {
+  const given = (f) => (v) => (v === null || v === undefined ? v : f(v));
+  const column = (type, to, from, more = {}) => ({ type, nullable: true, ...more, transformer: { to: given(to), from: given(from) } });
+  class Moment { constructor(at) { this.at = at; } toJSON() { return new Date(this.at).toISOString(); } }
+  const names = { a: "Active", s: "Stopped" };
+  const list = DB === "sqlite" || DB === "mssql" ? "simple-enum" : "enum";
+  const datetime = { postgres: "timestamptz", mssql: "datetime2" }[DB] ?? "datetime";
+  const own = await new DataSource({
+    ...CONNECTIONS[DB],
+    entities: [new EntitySchema({
+      name: "StudioWords", tableName: "studio_words",
+      columns: {
+        id: { type: Number, primary: true },
+        yes: column(Boolean, (v) => v === "yes", (v) => (v ? "yes" : "no")),
+        flipped: column(Boolean, (v) => !v, (v) => !v),
+        day: column("date", (v) => v.split("/").reverse().join("-"), (v) => String(v).split("-").reverse().join("/")),
+        same: column("date", (v) => v, (v) => v),
+        at: column(datetime, (v) => new Date(v.at), (v) => new Moment(v)),
+        state: column(list, (v) => Object.keys(names).find((k) => names[k] === v), (v) => names[v], { enum: ["a", "s"] }),
+        broken: column(Boolean, (v) => v, () => { throw new Error("not this one"); }),
+      },
+    })],
+    synchronize: true,
+  }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const ok = async (request) => {
+      const r = await run({ table: "StudioWords", ...request });
+      assert.equal(r.ok, true, r.error?.message);
+      return JSON.parse(JSON.stringify(r.result, jsonReplacer));
+    };
+    const { columns } = (await ok({ procedure: "introspect" })).tables[0];
+    assert.deepEqual(columns.filter((c) => c.shownAsText).map((c) => c.name), ["yes", "day"]);
+    assert.deepEqual(columns.find((c) => c.name === "state").enumValues, ["Active", "Stopped"]);
+    await ok({ procedure: "insert", rows: [{ id: 1, yes: true, flipped: true, state: "Stopped", day: "01/02/2024" }] });
+    const stored = async () => (await own.query(`SELECT * FROM ${own.driver.escape("studio_words")}`))[0];
+    const first = await stored();
+    assert.deepEqual([Number(first.yes), Number(first.flipped), first.state], [1, 0, "s"], "a true is a yes, and what a transformer shows as true");
+    await ok({ procedure: "save", updates: [{ row: { id: 1 }, changes: { yes: "no", flipped: false, state: "Active" } }] });
+    const then = await stored();
+    assert.deepEqual([Number(then.yes), Number(then.flipped), then.state], [0, 1, "a"]);
+  } finally {
+    await own.query(`DROP TABLE ${own.driver.escape("studio_words")}`);
+    if (DB === "postgres") await own.query("DROP TYPE IF EXISTS studio_words_state_enum");
+    await own.destroy();
+  }
+});
