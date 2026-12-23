@@ -30,7 +30,7 @@ import { endSession, oracleSession, mssqlSession } from "./session";
 import { dateOnly, intervalText, mssqlTable, mysqlMoment, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
-import { readTransformed } from "./transformed";
+import { readTransformed, readsBack, takes } from "./transformed";
 import { dayStart, readDay, readMoment } from "./zone";
 
 // TypeORM's index doesn't name these two, and their own files aren't found with `moduleResolution: "bundler"`
@@ -1736,11 +1736,10 @@ export class TypeormStudioAdapter {
     if (c.type === Number && !c.transformer && SQLITE.test(String(this.dataSource.options.type)) && (typeof v === "number" || (typeof v === "string" && /^-?\d{16,}$/.test(v)))) return v;
     let value: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
     if (c.transformer && value && typeof value === "object") {
-      try {
-        JSON.stringify(value, jsonReplacer);
-      } catch {
-        value = String(value); // a class that refers to itself, which would fail the whole reply
-      }
+      // of a class that only the application can make, such as an id of its own, what is stored is shown: that can be sent back,
+      // and for a key it is what the foreign keys to it hold
+      const stored: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), Object.create(c, { transformer: { value: undefined } }) as ColumnMetadata);
+      if (!readsBack(c, value, stored, c.isPrimary)) value = stored;
     }
     return columnType(c).name === "bit" && columnType(c).group === "boolean" ? bitAsBoolean(value) : value;
   }
@@ -1856,6 +1855,7 @@ export class TypeormStudioAdapter {
       const each = (x: unknown): unknown => (x === null ? null : Array.isArray(x) ? x.map(each) : typeof x === "string" && isExactMoment(x) ? x : this.coerceValue(c, x));
       return list.map(each);
     }
+    if (c.transformer && (typeof v === "string" || typeof v === "number") && columnType(c).group !== "json" && !(typeof v === "number" && takes(c, v))) v = String(v);
     if (c.transformer && typeof v === "string" && columnType(c).group !== "json") return readTransformed(c, v, (x) => this.coerceValue(c, x));
     const out = this.coerceValue(c, v);
     // TypeORM sets the milliseconds of what it stores in a `datetime` of SQL Server to 0, in the Date itself
@@ -2640,7 +2640,7 @@ export class TypeormStudioAdapter {
     const head = `INSERT INTO ${target} (${cols.map((c) => this.esc(c.databaseName)).join(", ")})${always ? " OVERRIDING SYSTEM VALUE" : ""} VALUES`;
     if (!m.primaryColumns.length) throw new StudioError(`${m.name} has no primary key`);
     for (const row of rows) for (const c of m.primaryColumns) if (!(c.databaseName in row)) throw new StudioError(`Row is missing primary key ${c.databaseName}`);
-    const keyOf = (r: Record<string, unknown>) => JSON.stringify(m.primaryColumns.map((c) => { const v = r[c.databaseName]; return v instanceof Date ? v.toISOString() : String((v instanceof Uint8Array ? Buffer.from(v) : sentBinary(v)?.data)?.toString("hex") ?? v); }));
+    const keyOf = (r: Record<string, unknown>) => JSON.stringify(m.primaryColumns.map((c) => { const v = r[c.databaseName]; return v instanceof Date ? v.toISOString() : String((v instanceof Uint8Array ? Buffer.from(v) : sentBinary(v)?.data)?.toString("hex") ?? (typeof v === "object" && v !== null ? JSON.stringify(v, jsonReplacer).replace(/^"|"$/g, "") : v)); }));
     // One query for a single-column key; a composite key, or one with a moment or a FLOAT in it, reads row by row.
     const single = m.primaryColumns.length === 1 && columnType(m.primaryColumns[0]).group !== "datetime" && !this.singleFloat(m.primaryColumns[0]);
     const found = new Map<string, Record<string, unknown>>();

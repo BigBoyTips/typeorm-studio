@@ -4495,10 +4495,10 @@ test("a Set, a Map or a class of the application, given by a transformer, is sho
     const first = { id: 1, tags: "a,b", sized: "2:a,b", pairs: '[["k",1]]', point: "1 2", price: "5 EUR" };
     await own.query(`INSERT INTO ${table} (id, tags, sized, pairs, point, price) VALUES (1, 'a,b', '2:a,b', '[["k",1]]', '1 2', '5 EUR')`);
     const [row] = (await send({ procedure: "query", pageIndex: 0, pageSize: 5, sortOrder: [] })).result.rows;
-    assert.deepEqual(row, { id: 1, tags: ["a", "b"], sized: ["a", "b"], pairs: [["k", 1]], point: "1 2", price: { amount: "5", currency: "EUR" } });
+    assert.deepEqual(row, { id: 1, tags: ["a", "b"], sized: ["a", "b"], pairs: [["k", 1]], point: "1 2", price: "5 EUR" });
 
     const text = (v) => (typeof v === "string" ? v : JSON.stringify(v));
-    const lists = ["tags", "sized", "pairs", "point"];
+    const lists = ["tags", "sized", "pairs", "point", "price"];
     // saved as they are shown, they stay the same
     const same = await send({ procedure: "save", updates: [{ row: { id: 1 }, changes: Object.fromEntries(lists.map((k) => [k, text(row[k])])), original: Object.fromEntries(lists.map((k) => [k, row[k]])) }] });
     assert.equal(same.ok, true, same.error?.message);
@@ -4549,6 +4549,58 @@ test("MySQL's FLOAT with a scale is found by the value that is shown, also as a 
     } finally {
       await own.query("DROP TABLE studio_scaled");
       await own.destroy();
+    }
+  }
+});
+
+test("rows whose key is a class of the application are linked, edited, copied and deleted", async () => {
+  class Method { constructor(v) { this.v = v; } getValue() { return this.v; } }
+  class Text { constructor(v) { this.v = v; } toString() { return String(this.v); } }
+  class Field { constructor(v) { this.value = v; } }
+  class Private { #v; constructor(v) { this.#v = v; } get value() { return this.#v; } }
+  class Json { constructor(v) { this.v = v; } get() { return this.v; } toJSON() { return this.v; } }
+  const given = (f) => (v) => (v === null || v === undefined ? v : f(v));
+  const kinds = [[Method, (x) => x.getValue()], [Text, (x) => x.toString()], [Field, (x) => x.value], [Private, (x) => x.value], [Json, (x) => x.get()]];
+  for (const type of [String, Number]) {
+    const [a, b, c] = type === String ? ["u-1", "u-2", "u-3"] : [1, 2, 3];
+    for (const [Class, to] of kinds) {
+      const own = await new DataSource({
+        ...CONNECTIONS[DB],
+        entities: [
+          new EntitySchema({ name: "StudioOwnId", tableName: "studio_own_id", columns: { id: { type, primary: true, ...(type === String ? { length: 20 } : {}), transformer: { to: given(to), from: given((v) => new Class(v)) } }, n: { type: Number } } }),
+          new EntitySchema({ name: "StudioOwnRef", tableName: "studio_own_ref", columns: { id: { type: Number, primary: true } }, relations: { owner: { type: "many-to-one", target: "StudioOwnId", nullable: true, joinColumn: { name: "ownerId" } } } }),
+        ],
+        synchronize: true,
+      }).initialize();
+      const what = `${type.name} ${Class.name}`;
+      try {
+        const run = createStudioDispatcher(own);
+        const ok = async (request) => {
+          const r = JSON.parse(JSON.stringify(await run(JSON.parse(JSON.stringify(request))), jsonReplacer));
+          assert.equal(r.ok, true, `${what} ${request.procedure}: ${r.error?.message}`);
+          return r.result;
+        };
+        const query = async (table, column, value) => (await ok({ procedure: "query", table, pageIndex: 0, pageSize: 5, sortOrder: [{ column: "id", direction: "asc" }], ...(column ? { filter: { kind: "FilterGroup", id: "g", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column, operator: "=", value, after: "and" }] } } : {}) })).rows;
+        await ok({ procedure: "insert", table: "StudioOwnId", rows: [{ id: String(a), n: 1 }, { id: String(b), n: 2 }] });
+        await ok({ procedure: "insert", table: "StudioOwnRef", rows: [{ id: 1, ownerId: String(a) }] });
+        const rows = await query("StudioOwnId");
+        assert.deepEqual(rows, [{ id: a, n: 1 }, { id: b, n: 2 }], what);
+        const [ref] = await query("StudioOwnRef", "ownerId", rows[0].id);
+        assert.equal(ref.ownerId, a, what);
+        assert.equal((await query("StudioOwnId", "id", ref.ownerId)).length, 1, what);
+        await ok({ procedure: "save", table: "StudioOwnId", updates: [{ row: { id: a }, changes: { n: 9 }, original: { n: 1 } }] });
+        const copied = await ok({ procedure: "rows-sql", table: "StudioOwnId", rows: [{ id: a }, { id: b }] });
+        assert.match(JSON.stringify(copied), type === String ? /'u-1'.*'u-2'/ : /\(1, 9\).*\(2, 2\)/, what);
+        await ok({ procedure: "save", table: "StudioOwnRef", updates: [{ row: { id: 1 }, changes: { ownerId: b }, original: { ownerId: a } }] });
+        await ok({ procedure: "delete", table: "StudioOwnId", rows: [{ id: a }] });
+        await ok({ procedure: "save", table: "StudioOwnRef", updates: [{ row: { id: 1 }, changes: { ownerId: null }, original: { ownerId: b } }] });
+        await ok({ procedure: "save", table: "StudioOwnId", updates: [{ row: { id: b }, changes: { id: String(c) }, original: { id: b } }] });
+        assert.deepEqual(await query("StudioOwnId"), [{ id: c, n: 2 }], what);
+      } finally {
+        await own.query(`DROP TABLE ${own.driver.escape("studio_own_ref")}`);
+        await own.query(`DROP TABLE ${own.driver.escape("studio_own_id")}`);
+        await own.destroy();
+      }
     }
   }
 });

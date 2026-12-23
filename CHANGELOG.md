@@ -593,6 +593,8 @@ All notable changes to this project are listed here. The format follows
   that stored `{,}` or the like. A class that refers to itself no longer fails the whole table: its text is shown.
 - **MySQL and MariaDB: a filter finds the values of a `FLOAT(5,2)`** that end in a zero: 1 is `1.00` there and wasn't
   equal to 1. As part of a key, such a value kept its row from being changed.
+- **Ids and values of an application's own class**, given by a transformer (`UserId`, `Money`), are shown as they are
+  stored where Studio can't make the class again itself. Before, rows with such a key couldn't be edited, linked or deleted.
 
 ## [2.2.2] - 2026-12-20
 

@@ -10,6 +10,9 @@ import { readMoment } from "./zone";
 
 type Transformer = { to(v: unknown): unknown; from(v: unknown): unknown };
 
+/** What toString() makes of an object that has none of its own. */
+const NO_TEXT = /\[object \w+\]/;
+
 const isPlain = (v: unknown): boolean => typeof v === "object" && v !== null && (Array.isArray(v) || [Object.prototype, null].includes(Object.getPrototypeOf(v)));
 
 /** A value as the UI gets it: a date and a bigint as text, a class by its toJSON. */
@@ -33,7 +36,7 @@ export function readTransformed(c: ColumnMetadata, text: string, read: (v: unkno
   const fits = (x: unknown): boolean => {
     const stored = to(x);
     if (stored === undefined || stored === null) return false;
-    if (typeof stored === "string" && /\[object \w+\]/.test(stored)) return false; // it takes a class, whose text this isn't
+    if (typeof stored === "string" && NO_TEXT.test(stored)) return false; // it takes a class, whose text this isn't
     if (typeof x !== "string" && (stored === x ? typeof x === "object" : isPlain(stored))) return false; // left as it is, so not a value it knows
     const given = sent(x);
     let shown: unknown = null;
@@ -88,7 +91,18 @@ export function readTransformed(c: ColumnMetadata, text: string, read: (v: unkno
   }
   const plain = refused ? undefined : tryIt(() => typed);
   if (plain) return plain.value;
-  if (!refused && problem === undefined && !/array|object|boolean/.test(shownAs)) return typed; // nothing says it is wrong
+  // written as it is stored (Y for true), or as the class of the application that only its transformer makes
+  const own = () => tryIt(() => {
+    const x = from(typed);
+    const stored = to(x);
+    // 2.5 for a 2.50, and a date, count as the same
+    if (String(stored) !== String(typed) && !(s && Number(stored) === Number(typed))) throw new Error("not as stored");
+    return x;
+  });
+  if (!refused && problem === undefined && !/array|object|boolean/.test(shownAs)) {
+    // nothing says it is wrong, unless nothing at all came of it: a class whose own field is stored
+    return (to(typed) === undefined ? own()?.value : undefined) ?? typed;
+  }
   const why = problem instanceof Error ? ` (its transformer: ${problem.message})` : "";
   const kind = shownAs;
 
@@ -98,17 +112,34 @@ export function readTransformed(c: ColumnMetadata, text: string, read: (v: unkno
     (/^\d{4}-\d{2}-\d{2}/.test(s) ? tryIt(() => readMoment(text)) : undefined);
   if (other) return other.value;
   if (refused) throw refused;
-  // written as it is stored (Y for true), or as the class of the application that only its transformer makes
-  const own = tryIt(() => {
-    const x = from(typed);
-    const stored = to(x);
-    // 2.5 for a 2.50, and a date, count as the same
-    if (String(stored) !== String(typed) && !(s && Number(stored) === Number(typed))) throw new Error("not as stored");
-    return x;
-  });
-  if (own) return own.value;
+  const made = own();
+  if (made) return made.value;
   const like = { array: ", which is a list such as [\"a\",\"b\"]", object: ", which is an object such as {\"a\":1}", boolean: ", which is true or false" }[kind] ?? "";
   throw new StudioError(`"${text.length > 60 ? text.slice(0, 60) + "…" : text}" is not a value of ${c.databasePath}${like}${why}`);
+}
+
+/** Whether the transformer takes this number as it is, and not only an object of a class. */
+export function takes(c: ColumnMetadata, n: number): boolean {
+  try {
+    const x = ([] as Transformer[]).concat(c.transformer as unknown as Transformer).reduce((v: unknown, t) => t.to(v), n);
+    return x !== undefined && !(typeof x === "string" && NO_TEXT.test(x));
+  } catch {
+    return false;
+  }
+}
+
+/** Whether an object that a transformer gave can be made again from its JSON, which is all that the UI gets of it and sends. */
+export function readsBack(c: ColumnMetadata, value: object, stored: unknown, key: boolean): boolean {
+  if (isPlain(value) || value instanceof Date || value instanceof Uint8Array || value instanceof Set || value instanceof Map) return true;
+  if (key) return false;
+  try {
+    const json = sent(value);
+    if (json === null || typeof json !== "object") return true;
+    const again = ([] as Transformer[]).concat(c.transformer as unknown as Transformer).reduce((x: unknown, t) => t.to(x), json);
+    return textOf(sent(again)) === textOf(sent(stored));
+  } catch {
+    return false; // it needs the methods of its class, or refers to itself
+  }
 }
 
 function parsed(text: string): unknown {
