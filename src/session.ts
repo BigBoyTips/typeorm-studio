@@ -13,9 +13,16 @@ import type { DataSource, QueryRunner } from "typeorm";
  */
 const PG_RESET = "RESET SESSION AUTHORIZATION; RESET ROLE; RESET ALL; SELECT pg_advisory_unlock_all(); DISCARD TEMP";
 
+/**
+ * A driver put in the place of node-postgres may have one connection for everything, the application too, and give its
+ * pool as the connection, as PGlite's does: to end that is to close the database.
+ */
+export const isOnlyConnection = (ds: DataSource, conn: unknown) => !!conn && conn === (ds.driver as { master?: unknown }).master;
+
 /** Close a runner's connection (PostgreSQL, MySQL, MariaDB), so releasing it takes it out of the pool. */
 export async function endSession(ds: DataSource, runner: QueryRunner): Promise<void> {
   const conn = (runner as unknown as { databaseConnection?: { query?: (sql: string) => Promise<unknown>; end?: () => Promise<unknown>; destroy?: () => void } | null }).databaseConnection;
+  if (isOnlyConnection(ds, conn)) return;
   try {
     if (ds.options.type === "postgres" && conn?.query) {
       // a connection that is lost, or still busy with what timed out, isn't waited for
