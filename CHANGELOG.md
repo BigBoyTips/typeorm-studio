@@ -727,7 +727,7 @@ All notable changes to this project are listed here. The format follows
   The same goes for a procedure that is run in the Objects view on MySQL and SQL Server.
 - **Exports and SQL results with very large rows no longer end the process.** An export of 20,000 rows with some JSON was enough
   where Node had 512 MB. Studio now holds rows for an eighth of the memory that Node may use, and 250 MB at most, and says how
-  many of them there are. Sorted exports have this limit on PostgreSQL, MySQL and MariaDB only.
+  many of them there are.
 - **Large MongoDB collections:** turning a page no longer counts all documents again, the rows don't wait for a slow count, and an
   export holds only as many documents as fit in memory. `db.x.find()` says when there are more than the 1,000 it shows.
 - **Tables that store files open at once.** Every page came with the content of all its files: 25 rows of 10 MB took 16 seconds, and 50

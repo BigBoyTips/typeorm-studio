@@ -31,7 +31,7 @@ import { type CapturedQuery, logStudioOperation, studioContext } from "./insight
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
 import { EntityIds } from "./entity-id";
 import { endSession, isOnlyConnection, oracleSession, mssqlSession } from "./session";
-import { Budget, dateOnly, holding, intervalText, mssqlSets, mssqlTable, mysqlMoment, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
+import { Budget, dateOnly, heldRows, intervalText, mssqlSets, mssqlTable, mysqlMoment, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
 import { isPlain, jsonFor, shownFor, readTransformed, readsBack, takes } from "./transformed";
@@ -1692,7 +1692,7 @@ export class TypeormStudioAdapter {
     const countWithin = canDrop(this.dataSource) ? Math.min(Number(d.countWithin) || 0, 60_000) : 0;
     const started = Date.now();
     try {
-      const read = (r: QueryRunner) => (budget ? holding(r, budget, () => qb.setQueryRunner(r).getRawMany()) : qb.setQueryRunner(r).getRawMany());
+      const read = (r: QueryRunner) => (budget ? heldRows(this.dataSource, r, qb, budget) : qb.setQueryRunner(r).getRawMany());
       const run = async (runner?: QueryRunner) => {
         if (runner) {
           qb.setQueryRunner(runner);

@@ -5658,11 +5658,9 @@ test("rows that are large: as many as fit are kept, in scripts and exports, and 
     const kept = await ask(rows());
     assert.ok(kept.rows.length > 100 && kept.rows.length < 200, `${kept.rows.length} rows`);
     assert.deepEqual([kept.total, kept.truncated, kept.rows.map((r) => r.id)], [300, true, kept.rows.map((_, i) => i)]);
-    if (["postgres", "mysql", "mariadb"].includes(DB)) {
-      const sorted = await ask(rows(true));
-      assert.ok(sorted.rows.length > 100 && sorted.rows.length < 200, `${sorted.rows.length} rows`);
-      assert.deepEqual([sorted.total, sorted.truncated], [300, true]);
-    }
+    const sorted = await ask(rows(true));
+    assert.ok(sorted.rows.length > 100 && sorted.rows.length < 200, `${sorted.rows.length} rows`);
+    assert.deepEqual([sorted.total, sorted.truncated], [300, true]);
     // a script shares it, and each result keeps its first row
     const sql = "SELECT id, body FROM studio_large ORDER BY id";
     const { results } = await ask({ procedure: "raw", sql: `${sql};\n${sql};\nSELECT 5 AS five;\nUPDATE studio_large SET body = 'y' WHERE id < 3` });
