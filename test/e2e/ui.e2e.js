@@ -33,7 +33,8 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   const colIndex = async (name) => (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.querySelector(".name")?.textContent))).indexOf(name) - 1;
   // rows in the page: the grid holds only those in view (plus a margin), between two spacer rows
   const rowCount = () => page.locator("#grid tbody tr[data-r]").count();
-  const counter = () => page.textContent("#row-count");
+  // a single row is said as "1 row": as the others here, so the steps can read any count in one way
+  const counter = async () => (await page.textContent("#row-count")).replace(/^1 row$/, "1–1 of 1 rows");
   // a table's link in the sidebar, by its exact name (the link also shows the row count)
   const tableLink = (re) => page.locator("#tables a", { has: page.locator(".t-name", { hasText: re }) });
   const openView = async (view) => { await page.click("#more-btn"); await page.click(`#menu [data-view="${view}"]`); };
@@ -282,6 +283,21 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Escape");
     await page.locator(".pill .remove").click();
     await settle(400);
+    // a large table: its distinct values take too long
+    const late = async (route) => {
+      if (route.request().postDataJSON().procedure !== "column-stats") return route.fallback();
+      const json = await (await route.fetch()).json();
+      Object.assign(json.result, { distinct: null, top: [], partial: true });
+      await route.fulfill({ json });
+    };
+    await page.route("**/api", late);
+    await th.hover();
+    await th.locator("button.stats").click();
+    await page.waitForSelector("#popover .cs-facts");
+    const part = await page.innerText("#popover");
+    assert(/Rows\s+56/.test(part) && !/Distinct\s/.test(part) && /took too long/.test(part), part);
+    await page.unroute("**/api", late);
+    await page.keyboard.press("Escape");
   });
 
   await step("sort and pin from the header controls", async () => {
@@ -579,6 +595,36 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await cell(0, v).textContent()).trim() === before[0], await cell(0, v).textContent());
   });
 
+  await step("undoing an edit sends back the digits that the grid doesn't show", async () => {
+    await go("#table=tag&view=table");
+    const label = await colIndex("label");
+    const was = (await cell(0, label).textContent()).trim();
+    const saves = [];
+    await page.route("**/api", async (route) => {
+      const sent = route.request().postData() || "";
+      if (!/"procedure":"save"/.test(sent)) return route.fallback();
+      saves.push(JSON.parse(sent));
+      const response = await route.fetch();
+      const json = await response.json();
+      if (saves.length === 1) json.result.former = [{ label: `${was}.123456` }]; // as for a moment with microseconds
+      await route.fulfill({ response, json });
+    });
+    try {
+      await cell(0, label).dblclick();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type("for a moment");
+      await page.keyboard.press("Enter");
+      await page.click("#save-btn");
+      await page.click(".toast.with-action .toast-act");
+      await settle(700);
+      assert(saves.length === 2 && saves[1].updates[0].changes.label === `${was}.123456`, JSON.stringify(saves[1]));
+    } finally {
+      await page.unroute("**/api");
+      await page.evaluate(([label, was]) => fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure: "query", table: "Tag", pageIndex: 0, pageSize: 100 }) }).then((r) => r.json())
+        .then(({ result }) => fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure: "update", table: "Tag", updates: [{ row: { id: result.rows.find((x) => x.label === label).id }, changes: { label: was } }] }) })), [`${was}.123456`, was]);
+    }
+  });
+
   await step("undo asks before it takes back a change someone made after the save", async () => {
     const api = (body) => page.evaluate((b) => fetch("api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }).then((r) => r.json()), body);
     const answer = (yes) => page.evaluate((y) => { window.asked = []; window.ownConfirm ??= window.confirm; window.confirm = (m) => { window.asked.push(m); return y; }; }, yes);
@@ -738,7 +784,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   });
 
   await step("joined columns that no longer exist are left out, and the table still opens", async () => {
-    const key = "typeorm-studio:joins";
+    const key = await page.evaluate(() => Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:joins:better-sqlite3:")));
     await go("#table=tag&view=table");
     const before = await page.evaluate((k) => localStorage.getItem(k), key);
     await page.evaluate((k) => localStorage.setItem(k, JSON.stringify({ Post: ["author.name", "author.gone", "gone.x"], User: ["gone.x"] })), key);
@@ -927,11 +973,11 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
       const menu = await page.textContent("#menu");
       for (const name of ["first tab", "second tab", "first tab again"]) assert(menu.includes(name), `${name}: ${menu}`);
       await page.keyboard.press("Escape");
-      const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("typeorm-studio:views")));
+      const stored = await page.evaluate(() => JSON.parse(localStorage.getItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:views:better-sqlite3:")))));
       assert(Object.values(stored).flat().some((v) => v.name === "of tag"), "another table's view");
     } finally {
       await other.close();
-      await page.evaluate(() => localStorage.removeItem("typeorm-studio:views"));
+      await page.evaluate(() => localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:views:better-sqlite3:"))));
       await page.reload();
       await page.waitForSelector("#grid tbody tr[data-r]");
     }
@@ -1306,12 +1352,12 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     const [tab] = await Promise.all([page.context().waitForEvent("page"), fk.click({ modifiers: ["ControlOrMeta"] })]);
     await tab.waitForSelector("#grid tbody tr[data-r]");
     await tab.waitForTimeout(600);
-    assert(/table=user/.test(tab.url()) && /of 1 rows?/.test(await tab.textContent("#row-count")), "new tab: " + tab.url());
+    assert(/table=user/.test(tab.url()) && (await tab.textContent("#row-count")) === "1 row", "new tab: " + tab.url());
     await tab.close();
     assert(/table=post/.test(page.url()), "this tab stays: " + page.url());
     await fk.click();
     await settle(600);
-    assert(/table=user/.test(page.url()) && /of 1 rows/.test(await counter()), page.url());
+    assert(/table=user/.test(page.url()) && (await page.textContent("#row-count")) === "1 row", page.url());
     const postsCol = (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.textContent.trim()))).findIndex((x) => x === "posts") - 1;
     await cell(0, postsCol).locator(".go").click();
     await settle(600);
@@ -1416,7 +1462,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/table=post/.test(page.url()), "the click only focused the cell");
     await page.keyboard.press("ControlOrMeta+Enter");
     await settle(600);
-    assert(/table=user/.test(page.url()) && /of 1 rows/.test(await counter()), "followed the FK: " + page.url());
+    assert(/table=user/.test(page.url()) && (await page.textContent("#row-count")) === "1 row", "followed the FK: " + page.url());
     assert((await cell(0, await colIndex("id")).textContent()).trim() === author, "the referenced user");
     await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     const postsCol = (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.textContent.trim()))).findIndex((x) => x === "posts") - 1;
@@ -1583,7 +1629,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await widths()).id === fit.id, "kept after a reload");
     // one column, while another is pinned
     await page.click("#columns-btn"); await page.locator("#menu .m-item", { hasText: "Reset column widths" }).click();
-    assert((await widths()).id < fit.id && (await page.evaluate(() => !JSON.parse(localStorage.getItem("typeorm-studio:widths")).Post)), "reset");
+    assert((await widths()).id < fit.id && (await page.evaluate(() => !JSON.parse(localStorage.getItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:widths:better-sqlite3:")))).Post)), "reset");
     const base = await widths();
     const th = (name) => page.locator("#grid thead th", { has: page.locator(`.name:text-is("${name}")`) });
     await th("title").hover(); await th("title").locator('button[aria-label="Pin column"]').click();
@@ -2329,7 +2375,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(excel.subarray(0, 3).toString("hex") === "efbbbf", "BOM");
     assert(excel.toString("utf8").slice(1).startsWith("id,authorId,body,"), excel.toString("utf8").slice(0, 40));
     // hide two columns
-    await page.evaluate(() => localStorage.setItem("typeorm-studio:hidden", JSON.stringify({ Post: ["body", "createdAt"] })));
+    await page.evaluate(() => localStorage.setItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:hidden:better-sqlite3:")), JSON.stringify({ Post: ["body", "createdAt"] })));
     await page.reload();
     await page.waitForSelector("#grid td[data-r]");
     await page.click("#export-btn");
@@ -2341,7 +2387,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     const csv = (await grab("post.csv")).toString();
     assert(!csv.split("\n")[0].includes("body"), csv.split("\n")[0]);
     // put things back
-    await page.evaluate(() => { localStorage.removeItem("typeorm-studio:hidden"); localStorage.removeItem("typeorm-studio:export-visible"); });
+    await page.evaluate(() => { localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:hidden:better-sqlite3:"))); localStorage.removeItem("typeorm-studio:export-visible"); });
     await page.reload();
     await page.waitForSelector("#grid td[data-r]");
   });
@@ -2662,6 +2708,25 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.evaluate(() => document.querySelectorAll("#toast .toast").forEach((t) => t.remove()));
   });
 
+  await step("a save that fails names the row and goes to the cell", async () => {
+    await go("#table=post&view=table");
+    const views = await colIndex("views");
+    const rows = Array.from({ length: 60 }, (_, i) => `t${i},${i === 44 ? '"1,234"' : i}`);
+    await page.setInputFiles("#import-file", { name: "p.csv", mimeType: "text/csv", buffer: Buffer.from(`title,views\n${rows.join("\n")}\n`) });
+    await page.waitForSelector("#popover.import:not(.hidden)");
+    await page.click("#import-confirm");
+    await page.click("#save-btn");
+    await page.waitForSelector(".toast.error");
+    const said = await page.textContent(".toast.error span");
+    assert(said === 'New row 45 of 60: "1,234" is not a number (views)\nNothing was saved.', said);
+    await page.waitForSelector("#grid td.focus");
+    const at = await page.$eval("#grid td.focus", (td) => [td.dataset.r, td.dataset.c, td.textContent.trim()].join("|"));
+    assert(at === `44|${views}|1,234`, `${at} (views is ${views})`);
+    assert(/Save 60 rows/.test(await page.textContent("#save-btn")), "all stay staged");
+    await page.click(".toast.error .toast-x");
+    await page.click("#discard-btn");
+  });
+
   await step("a new row whose key is in the table asks before changing the row there", async () => {
     await go("#table=tag&view=table&sort=id:asc");
     const label = await colIndex("label"), id = await colIndex("id");
@@ -2783,7 +2848,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Enter");
     assert(/Previewed edit/.test(await field("title").textContent()) && /unsaved/.test(await field("title").textContent()), await field("title").textContent());
     await page.click("#discard-btn");
-    await page.evaluate(() => localStorage.removeItem("typeorm-studio:hidden"));
+    await page.evaluate(() => localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:hidden:better-sqlite3:"))));
     // stays open after a reload, only beside tables, and closes with Esc
     await page.reload(); await page.waitForSelector("#rp-body .rp-field");
     await openView("console");
@@ -2796,7 +2861,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   });
 
   await step("row preview: edit values in the panel, field to field, hidden columns, validation, save", async () => {
-    await page.evaluate(() => localStorage.setItem("typeorm-studio:hidden", JSON.stringify({ Post: ["body"] })));
+    await page.evaluate(() => localStorage.setItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:hidden:better-sqlite3:")), JSON.stringify({ Post: ["body"] })));
     await go("#table=post&view=table&sort=views:desc"); await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     const field = (name) => page.locator(`#rp-body .rp-field[data-col="${name}"]`);
     await cell(1, await colIndex("title")).click();
@@ -2826,7 +2891,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/Edited in the panel/.test(await field("title").textContent()) && !/unsaved/.test(await page.textContent("#rp-body")), "saved, same row still shown: " + await field("title").textContent());
     await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     assert(await page.locator("#grid td", { hasText: "Edited in the panel" }).count() === 1, "in the database");
-    await page.evaluate(() => localStorage.removeItem("typeorm-studio:hidden"));
+    await page.evaluate(() => localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:hidden:better-sqlite3:"))));
     await page.click("#preview-btn"); await settle(400);
   });
 
@@ -3468,6 +3533,821 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
       }
     }
     await tab.close();
+  });
+
+  await step("the diagram keeps long names of tables, columns and enum types inside their card", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const kind = { type: "simple-enum", enum: ["a", "b"] };
+    const Long = new EntitySchema({ name: "Long", tableName: "publishable_api_key_sales_channel_of_a_shop", columns: { id: { type: Number, primary: true }, status: kind, fulfillment_status_of_order: kind, no_notification_for_order: { type: "datetime" }, ok: { type: Boolean } }, relations: { the_channel_before_this_one: { type: "many-to-one", target: "Long", nullable: true } } });
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [Long], synchronize: true }).initialize();
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const tab = await browser.newPage();
+    tab.on("pageerror", (e) => errors.push(e.message));
+    try {
+      await tab.goto(`http://127.0.0.1:${studio.address().port}/#view=visualizer`);
+      await tab.waitForSelector("#viz-stage .erd .row");
+      const seen = await tab.evaluate(() => {
+        const card = document.querySelector("#viz-stage .erd"), box = card.getBoundingClientRect(), k = box.width / card.offsetWidth;
+        const inside = (n) => { const r = n.getBoundingClientRect(); return r.left >= box.left && r.right <= box.right + 0.5; };
+        return {
+          open: inside(card.querySelector(".open")), head: card.querySelector("header").scrollHeight <= 36,
+          rows: Object.fromEntries([...card.querySelectorAll(".row")].map((r) => { const n = r.querySelector(".n"), t = r.querySelector(".t"); return [r.dataset.col, { cut: n.scrollWidth > n.clientWidth, n: n.getBoundingClientRect().width / k, t: t.getBoundingClientRect().width / k, inside: inside(t) }]; })),
+        };
+      });
+      assert(seen.open && seen.head, "the header: " + JSON.stringify(seen));
+      for (const [c, r] of Object.entries(seen.rows)) assert(r.inside && (!r.cut || r.n > 60) && r.t > 15, `${c}: ${JSON.stringify(r)}`);
+      assert(!seen.rows.status.cut, "a short name is whole beside a long type");
+      await tab.click("#viz-stage .erd .row");
+      await tab.waitForSelector("#erd-panel .ep-list .ep-link");
+      const out = await tab.evaluate(() => {
+        const edge = document.querySelector("#erd-panel").getBoundingClientRect().right;
+        return [...document.querySelectorAll("#erd-panel .ep-link, #erd-panel .ep-link *, #erd-panel .ep-type")].filter((n) => { const r = n.getBoundingClientRect(); return r.right > edge || n.scrollWidth > n.clientWidth + 1; }).map((n) => n.textContent);
+      });
+      assert(!out.length, "the table's details run out of the panel: " + out.join(" | "));
+      await tab.click("#viz-export");
+      const [dl] = await Promise.all([tab.waitForEvent("download"), tab.click('#menu [data-format="svg"]')]);
+      const over = await tab.evaluate((svg) => {
+        const host = document.createElement("div");
+        host.innerHTML = svg;
+        document.body.append(host);
+        // the name and the type of a row are written on one line: none may run into the next
+        const rows = new Map();
+        for (const t of host.querySelectorAll("text:not([text-anchor=middle])")) { const y = Math.round(t.getBBox().y); rows.set(y, [...(rows.get(y) || []), t.getBBox()]); }
+        host.remove();
+        return [...rows.values()].filter((r) => r.length > 1 && r[0].x + r[0].width > r[1].x + 1).length;
+      }, fs.readFileSync(await dl.path(), "utf8"));
+      assert(over === 0, `${over} names run into the type in the exported diagram`);
+    } finally {
+      await tab.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
+  await step("long names fit in the menus, the import dialog and the filters, also on a phone", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const name = "publishable_api_key_sales_channel_of_a_shop";
+    const Long = new EntitySchema({ name: "Long", tableName: name, columns: { id: { type: Number, primary: true }, [name + "_status"]: { type: String }, at: { type: "datetime", nullable: true } } });
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [Long], synchronize: true }).initialize();
+    await ds.getRepository("Long").save([{ id: 1, [name + "_status"]: "a" }]);
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const tab = await browser.newPage();
+    tab.on("pageerror", (e) => errors.push(e.message));
+    // what is wider than its box, or lies outside the window
+    const out = (sel) => tab.evaluate((q) => [...document.querySelectorAll(q)].filter((n) => { const r = n.getBoundingClientRect(); return r.right > innerWidth + 0.5 || r.left < 0 || (getComputedStyle(n).textOverflow !== "ellipsis" && n.tagName !== "INPUT" && n.scrollWidth > n.clientWidth + 1); }).map((n) => (n.id || n.className) + ": " + n.textContent.slice(0, 60)), sel);
+    try {
+      for (const width of [1200, 390]) {
+        await tab.setViewportSize({ width, height: 800 });
+        await tab.goto("about:blank");
+        await tab.goto(`http://127.0.0.1:${studio.address().port}/#table=Long&view=table`);
+        await tab.waitForSelector("#grid td[data-r]");
+        await tab.click("#export-btn");
+        const labels = await tab.evaluate(() => [...document.querySelectorAll("#menu .m-item > span:not(.ico):not(.hint)")].map((n) => [n.textContent, n.clientWidth >= n.scrollWidth && n.clientWidth > 0]));
+        assert(labels.some(([t]) => t === "CSV") && labels.every(([, whole]) => whole), `${width}: the export menu reads ${JSON.stringify(labels)}`);
+        await tab.keyboard.press("Escape");
+        await tab.click("#views-btn");
+        await tab.waitForSelector("#menu .m-group");
+        let bad = await out("#menu .m-group");
+        assert(!bad.length, `${width}: the views menu: ${bad}`);
+        await tab.keyboard.press("Escape");
+        await tab.setInputFiles("#import-file", { name: "rows.csv", mimeType: "text/csv", buffer: Buffer.from(`id,${"heading_".repeat(10)}\n5,x\n`) });
+        await tab.waitForSelector("#import-confirm");
+        bad = await out(".popover.import, .popover.import *");
+        assert(!bad.length, `${width}: the import dialog: ${bad}`);
+        await tab.keyboard.press("Escape");
+        for (const pick of [name + "_status", "at", "SQL WHERE clause"]) {
+          await tab.click("#filter-btn");
+          await tab.locator("#menu .m-item", { hasText: pick }).first().click();
+          await tab.waitForTimeout(100);
+          await tab.keyboard.press("Escape");
+        }
+        assert((await tab.locator(".pill .remove").count()) === 3, "three filters");
+        bad = await out(".pill .col, .pill .op, .pill input, .pill .apply, .pill .remove");
+        assert(!bad.length, `${width}: the filters: ${bad}`);
+        while (await tab.locator(".pill .remove").count()) await tab.locator(".pill .remove").first().click();
+      }
+    } finally {
+      await tab.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
+  await step("the pager's buttons stay in view beside the row panel, whatever the window's width", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [new EntitySchema({ name: "Many", columns: { id: { type: Number, primary: true } } })], synchronize: true }).initialize();
+    await ds.getRepository("Many").save(Array.from({ length: 60 }, (_, i) => ({ id: i + 1 })));
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const tab = await browser.newPage();
+    tab.on("pageerror", (e) => errors.push(e.message));
+    try {
+      await tab.goto(`http://127.0.0.1:${studio.address().port}/#table=Many&view=table`);
+      await tab.waitForSelector("#grid td[data-r]");
+      await tab.click("#preview-btn");
+      for (const width of [1200, 900, 820, 780, 390, 340]) {
+        await tab.setViewportSize({ width, height: 800 });
+        await tab.waitForTimeout(250);
+        const cut = await tab.evaluate(() => {
+          const pager = document.querySelector("#pager").getBoundingClientRect(), bar = document.querySelector(".pager-bar").getBoundingClientRect();
+          return [...document.querySelectorAll("#pager > *")].filter((n) => { const r = n.getBoundingClientRect(); return r.width && (r.right > Math.min(pager.right, bar.right) + 0.5 || n.scrollWidth > n.clientWidth + 1); }).map((n) => n.id || n.className);
+        });
+        assert(!cut.length, `${width} wide: ${cut} cut off`);
+      }
+      await tab.setViewportSize({ width: 820, height: 800 });
+      await tab.click("#pg-next");
+      await tab.waitForFunction(() => document.querySelector("#pg-input").value === "2");
+    } finally {
+      await tab.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
+  await step("the labels of a chart keep apart and inside its edges, and long names are cut with an ellipsis", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const P = new EntitySchema({ name: "P", columns: { id: { type: Number, primary: true }, name: { type: String }, at: { type: "datetime" }, v: { type: "float" }, big: { type: "bigint" } } });
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [P], synchronize: true }).initialize();
+    await ds.getRepository("P").save(Array.from({ length: 40 }, (_, i) => ({ id: i + 1, name: i % 2 ? `user${i}@a-long-domain.example.com` : "日本語".repeat(6), at: new Date(1.7e12 + i * 3 * 864e5), v: Math.sin(i / 4) * 1e-7, big: String(9e17 + i * 1e16) })));
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const tab = await browser.newPage();
+    tab.on("pageerror", (e) => errors.push(e.message));
+    try {
+      for (const width of [1200, 390]) {
+        await tab.setViewportSize({ width, height: 700 });
+        await tab.goto("about:blank");
+        await tab.goto(`http://127.0.0.1:${studio.address().port}/#view=sql`);
+        await tab.waitForSelector("#sql-editor .cm-content, #sql-editor textarea");
+        for (const sql of ["select at, id from p", "select name, id from p", "select name, big from p limit 5", "select id, v from p"]) {
+          await tab.click("#sql-editor");
+          await tab.keyboard.press("Control+a");
+          await tab.keyboard.insertText(sql);
+          await tab.keyboard.press("Escape");
+          await Promise.all([tab.waitForResponse((r) => /\/api$/.test(r.url()) && /"sql"/.test(r.request().postData() || "")), tab.click("#sql-run")]);
+          await tab.waitForTimeout(150);
+          if (!(await tab.isVisible("#sql-chart svg"))) await tab.click("#sql-chart-btn");
+          await tab.waitForSelector("#sql-chart svg");
+          const seen = await tab.evaluate(() => {
+            const svg = document.querySelector("#sql-chart svg"), v = svg.getBoundingClientRect();
+            const all = [...svg.querySelectorAll(".axis text")].map((n) => ({ text: n.textContent, r: n.getBoundingClientRect(), y: Number(n.getAttribute("y")) }));
+            const last = Math.max(...all.map((x) => x.y)), under = all.filter((x) => x.y === last).sort((a, b) => a.r.left - b.r.left);
+            return { all: all.map((x) => x.text), under: under.length, cut: all.filter((x) => x.r.left < v.left - 0.5 || x.r.right > v.right + 0.5).map((x) => x.text), over: under.filter((x, i) => i && x.r.left < under[i - 1].r.right).map((x) => x.text) };
+          });
+          assert(seen.under >= 2 && !seen.cut.length && !seen.over.length, `${width}, ${sql}: ${JSON.stringify(seen)}`);
+          if (/, v /.test(sql)) assert(seen.all.includes("0") && !seen.all.some((t) => /e-2\d/.test(t)), `an axis across zero: ${seen.all}`);
+          if (/name, id/.test(sql)) assert(seen.all.some((t) => t.endsWith("…")), `a long name is cut with an ellipsis: ${seen.all}`);
+        }
+      }
+    } finally {
+      await tab.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
+  await step("Ctrl+C copies the ticked rows, and the cell or range that is picked after them", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [new EntitySchema({ name: "P", columns: { id: { type: Number, primary: true }, name: { type: String } } })], synchronize: true }).initialize();
+    await ds.getRepository("P").save(Array.from({ length: 9 }, (_, i) => ({ id: i + 1, name: i === 1 ? "two\nlines" : `n${i + 1}` })));
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const ctx = await browser.newContext();
+    const tab = await ctx.newPage();
+    tab.on("pageerror", (e) => errors.push(e.message));
+    const copied = async (what, want) => {
+      await tab.evaluate(() => { window.copied = null; document.addEventListener("copy", (e) => { window.copied = e.defaultPrevented ? e.clipboardData.getData("text/plain") : `the browser's: ${getSelection()}`; }, { once: true }); });
+      await tab.keyboard.press("Control+c");
+      const got = await tab.evaluate(() => window.copied);
+      assert(got === want, `${what}: ${JSON.stringify(got)}`);
+    };
+    const tick = (r, how) => tab.locator(`#grid tr[data-r="${r}"] .rowsel`).click(how);
+    const at = (r, c, how) => tab.locator(`#grid td[data-r="${r}"][data-c="${c}"]`).click(how);
+    try {
+      await tab.goto(`http://127.0.0.1:${studio.address().port}/#table=P&view=table`);
+      await tab.waitForSelector("#grid td[data-r]");
+      await tick(0);
+      await copied("one row", "1\tn1");
+      await tick(3, { modifiers: ["Shift"] });
+      assert((await tab.evaluate(() => String(getSelection()))) === "", "no text is selected along with the rows");
+      await copied("four rows", '1\tn1\n2\t"two\nlines"\n3\tn3\n4\tn4');
+      await at(5, 1);
+      await copied("a cell picked after them", "n6");
+      await at(6, 0);
+      await at(7, 1, { modifiers: ["Shift"] });
+      assert((await tab.evaluate(() => String(getSelection()))) === "", "no text is selected along with the cells");
+      await copied("a range", "7\tn7\n8\tn8");
+      await at(0, 0);
+      await tick(0);
+      await copied("rows ticked after a cell", '2\t"two\nlines"\n3\tn3\n4\tn4');
+    } finally {
+      await ctx.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
+  await step("on a phone, the menu of views opens above the sidebar and leads to each view", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [new EntitySchema({ name: "P", columns: { id: { type: Number, primary: true } } })], synchronize: true }).initialize();
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const ctx = await browser.newContext({ viewport: { width: 412, height: 839 }, hasTouch: true });
+    const tab = await ctx.newPage();
+    tab.setDefaultTimeout(5000);
+    tab.on("pageerror", (e) => errors.push(e.message));
+    const open = (id) => tab.evaluate((q) => (q === "drawer" ? document.querySelector("#app").classList.contains("drawer-open") : !document.querySelector("#menu").classList.contains("hidden")), id);
+    try {
+      await tab.goto(`http://127.0.0.1:${studio.address().port}/#table=P&view=table`);
+      await tab.waitForSelector("#grid thead .name");
+      for (const view of ["visualizer", "objects", "console", "sql", "queries", "queries"]) {
+        await tab.locator(".sidebar-toggle:visible").first().tap();
+        await tab.waitForTimeout(250);
+        await tab.tap("#more-btn");
+        await tab.tap(`#menu [data-view="${view}"]`);
+        await tab.waitForSelector(`#view-${view}`, { state: "visible" });
+        assert(!(await open("drawer")) && !(await open("menu")), `${view}: the sidebar and the menu are closed`);
+      }
+      await tab.locator(".sidebar-toggle:visible").first().tap();
+      await tab.waitForTimeout(250);
+      await tab.tap("#more-btn");
+      await tab.keyboard.press("Escape");
+      assert((await open("drawer")) && !(await open("menu")), "Escape closes the menu first");
+      await tab.keyboard.press("Escape");
+      assert(!(await open("drawer")), "and then the sidebar");
+    } finally {
+      await ctx.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
+  await step("text has a contrast of 4.5 on what it is written on, light and dark", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.goto(BASE);
+      await tab.waitForSelector("#app");
+      const low = await tab.evaluate(() => {
+        const out = [];
+        const light = (hex) => { const f = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2]; };
+        for (const theme of ["light", "dark"]) {
+          document.documentElement.setAttribute("data-theme", theme);
+          const css = getComputedStyle(document.documentElement);
+          const color = (name) => (name.startsWith("#") ? name : css.getPropertyValue(name).trim());
+          const pairs = [
+            ...["--bg", "--bg-2", "--bg-3", "--zebra", "--sel", "--hover", "--sel-hover"].flatMap((b) => [["--fg", b], ["--fg-2", b], ["--muted", b]]),
+            ...["--bg", "--bg-2", "--bg-3"].flatMap((b) => [["--faint", b], ["--danger", b], ["--accent-text", b]]),
+            ...["--contained-bg", "--contained-hover"].map((b) => ["--contained-fg", b]), ...["--save-bg", "--save-hover"].map((b) => ["--save-fg", b]),
+            ...["--danger-fill", "--danger-hover"].map((b) => ["#ffffff", b]),
+          ];
+          for (const [text, on] of pairs) {
+            if (!/^#[0-9a-f]{6}$/i.test(color(text)) || !/^#[0-9a-f]{6}$/i.test(color(on))) { out.push(`${theme}: ${text} on ${on} is no colour`); continue; }
+            const [x, y] = [light(color(text)), light(color(on))].sort((p, q) => q - p);
+            if ((x + 0.05) / (y + 0.05) < 4.45) out.push(`${theme}: ${text} on ${on} ${((x + 0.05) / (y + 0.05)).toFixed(2)}`);
+          }
+        }
+        return out;
+      });
+      assert(!low.length, low.join(", "));
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("behind a proxy that hides its path and its name, Studio opens with and without the last slash", async () => {
+    const http = require("http");
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [new EntitySchema({ name: "P", columns: { id: { type: Number, primary: true } } })], synchronize: true }).initialize();
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const { port } = studio.address();
+    let pages = 0;
+    const proxy = http.createServer((q, r) => {
+      if (/^\/(tools\/db|bare)\/?$/.test(q.url)) pages++;
+      if (q.url === "/bare/") return r.writeHead(308, { location: "/bare" }).end(); // takes the slash off, as Next.js does
+      const path = q.url.replace(/^\/(tools\/db|bare)/, "") || "/";
+      if (path === q.url) return r.writeHead(404).end();
+      q.pipe(http.request({ host: "127.0.0.1", port, method: q.method, path, headers: { ...q.headers, host: `127.0.0.1:${port}` } }, (s) => { r.writeHead(s.statusCode, s.headers); s.pipe(r); }));
+    });
+    await new Promise((done) => proxy.listen(0, "127.0.0.1", done));
+    const tab = await browser.newPage();
+    try {
+      const at = `http://127.0.0.1:${proxy.address().port}`;
+      for (const path of ["/tools/db", "/tools/db/", "/tools/db"]) {
+        await tab.goto("about:blank");
+        await tab.goto(`${at}${path}#table=P&view=table`);
+        await tab.waitForSelector("#grid thead .name");
+        assert(tab.url().startsWith(`${at}/tools/db/#`) && /table=P/i.test(tab.url()), "the address has its slash and its table: " + tab.url());
+      }
+      pages = 0;
+      await tab.goto(`${at}/bare`);
+      await tab.waitForTimeout(600);
+      assert(pages === 3, "a proxy that takes the slash off again is asked once: " + pages);
+    } finally {
+      await tab.close();
+      proxy.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
+  await step("a foreign key without a relation has its link, its picker, its line in the diagram and sample rows", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", synchronize: true, entities: [
+      new EntitySchema({ name: "Person", columns: { id: { type: Number, primary: true }, name: { type: String } } }),
+      new EntitySchema({ name: "Visit", columns: { id: { type: Number, primary: true, generated: true }, personId: { type: Number, foreignKey: { target: "Person" } } } }),
+    ] }).initialize();
+    await ds.getRepository("Person").save([{ id: 7, name: "Ada" }, { id: 8, name: "Grace" }]);
+    await ds.getRepository("Visit").save([{ personId: 7 }]);
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const at = `http://127.0.0.1:${studio.address().port}/`;
+    const tab = await browser.newPage();
+    try {
+      await tab.goto(`${at}#table=Visit&view=table`);
+      const cell = tab.locator('#grid td[data-r="0"][data-c="1"]');
+      await cell.dblclick();
+      await tab.locator("#popover").getByText("Grace").click();
+      await tab.waitForFunction(() => /Save 1 row/.test(document.querySelector("#save-btn").textContent));
+      await tab.click("#save-btn");
+      await tab.waitForFunction(() => /Saved 1 row/.test(document.querySelector("#toast").textContent));
+      assert((await ds.query("SELECT personId FROM visit"))[0].personId === 8, "the picked row's key is saved");
+      await tab.click("#insert-more");
+      await tab.getByText("Generate sample rows").click();
+      await tab.locator("#popover .btn.primary").click();
+      await tab.waitForFunction(() => /Save \d+ rows/.test(document.querySelector("#save-btn").textContent));
+      await tab.click("#save-btn");
+      await tab.waitForFunction(() => /Saved \d+ rows/.test(document.querySelector("#toast").textContent));
+      await tab.locator('#grid td[data-r="0"][data-c="1"]').hover();
+      await tab.locator('#grid td[data-r="0"][data-c="1"] .fk-go').click();
+      await tab.waitForFunction(() => document.querySelector("#grid thead").textContent.includes("name") && document.querySelectorAll("#grid tbody tr[data-r]").length === 1);
+      assert(/Grace/.test(await tab.textContent("#grid tbody")), "the row it points to");
+      await tab.goto("about:blank");
+      await tab.goto(`${at}#view=visualizer`);
+      await tab.waitForSelector("#viz-lines path[data-b=Person]", { state: "attached" });
+    } finally {
+      await tab.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
+  await step("two databases on one address keep their own lock and table settings, and take over those of before", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const dir = require("fs").mkdtempSync(require("path").join(require("os").tmpdir(), "studio-two-"));
+    const col = { type: String, nullable: true };
+    const open = async (name, columns, port) => {
+      const ds = await new DataSource({ type: "better-sqlite3", database: `${dir}/${name}.sqlite`, synchronize: true, entities: [new EntitySchema({ name: "Member", columns: { id: { type: Number, primary: true }, ...columns } })] }).initialize();
+      await ds.getRepository("Member").save({ id: 1 });
+      const studio = await startStudio(ds, { port, host: "127.0.0.1", token: false, open: false, logger: false });
+      return { ds, studio, port: studio.address().port, stop: async () => { studio.close(); studio.closeAllConnections(); await ds.destroy(); } };
+    };
+    const tab = await (await browser.newContext()).newPage();
+    const heads = () => tab.$$eval("#grid thead th", (all) => all.map((h) => h.textContent).join(" "));
+    const show = async (at) => {
+      await tab.goto("about:blank");
+      await tab.goto(`http://127.0.0.1:${at.port}/#table=Member&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      return `${await tab.textContent("#conn")} | ${await heads()}`;
+    };
+    let now = await open("one", { email: col, points: col }, 0);
+    try {
+      const port = now.port;
+      // what the last version kept, for every database together
+      await tab.goto(`http://127.0.0.1:${port}/styles.css`);
+      await tab.evaluate(() => {
+        const keep = (k, v) => localStorage.setItem(`typeorm-studio:${k}`, JSON.stringify(v));
+        keep("hidden", { Member: ["email", "points"] });
+        keep("views", { Member: [{ name: "Mine", filter: null, sort: [], search: "", hidden: [], joins: [] }] });
+        keep("locked:better-sqlite3:", true);
+      });
+      const first = await show(now);
+      assert(/edits locked/.test(first) && !/email|points/.test(first), `settings of before: ${first}`);
+      await now.stop();
+      now = await open("two", { email: col, nick: col }, port);
+      const second = await show(now);
+      assert(/edits locked/.test(second) && /email/.test(second) && /nick/.test(second), `another project's hidden columns: ${second}`);
+      await tab.click("#more-btn");
+      await tab.click("#lock-toggle");
+      await tab.waitForFunction(() => !/locked/.test(document.querySelector("#conn").textContent));
+      await now.stop();
+      now = await open("one", { email: col, points: col }, port);
+      assert(/edits locked/.test(await show(now)), "unlocking one leaves the other locked");
+    } finally {
+      await tab.context().close();
+      await now.stop().catch(() => {});
+      require("fs").rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await step("while a word is being composed, Enter, Escape and Tab are the input method's, not Studio's", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.goto(`${BASE}#table=post&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const keys = await tab.context().newCDPSession(tab);
+      const compose = (text) => keys.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+      const press = async (key) => {
+        for (const type of ["rawKeyDown", "keyUp"]) await keys.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: 229 });
+      };
+      const column = (await tab.$$eval("#grid thead th", (all) => all.map((h) => h.querySelector(".name")?.textContent))).indexOf("title") - 1;
+      await tab.locator(`#grid td[data-r="0"][data-c="${column}"]`).dblclick();
+      const input = tab.locator("#popover textarea, #popover input").first();
+      await input.fill("");
+      for (const key of ["Enter", "Escape", "Tab"]) {
+        await compose("とうきょう");
+        await press(key);
+        assert((await input.inputValue()) === "とうきょう", `${key} leaves the editor open`);
+      }
+      await keys.send("Input.insertText", { text: "東京" });
+      await tab.keyboard.press("Enter");
+      await tab.waitForFunction(() => /Save 1 row/.test(document.querySelector("#save-btn").textContent));
+      assert((await tab.textContent(`#grid td[data-r="0"][data-c="${column}"]`)) === "東京", "Enter after it saves the word");
+      await tab.click("#discard-btn");
+      await tab.click("#search-btn");
+      await compose("とう");
+      await press("Escape");
+      assert((await tab.inputValue("#search")) === "とう", "nor does Escape clear the search");
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("shortcuts and typing in the grid work on keyboards of other scripts", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.goto(`${BASE}#table=post&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      // a key as the browser reports it: what it types, and where it is on the keyboard
+      const press = (key, code, how = {}) => tab.evaluate(([k, c, h]) => !document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: k, code: c, bubbles: true, cancelable: true, ...h })), [key, code, how]);
+      const column = (await tab.$$eval("#grid thead th", (all) => all.map((h) => h.querySelector(".name")?.textContent))).indexOf("title") - 1;
+      const cell = tab.locator(`#grid td[data-r="0"][data-c="${column}"]`);
+      const before = await cell.textContent();
+      await cell.click();
+      assert(await press("ាំ", "KeyA", { shiftKey: true }), "a key of two characters starts an edit");
+      assert((await tab.locator("#popover textarea, #popover input").first().inputValue()) === "ាំ", "with what it types");
+      await tab.keyboard.press("Enter");
+      await tab.waitForFunction(() => /Save 1 row/.test(document.querySelector("#save-btn").textContent));
+      assert(await press("я", "KeyZ", { ctrlKey: true }), "Ctrl+Z on a Russian keyboard");
+      assert((await cell.textContent()) === before, "undoes the edit");
+      assert(await press("Я", "KeyZ", { ctrlKey: true, shiftKey: true }), "and Ctrl+Shift+Z");
+      assert((await cell.textContent()) === "ាំ", "brings it back");
+      assert(await press("я", "KeyZ", { ctrlKey: true }), "Ctrl+Z again");
+      assert(await press("λ", "KeyK", { ctrlKey: true }), "Ctrl+K");
+      await tab.waitForSelector("#menu.palette:not(.hidden)");
+      await tab.keyboard.press("Escape");
+      // on a keyboard with Latin letters it is the letter that counts, wherever its key is
+      await cell.click();
+      assert(!(await press("w", "KeyZ", { ctrlKey: true })), "Ctrl+W of a French keyboard is not Ctrl+Z");
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("a phone's keyboard leaves what is typed as it is", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.goto(`${BASE}#table=post&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const off = () => tab.$$eval("textarea, input:not([type=checkbox]):not([type=file]):not([type=number])", (all) => all.filter((x) => x.id !== "pg-input" && !x.closest(".cm-editor") && !(x.autocapitalize === "none" && x.getAttribute("autocorrect") === "off" && x.getAttribute("spellcheck") === "false" && x.autocomplete === "off")).map((x) => x.outerHTML.slice(0, 120)).join("\n"));
+      const column = (await tab.$$eval("#grid thead th", (all) => all.map((h) => h.querySelector(".name")?.textContent))).indexOf("title") - 1;
+      await tab.locator(`#grid td[data-r="0"][data-c="${column}"]`).dblclick();
+      await tab.waitForSelector("#popover textarea, #popover input");
+      assert(!(await off()), `the page and a cell's editor: ${await off()}`);
+      await tab.keyboard.press("Escape");
+      await tab.goto("about:blank");
+      const filter = { kind: "FilterGroup", id: "g", after: "and", filters: [{ kind: "ColumnFilter", id: "a", column: "title", operator: "contains", value: "a", after: "and" }] };
+      await tab.goto(`${BASE}#table=post&view=table&filter=${encodeURIComponent(JSON.stringify(filter))}`);
+      await tab.waitForSelector("#filter-bar input");
+      assert(!(await off()), `a filter: ${await off()}`);
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("a browser that translates the page leaves names and data as they are", async () => {
+    const translated = (sel) => page.$$eval(sel, (all) => all.filter((x) => x.translate).length);
+    await go("#table=post&view=table");
+    assert((await page.locator("#grid td").count()) && !(await translated("#grid td, #grid th *, #tables a, #conn")), "the grid and the names of tables");
+    await page.locator('#grid td[data-r="0"][data-c="1"]').dblclick();
+    await page.waitForSelector("#popover:not(.hidden)");
+    assert(!(await translated("#popover *")), "a cell's editor");
+    await page.keyboard.press("Escape");
+    await go("#view=visualizer");
+    assert((await page.locator("#viz .card, #viz .erd-card, #viz [data-col]").count()) && !(await translated("#viz *")), "the diagram");
+    assert((await translated("#toolbar button, .toolbar button")) > 0, "the page's own words can be");
+  });
+
+  await step("in a contrast theme of Windows the icons, the open table, selected and changed cells can be told", async () => {
+    const tab = await browser.newPage({ forcedColors: "active" });
+    try {
+      await tab.goto(`${BASE}#table=post&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const css = (sel, ...names) => tab.$eval(sel, (x, all) => all.map((n) => getComputedStyle(x)[n]), names);
+      const [canvas] = await css("body", "backgroundColor");
+      const blank = await tab.$$eval(".ico", (all, bg) => all.filter((x) => x.checkVisibility() && getComputedStyle(x).backgroundColor === bg).map((x) => x.className), canvas);
+      assert(!blank.length, `icons in the colour of the page: ${blank}`);
+      assert((await css("#tables a.active", "outlineStyle"))[0] === "solid", "the open table");
+      const column = (await tab.$$eval("#grid thead th", (all) => all.map((h) => h.querySelector(".name")?.textContent))).indexOf("title") - 1;
+      const at = (r) => `#grid td[data-r="${r}"][data-c="${column}"]`;
+      await tab.click(at(0));
+      await tab.keyboard.press("x");
+      await tab.keyboard.press("Enter");
+      await tab.waitForSelector(`${at(0)}.edited`);
+      assert((await css(at(0), "textDecorationLine"))[0] === "underline" && (await css(at(3), "textDecorationLine"))[0] === "none", "a changed cell");
+      await tab.click(at(1));
+      await tab.keyboard.press("Shift+ArrowDown");
+      assert((await css(at(1), "backgroundColor"))[0] !== (await css(at(4), "backgroundColor"))[0], "selected cells");
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("copying works on a page of http:// that isn't localhost, where the browser has no navigator.clipboard", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+      await tab.goto(`${BASE}#table=post&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const pasted = async () => {
+        await tab.evaluate(() => { const t = document.createElement("textarea"); t.id = "pasted"; document.body.append(t); t.focus(); });
+        await tab.keyboard.press("Control+v");
+        const text = await tab.inputValue("#pasted");
+        await tab.evaluate(() => document.querySelector("#pasted").remove());
+        return text;
+      };
+      const column = (await tab.$$eval("#grid thead th", (all) => all.map((h) => h.querySelector(".name")?.textContent))).indexOf("title") - 1;
+      const cell = tab.locator(`#grid td[data-r="1"][data-c="${column}"]`);
+      const title = await cell.textContent();
+      await cell.click({ button: "right" });
+      await tab.locator("#menu .m-item", { hasText: "Copy value" }).first().click();
+      await tab.waitForFunction(() => /Copied/.test(document.querySelector("#toast").textContent));
+      assert((await pasted()) === title, "a cell's value");
+      await tab.click("#export-btn");
+      await tab.locator("#find-code-item").click();
+      await tab.click("#find-code-copy");
+      await tab.waitForFunction(() => /Copied the find/.test(document.querySelector("#toast").textContent));
+      assert(/find\(/.test(await pasted()), "from a popover");
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("SQL view: Stop appears while a statement takes long, and cancels it", async () => {
+    const tab = await browser.newPage();
+    try {
+      let running, asked;
+      // SQLite can't stop a statement: a database that can is played here
+      await tab.route("**/api", async (route) => {
+        const body = route.request().postDataJSON();
+        const answer = (json) => route.fulfill({ json });
+        if (body.procedure === "introspect") {
+          const json = await (await route.fetch()).json();
+          json.result.capabilities.sqlStop = true;
+          return answer(json);
+        }
+        if (body.procedure === "raw") return new Promise((done) => (running = { id: body.runId, stop: () => done(answer({ ok: false, error: { name: "StudioError", message: "Stopped" } })) }));
+        if (body.procedure !== "raw-cancel") return route.continue();
+        asked = body.runId;
+        await answer({ ok: true, result: { cancelled: true } });
+        running.stop();
+      });
+      await tab.goto(`${BASE}#view=sql`);
+      await tab.waitForSelector("#sql-editor .cm-content");
+      await tab.click("#sql-editor .cm-content");
+      await tab.keyboard.press("ControlOrMeta+a");
+      await tab.keyboard.type("SELECT 1");
+      await tab.keyboard.press("Escape");
+      assert(await tab.isHidden("#sql-stop"), "nothing to stop yet");
+      await tab.click("#sql-run");
+      await tab.click("#sql-stop");
+      await tab.waitForFunction(() => /^Stopped/.test(document.querySelector("#sql-empty").textContent));
+      assert(asked && asked === running.id, "the run that was started");
+      assert(await tab.isHidden("#sql-stop") && await tab.isEnabled("#sql-run"), "ready for the next one");
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("other rows asked for while a query runs: the page lets go of the first one, and says nothing of it", async () => {
+    const tab = await browser.newPage();
+    try {
+      let hold = false, held = 0;
+      await tab.route("**/api", async (route) => {
+        if (hold && route.request().postDataJSON().procedure === "query") {
+          hold = false;
+          held++;
+          return; // never answered
+        }
+        await route.continue();
+      });
+      const gone = [];
+      tab.on("requestfailed", (r) => gone.push(r.postDataJSON()));
+      await tab.goto(`${BASE}#table=post&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const sort = (by) => tab.evaluate((x) => (location.hash = `table=post&view=table&sort=${x}`), by);
+      hold = true;
+      await sort("title:asc");
+      for (let i = 0; i < 100 && !held; i++) await tab.waitForTimeout(20);
+      assert(held === 1 && !gone.length, "the first one waits");
+      await sort("id:desc");
+      await tab.waitForFunction(() => !document.querySelector("#refresh-btn").disabled);
+      assert(gone.length === 1 && gone[0].sortOrder[0].column === "title", `let go: ${JSON.stringify(gone)}`);
+      assert(!(await tab.locator("#toast").textContent()).trim() && !(await tab.locator("#grid-wrap").textContent()).includes("reachable"), "no message");
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("a count that takes long: the rows come first, pages can be turned meanwhile, and then the number is there", async () => {
+    const tab = await browser.newPage();
+    try {
+      let answer, counts = 0, fail = false;
+      // SQLite counts at once: a database that takes its time is played here
+      await tab.route("**/api", async (route) => {
+        const body = route.request().postDataJSON();
+        if (body.procedure !== "introspect" && body.procedure !== "query") return route.continue();
+        const json = await (await route.fetch()).json();
+        if (body.procedure === "introspect") json.result.capabilities.lateCount = true;
+        else if (body.rows === false) {
+          counts++;
+          await new Promise((r) => (answer = r));
+          if (fail) return route.fulfill({ json: { ok: false, error: { name: "Error", message: "no" } } }).catch(() => {});
+        } else if (body.countWithin) Object.assign(json.result, { filteredRowCount: -1, counting: true });
+        await route.fulfill({ json }).catch(() => {}); // the page may have let go of it
+      });
+      await tab.goto(`${BASE}#table=post&view=table&size=25`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const told = () => tab.textContent("#row-count");
+      const says = (re) => tab.waitForFunction((x) => new RegExp(x).test(document.querySelector("#row-count").textContent), re);
+      const size = Number(await tab.textContent("#pg-size-label").then((t) => parseInt(t, 10)));
+      assert((await told()) === `1–${size} of … rows`, await told());
+      assert(await tab.isDisabled("#pg-last") && (await tab.textContent("#pg-total")) === "…", "the last page isn't known");
+      await tab.click("#pg-next");
+      await says(`^${size + 1}–`);
+      assert(counts === 1, "one count for all pages");
+      answer();
+      await says("of [\\d,]+ rows");
+      assert(await tab.isEnabled("#pg-last") && /^\d/.test(await tab.textContent("#pg-total")), "the last page is known");
+      const total = (await told()).split(" of ")[1];
+      // another filter is another count, and a page far past the end waits for it
+      await tab.evaluate((n) => (location.hash = `table=post&view=table&page=9999&size=${n}`), size);
+      await tab.waitForFunction(() => Number(document.querySelector("#pg-input").value) < 9999);
+      assert((await told()).endsWith(total) || counts > 1, await told());
+      // one that fails says so
+      fail = true;
+      await tab.click("#pg-first");
+      await says("^1–");
+      await tab.click("#refresh-btn");
+      await says("of … rows");
+      answer();
+      await tab.waitForFunction(() => /couldn't be counted/.test(document.querySelector("#row-count").title));
+      assert(/ of many rows$/.test(await told()), await told());
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("very long values: the grid holds their start, the preview gives all of it on request, and an editor the whole", async () => {
+    const tab = await browser.newPage();
+    try {
+      const long = "word ".repeat(200_000);
+      await tab.route("**/api", async (route) => {
+        const body = route.request().postDataJSON();
+        if (body.procedure !== "query" || body.table !== "Post") return route.continue();
+        const json = await (await route.fetch()).json();
+        if (json.result.rows.length) json.result.rows[0].title = long;
+        await route.fulfill({ json });
+      });
+      await tab.goto(`${BASE}#table=post&view=table`);
+      const cell = tab.locator('#grid tbody tr[data-r="0"] td', { hasText: "word word" });
+      await cell.waitFor();
+      const text = await cell.innerText();
+      assert(text.length < 1100 && text.endsWith("…"), `${text.length} characters in the cell`);
+      await cell.click();
+      await tab.click("#preview-btn");
+      const field = tab.locator('#rp-body .rp-field[data-col="title"]');
+      const all = field.locator(".rp-all");
+      assert((await all.innerText()) === "Show all 1,000,000 characters", await all.innerText());
+      await all.click();
+      assert((await field.locator(".v").evaluate((n) => n.textContent.length)) === long.length, "the whole text");
+      assert((await tab.locator("#rp-body textarea").count()) === 0 && (await tab.evaluate(() => document.activeElement.tagName)) !== "TEXTAREA", "no editor opened");
+      await cell.dblclick();
+      await tab.waitForFunction((n) => document.activeElement.value?.length === n, long.length);
+      await tab.keyboard.press("Escape");
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("the comparison with the database is asked for once, after the first rows", async () => {
+    for (const [hash, want] of [["table=post&view=table", ["query", "query answered", "schema-diff"]], ["view=visualizer", ["schema-diff"]]]) {
+      const tab = await browser.newPage();
+      try {
+        const seen = [];
+        await tab.route("**/api", async (route) => {
+          const { procedure } = route.request().postDataJSON();
+          if (procedure !== "query" && procedure !== "schema-diff") return route.continue();
+          seen.push(procedure);
+          const response = await route.fetch();
+          if (procedure === "query") {
+            await new Promise((r) => setTimeout(r, 300));
+            seen.push("query answered");
+          }
+          await route.fulfill({ response });
+        });
+        await tab.goto(`${BASE}#${hash}`);
+        await tab.waitForResponse((r) => /"schema-diff"/.test(r.request().postData() || ""));
+        await tab.waitForTimeout(300);
+        assert(seen.join() === want.join(), `${hash}: ${seen}`);
+      } finally {
+        await tab.close();
+      }
+    }
+  });
+
+  await step("a statement with very many rows: the status says that they are the first ones", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.goto(`${BASE}#view=sql`);
+      await tab.click(".cm-content");
+      await tab.keyboard.press("ControlOrMeta+a");
+      await tab.keyboard.insertText("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 100005) SELECT n FROM c");
+      await tab.click("#sql-run");
+      await tab.waitForSelector("#sql-grid tbody tr");
+      const status = await tab.textContent("#sql-status");
+      assert(status.startsWith("the first 100,000 of 100,005 rows (showing 5,000)"), status);
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("files: the page has their size, and the content comes when it is needed", async () => {
+    const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+    const tab = await context.newPage();
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAC56t6BAAAAEUlEQVR4nGP4z8DwH4QZMBgAoXkL9U3EmgcAAAAASUVORK5CYII="; // 2×3 red
+    const sizes = [200_000, 9_000_000, 9_000_001, 300_000_000];
+    let asked = 0, saved = null;
+    try {
+      // the example has no files: `body` holds some here
+      await tab.route("**/api", async (route) => {
+        const req = route.request().postDataJSON();
+        if (req.procedure === "save") {
+          saved = req;
+          return route.fulfill({ json: { ok: true, result: { inserted: [], updated: [null], affected: 0 } } });
+        }
+        if (req.procedure !== "query" || req.table !== "Post" || req.rows === false) return route.continue();
+        const json = await (await route.fetch()).json();
+        if (!req.largeOver) asked++;
+        json.result.rows.forEach((row, i) => { if (i < 4) row.body = req.largeOver ? { $studioLarge: sizes[i] } : { $binary: png }; });
+        await route.fulfill({ json });
+      });
+      await tab.goto(`${BASE}#table=post&view=table`);
+      const at = (r) => tab.locator(`#grid tbody tr[data-r="${r}"] td`, { hasText: "<binary" });
+      await at(0).waitFor();
+      assert(/<binary 200,?000 bytes>/.test(await at(0).innerText()) && asked === 0, await at(0).innerText());
+      // a small one is previewed by itself, a large one when asked
+      await at(0).click();
+      await tab.click("#preview-btn");
+      const body = tab.locator('#rp-body .rp-field[data-col="body"]');
+      await body.locator("img.rp-img").waitFor();
+      assert(asked === 1, `${asked} asked`);
+      await at(1).click();
+      const load = body.locator("button", { hasText: "Load 9 MB" });
+      await load.waitFor();
+      await tab.waitForTimeout(400);
+      assert(asked === 1, "not by itself");
+      await load.click();
+      await body.locator("img.rp-img").waitFor();
+      assert(asked === 2 && !(await tab.locator("#popover").isVisible()), "loaded, and no editor");
+      // copying and editing get the content first
+      await at(2).click();
+      await tab.keyboard.press("ControlOrMeta+c");
+      await tab.waitForFunction(async (b64) => (await navigator.clipboard.readText()).includes(b64.slice(0, 40)), png);
+      await at(3).click();
+      await tab.keyboard.press("ControlOrMeta+c");
+      await tab.waitForFunction(() => /300 MB together, too much/.test(document.body.innerText));
+      assert(asked === 3, `${asked} asked`);
+      // clearing one doesn't: the server knows it by its size
+      await tab.keyboard.press("Delete");
+      await tab.click("#save-btn");
+      await tab.waitForFunction(() => document.querySelector("#save-btn").classList.contains("hidden")); // nothing is staged when the page closes
+      assert(asked === 3 && saved.updates[0].original.body.$studioLarge === sizes[3], JSON.stringify(saved));
+    } finally {
+      await context.close();
+    }
   });
 
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
