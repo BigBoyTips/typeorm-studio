@@ -4034,6 +4034,31 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await translated("#toolbar button, .toolbar button")) > 0, "the page's own words can be");
   });
 
+  await step("in a contrast theme of Windows the icons, the open table, selected and changed cells can be told", async () => {
+    const tab = await browser.newPage({ forcedColors: "active" });
+    try {
+      await tab.goto(`${BASE}#table=post&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const css = (sel, ...names) => tab.$eval(sel, (x, all) => all.map((n) => getComputedStyle(x)[n]), names);
+      const [canvas] = await css("body", "backgroundColor");
+      const blank = await tab.$$eval(".ico", (all, bg) => all.filter((x) => x.checkVisibility() && getComputedStyle(x).backgroundColor === bg).map((x) => x.className), canvas);
+      assert(!blank.length, `icons in the colour of the page: ${blank}`);
+      assert((await css("#tables a.active", "outlineStyle"))[0] === "solid", "the open table");
+      const column = (await tab.$$eval("#grid thead th", (all) => all.map((h) => h.querySelector(".name")?.textContent))).indexOf("title") - 1;
+      const at = (r) => `#grid td[data-r="${r}"][data-c="${column}"]`;
+      await tab.click(at(0));
+      await tab.keyboard.press("x");
+      await tab.keyboard.press("Enter");
+      await tab.waitForSelector(`${at(0)}.edited`);
+      assert((await css(at(0), "textDecorationLine"))[0] === "underline" && (await css(at(3), "textDecorationLine"))[0] === "none", "a changed cell");
+      await tab.click(at(1));
+      await tab.keyboard.press("Shift+ArrowDown");
+      assert((await css(at(1), "backgroundColor"))[0] !== (await css(at(4), "backgroundColor"))[0], "selected cells");
+    } finally {
+      await tab.close();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

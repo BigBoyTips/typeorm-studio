@@ -252,6 +252,7 @@ was made (the time it carries in its first 4 bytes).
   a column that doesn't exist) shows its message in place of the rows, with
   buttons to remove the SQL filters, clear all filters, or retry, and the
   failing filter pill turns red. Error messages stay until you dismiss them.
+- **Contrast themes** of Windows work: icons, selections and unsaved changes show in the theme's colours.
 - **Phones**: the sidebar is a drawer that opens from the toolbar button and
   closes once you pick a table.
 - **Duplicate rows**: copies the selected rows into draft rows. Primary keys,

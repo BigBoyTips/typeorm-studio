@@ -1032,3 +1032,37 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 /* a note that only shows when the wait is long enough to notice */
 .late { animation: late 0s .3s both; }
 @keyframes late { from { visibility: hidden; } to { visibility: visible; } }
+
+/*
+ * Windows' contrast themes: the browser takes away every background, shadow and colour of the page and puts in the few
+ * of the theme. What is said here by one of those (icons are backgrounds cut to shape) says it in the theme's own.
+ */
+@media (forced-colors: active) {
+  .ico, .key.pk::after, .key.fk::after, .toggle .track::after { forced-color-adjust: none; color: inherit !important; background-color: currentColor; }
+  button:disabled { color: GrayText; }
+  .toggle .track { border: 1px solid; }
+  .toggle .track::after { left: 2px; top: 2px; }
+  .toggle input:checked + .track { background: Highlight; color: HighlightText; }
+  .bar, .cs .cs-bar, #grid th .resize:hover, #grid th .resize.dragging { forced-color-adjust: none; background: Highlight; }
+  .cs .cs-bar { opacity: .4; }
+  .badge, .toast, .popover, .menu, .erd, #sidebar, #row-panel, #erd-panel, .op { border: 1px solid; }
+
+  /* the one that is chosen, open or under the arrow keys */
+  .side-links a.active, .btn.active, .icon-btn.active, .btn[aria-pressed="true"], .auto-refresh.on, .ob-chip.on, .ob-item.on, .erd.hl,
+  .menu .m-item:hover, .menu .m-item.cur, .menu .picker .m-item.cur, .opt-list button:hover, .opt-list button.cur { outline: 2px solid Highlight; outline-offset: -2px; }
+
+  /* keyboard focus that a shadow shows */
+  :focus-visible, .tables-search input:focus, .schema-select[aria-expanded="true"], .rp-edit:focus-visible, .pg-size:focus-visible, .ob-item:focus-visible,
+  .ob-chip:focus-visible, .ob-link:focus-visible, .menu .picker .m-item:focus-visible, #sql-grid th.sortable:focus-visible, .cs .cs-top.pick:focus-visible,
+  #sql-editor:focus-within, .ob-code:focus-within, .viz-find:focus-within, .tb-find:focus-within { outline: 2px solid Highlight; outline-offset: -2px; }
+
+  /* cells: selected, changed, new, deleted or different */
+  #grid tbody tr.selected td, #grid td.in-range { forced-color-adjust: none; background: Highlight !important; color: HighlightText; }
+  #grid td.focus { outline: 2px solid Highlight; outline-offset: -2px; }
+  #grid tbody tr.selected td.focus, #grid td.in-range.focus { outline: 2px dashed HighlightText; outline-offset: -4px; }
+  #grid td.edited, #grid tbody tr.new td, .rp-field.edited .rp-val, .cmp tr.diff td { font-weight: 700; text-decoration: underline double; }
+  #grid td.pinned.lastpin, #grid th.pinned.lastpin { border-right: 3px double; }
+  #viz-lines path { stroke: CanvasText; }
+  #viz-lines .card-label rect { fill: Canvas; stroke: CanvasText; }
+  #viz-lines .card-label text { fill: CanvasText; }
+}

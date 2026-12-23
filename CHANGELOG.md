@@ -659,6 +659,8 @@ All notable changes to this project are listed here. The format follows
 - **Phones and tablets:** the keyboard no longer starts a cell's value, a filter or a name with a capital, nor replaces
   words in it.
 - **Pages translated by the browser:** the values in the grid, names of tables and columns, and SQL are left as they are.
+- **Contrast themes of Windows:** Studio's icons were blank there, and nothing showed the open table, selected rows and
+  cells, or unsaved changes.
 
 ## [2.2.2] - 2026-12-20
 
