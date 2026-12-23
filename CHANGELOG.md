@@ -678,6 +678,8 @@ All notable changes to this project are listed here. The format follows
   the pooler's connection, and the application's queries met them there. They are now undone when the script ends.
 - The SQL editor no longer marks every statement as an error ("SHOWPLAN permission denied") for a user of SQL Server
   without the right to see plans, nor one that reads a view for a user of MySQL or MariaDB without `SHOW VIEW`.
+- The README says which versions of each database the tests have passed on: PostgreSQL 11 to 18, MySQL 5.7 to 9, MariaDB
+  10.6 to 12, SQL Server 2019 to 2025 and MongoDB 4.4 to 8.
 
 ## [2.2.2] - 2026-12-20
 

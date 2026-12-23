@@ -6636,7 +6636,7 @@
     "function generated get goto grant group grouping groups having high_priority holdlock hour_microsecond hour_minute hour_second identity " +
     "identity_insert identitycol if ignore ignore_domain_ids ilike in index infile initially inner inout insensitive insert int int1 int2 int3 int4 int8 " +
     "integer intersect interval into io_after_gtids io_before_gtids is isnull iterate join json_table key keys kill lag last_value lateral lead leading " +
-    "leave left library like limit linear lineno lines load localtime localtimestamp lock long longblob longtext loop low_priority match maxvalue mediumblob " +
+    "leave left library like limit linear lineno lines load localtime localtimestamp lock long longblob longtext loop low_priority master_bind master_ssl_verify_server_cert match maxvalue mediumblob " +
     "mediumint mediumtext merge middleint minute_microsecond minute_second mod modifies national natural no_write_to_binlog nocheck nonclustered none not " +
     "nothing notnull nth_value ntile null nullif numeric of off offset offsets on only open opendatasource openquery openrowset openxml optimize " +
     "optimizer_costs option optionally or order out outer outfile over overlaps page_checksum partition percent percent_rank pivot placing plan precision " +
