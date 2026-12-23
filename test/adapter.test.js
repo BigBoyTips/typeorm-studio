@@ -5303,3 +5303,24 @@ test("a driver with one connection for everything, as PGlite's, keeps it", { ski
   }
   assert.equal(ended, 1, "the application closes it");
 });
+
+test("PostgreSQL: the sidebar counts the rows of partitions and of tables that inherit", { skip: DB !== "postgres" }, async () => {
+  const table = (name, tableName) => new EntitySchema({ name, tableName, columns: { id: { type: Number, primary: true } } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [table("StudioParted", "studio_parted"), table("StudioBase", "studio_base"), table("StudioMore", "studio_more")] }).initialize();
+  try {
+    await own.query(`CREATE TABLE studio_parted (id int) PARTITION BY RANGE (id);
+      CREATE TABLE studio_parted_1 PARTITION OF studio_parted FOR VALUES FROM (0) TO (100);
+      CREATE TABLE studio_parted_2 PARTITION OF studio_parted FOR VALUES FROM (100) TO (1000) PARTITION BY RANGE (id);
+      CREATE TABLE studio_parted_2a PARTITION OF studio_parted_2 FOR VALUES FROM (100) TO (1000);
+      CREATE TABLE studio_base (id int); CREATE TABLE studio_more () INHERITS (studio_base);
+      INSERT INTO studio_parted SELECT generate_series(1, 300); INSERT INTO studio_base VALUES (1), (2); INSERT INTO studio_more VALUES (3), (4), (5)`);
+    const counts = async () => (await createStudioDispatcher(own)({ procedure: "row-estimates" })).result.rows;
+    for (const sql of ["ANALYZE studio_parted_1, studio_parted_2a, studio_base, studio_more", "ANALYZE studio_parted"]) { // PostgreSQL then has a number for the whole too
+      await own.query(sql);
+      assert.deepEqual(await counts(), { StudioParted: 300, StudioBase: 5, StudioMore: 3 });
+    }
+  } finally {
+    await own.query("DROP TABLE IF EXISTS studio_parted, studio_more, studio_base");
+    await own.destroy();
+  }
+});

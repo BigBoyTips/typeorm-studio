@@ -1891,10 +1891,17 @@ export class TypeormStudioAdapter {
     if (t === "cockroachdb") {
       sql = `SELECT schema_name AS "schema", table_name AS "name", current_schema() AS "current", estimated_row_count AS "rows" FROM [SHOW TABLES] WHERE type = 'table'`;
     } else if (t === "postgres") {
-      sql = `SELECT n.nspname AS "schema", c.relname AS "name", current_schema() AS "current",
-          CASE WHEN c.reltuples < 0 THEN COALESCE(s.n_live_tup, 0) ELSE c.reltuples END::bigint AS "rows"
-        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-        LEFT JOIN pg_stat_all_tables s ON s.relid = c.oid
+      // a partitioned table's rows are in its partitions, and one that others inherit from shows theirs too (TimescaleDB)
+      sql = `WITH RECURSIVE part AS (
+          SELECT oid AS whole, oid FROM pg_class WHERE relhassubclass AND relkind IN ('r', 'p')
+          UNION SELECT part.whole, i.inhrelid FROM part JOIN pg_inherits i ON i.inhparent = part.oid
+        ), own AS (
+          SELECT oid, CASE WHEN relkind = 'p' THEN 0 WHEN reltuples < 0 THEN pg_stat_get_live_tuples(oid) ELSE reltuples END AS n
+          FROM pg_class WHERE relkind IN ('r', 'p', 'm', 'f')
+        )
+        SELECT n.nspname AS "schema", c.relname AS "name", current_schema() AS "current", COALESCE(w.n, own.n)::bigint AS "rows"
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN own ON own.oid = c.oid
+        LEFT JOIN (SELECT whole, SUM(own.n) AS n FROM part JOIN own ON own.oid = part.oid GROUP BY whole) w ON w.whole = c.oid
         WHERE c.relkind IN ('r', 'p', 'm') AND n.nspname NOT IN ('pg_catalog', 'information_schema')`;
     } else if (t === "mysql" || t === "mariadb" || t === "aurora-mysql") {
       sql = "SELECT TABLE_SCHEMA AS `schema`, TABLE_NAME AS `name`, DATABASE() AS `current`, TABLE_ROWS AS `rows` FROM information_schema.TABLES WHERE TABLE_TYPE = 'BASE TABLE'";
