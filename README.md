@@ -489,6 +489,8 @@ Paths of your `tsconfig.json`, such as `src/users/user.entity` in a NestJS proje
 work with tsx, and with ts-node when `tsconfig-paths` is installed too.
 With tsx, give columns explicit types and use `Relation<T>` for circular
 relations. ES module projects (`"type": "module"`) work with both.
+With TypeScript 7, which `ts-node` can't compile with, install Microsoft's
+`@typescript/typescript6` next to it: Studio lets `ts-node` use that.
 
 ### Embedded in your own server (also shows your app's queries)
 

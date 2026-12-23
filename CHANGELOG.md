@@ -687,6 +687,9 @@ All notable changes to this project are listed here. The format follows
   closed the application's database; one in memory lost its data. Scripts work there now, and leave the connection open.
 - **One of a kind** is said as one: "1 row" under a table with a single row, not "1–1 of 1 rows", "1 column differs" when
   comparing rows, and "1 entity" when the CLI starts.
+- **TypeScript 7:** the CLI said that `ts-node` isn't installed, as `ts-node` can't compile with that version. It works now
+  when Microsoft's `@typescript/typescript6` is there too, and else the message says what to install. With `tsx`, a column
+  without a type of its own is told so, instead of the advice to set `emitDecoratorMetadata`, which `tsx` ignores.
 
 ## [2.2.2] - 2026-12-20
 
