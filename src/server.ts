@@ -235,7 +235,7 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
             sqlEditor: !options.readOnly,
             sqlLint: !options.readOnly,
             /** The rows of a page can come before their count (`countWithin`). */
-            lateCount: canDrop(dataSource),
+            lateCount: mongo || canDrop(dataSource),
             /** Stop a script of the SQL view while it runs (`raw-cancel`). */
             sqlStop: !options.readOnly && canStop(dataSource),
             /** Explain in the SQL view: query plans, and whether Analyze (runs the statement, rolled back) is offered. */
@@ -282,7 +282,7 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       case "save":
         return adapter.save(req.table, req);
       case "raw":
-        return stoppable(req.runId, 0, (signal) => adapter.raw(req.sql, req.params, req.runId ? signal : undefined));
+        return stoppable<unknown>(req.runId, 0, (signal) => adapter.raw(req.sql, req.params, req.runId ? signal : undefined));
       case "raw-cancel":
         return cancelRun(req.runId, "Stopped");
       case "sql-schema":

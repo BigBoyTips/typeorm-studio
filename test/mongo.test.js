@@ -690,3 +690,44 @@ test("table-structure: the fields of a text index, when a TTL index removes docu
     await own.destroy();
   }
 });
+
+test("large collections: a page without its count, a count that takes long, an export and a find that don't hold everything", { skip }, async () => {
+  const { MongoStudioAdapter } = require("../dist/mongo");
+  const { Budget } = require("../dist/raw-result");
+  const page = (more) => call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 5, ...more });
+  assert.equal((await call({ procedure: "introspect" })).capabilities.lateCount, true);
+  assert.deepEqual([(await page({ count: false })).filteredRowCount, (await page({ countWithin: 5000 })).filteredRowCount], [-1, 30]);
+  const only = await page({ rows: false });
+  assert.deepEqual([only.rows, only.filteredRowCount], [[], 30]);
+
+  const adapter = new MongoStudioAdapter(ds);
+  const { collection } = adapter;
+  adapter.collection = function (m) {
+    const real = collection.call(this, m);
+    const late = (_filter, options) => Promise.reject(Object.assign(new Error("operation exceeded time limit"), { code: 50, options }));
+    return new Proxy(real, { get: (c, k) => (k === "countDocuments" ? late : typeof c[k] === "function" ? c[k].bind(c) : c[k]) });
+  };
+  const late = await adapter.query({ table: "Book", pageIndex: 0, pageSize: 5, countWithin: 100 });
+  assert.deepEqual([late.rows.length, late.filteredRowCount, late.counting], [5, -1, true]);
+  await assert.rejects(adapter.query({ table: "Book", pageIndex: 0, pageSize: 5 }), "without countWithin it is an error");
+
+  const { max } = Budget;
+  const coll = ds.mongoManager.mongoQueryRunner.databaseConnection.db().collection("studio_many_docs");
+  try {
+    await coll.insertMany(Array.from({ length: 1005 }, (_, i) => ({ i })));
+    const all = await call({ procedure: "raw", sql: "db.studio_many_docs.find()" });
+    assert.deepEqual([all.rows.length, all.rowCount], [1000, 1000]);
+    assert.match(all.note, /more than 1,000 documents/);
+    const limited = await call({ procedure: "raw", sql: "db.studio_many_docs.find().limit(1005)" });
+    assert.deepEqual([limited.rows.length, limited.note], [1005, undefined]);
+    Budget.max = 2000;
+    const cut = await call({ procedure: "raw", sql: "db.studio_many_docs.find().limit(1005)" });
+    assert.ok(cut.rows.length > 5 && cut.rows.length < 200 && /too much memory/.test(cut.note), `${cut.rows.length} ${cut.note}`);
+    const part = await call({ procedure: "export", table: "Book" });
+    assert.ok(part.rows.length > 0 && part.rows.length < 30, `${part.rows.length} rows`);
+    assert.deepEqual([part.total, part.truncated], [30, true]);
+  } finally {
+    Budget.max = max;
+    await coll.drop().catch(() => {});
+  }
+});

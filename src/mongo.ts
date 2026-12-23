@@ -1,5 +1,5 @@
 import type { DataSource, EntityMetadata, ObjectLiteral } from "typeorm";
-import type { Budget } from "./raw-result";
+import { Budget } from "./raw-result";
 import type { ColumnMetadata } from "./adapter";
 import {
   describeKey,
@@ -44,6 +44,7 @@ interface Cursor<T = Doc> {
   project(p: Doc): Cursor<T>;
   maxTimeMS(ms: number): Cursor<T>;
   toArray(): Promise<T[]>;
+  [Symbol.asyncIterator](): AsyncIterator<T>;
   close(): Promise<void>;
 }
 /** Runs one document's save, so that it can be put back if a later one fails. */
@@ -86,6 +87,17 @@ const DB_METHODS = new Set(["runCommand", "getCollectionNames", "getCollectionIn
 /** mongosh spellings that are other names for supported calls. */
 const COLLECTION_ALIASES: Record<string, string> = { count: "countDocuments", getIndexes: "indexes" };
 const MAX_RAW_ROWS = 1000;
+/** The documents of a cursor that fit in the budget. */
+async function keep(cursor: Cursor, budget: Budget): Promise<Doc[]> {
+  const kept: Doc[] = [];
+  for await (const doc of cursor) {
+    if (!budget.keeps(kept.length, doc)) break; // which closes the cursor
+    kept.push(doc);
+  }
+  return kept;
+}
+/** The server ended an operation that took longer than its maxTimeMS. */
+const isTooLong = (e: unknown) => (e as { codeName?: string }).codeName === "MaxTimeMSExpired" || (e as { code?: number }).code === 50;
 /** Server-side JavaScript is never accepted in filter-bar queries. */
 const FORBIDDEN_OPERATORS = new Set(["$where", "$function", "$accumulator"]);
 
@@ -550,7 +562,7 @@ export class MongoStudioAdapter {
 
   /* ---------- reading ---------- */
 
-  async query(d: QueryDetails, { limit }: { count?: boolean; limit?: number; whole?: boolean; budget?: Budget } = {}): Promise<QueryResult> {
+  async query(d: QueryDetails, { count = d.count !== false, limit, budget }: { count?: boolean; limit?: number; whole?: boolean; budget?: Budget } = {}): Promise<QueryResult> {
     if (d.joins?.length) throw new StudioError("Joined columns aren't available for MongoDB");
     const m = this.meta(d.table);
     const { pageSize, offset } = pageOf(d, limit);
@@ -575,23 +587,34 @@ export class MongoStudioAdapter {
     const findText = `${name}.find(${shellStringify(filter)}).sort(${shellStringify(sort)}).skip(${offset}).limit(${pageSize})`;
     const countText = `${name}.countDocuments(${shellStringify(filter)})`;
     const started = Date.now();
+    // the server ends a count that takes longer than the page may wait for it
+    const within = search ? 0 : Math.min(Number(d.countWithin) || 0, 60_000);
+    let counting = false;
+    const counted = (): Promise<number> =>
+      this.track(countText, () => coll.countDocuments(filter, within > 0 ? { maxTimeMS: Math.ceil(within) } : limits)).catch((e) => {
+        if (!(within > 0) || !isTooLong(e)) throw e;
+        counting = true;
+        return -1;
+      });
     try {
-      const [docs, count] = await Promise.all([
-        this.track(findText, () =>
-          coll.find(filter, { sort, skip: offset, limit: pageSize, allowDiskUse: true, ...limits }).toArray(),
-        ),
-        this.track(countText, () => coll.countDocuments(filter, limits)),
+      if (d.rows === false) return { rows: [], filteredRowCount: await counted(), sql: countText, durationMs: Date.now() - started };
+      const [docs, total] = await Promise.all([
+        this.track(findText, async () => {
+          const cursor = coll.find(filter, { sort, skip: offset, limit: pageSize, allowDiskUse: true, ...limits });
+          return budget ? keep(cursor, budget) : cursor.toArray();
+        }),
+        count ? counted() : -1,
       ]);
       return {
         rows: await inTurns(docs, (doc) => this.hydrate(m, doc)),
-        filteredRowCount: count,
+        filteredRowCount: total,
+        ...(counting ? { counting: true as const } : {}),
         sql: findText,
         durationMs: Date.now() - started,
       };
     } catch (e) {
-      const err = e as Error & { codeName?: string; code?: number };
-      if (err.codeName === "MaxTimeMSExpired" || err.code === 50) throw new StudioError(SEARCH_TIMEOUT_MESSAGE, findText);
-      throw new StudioError(err.message, findText);
+      if (isTooLong(e)) throw new StudioError(SEARCH_TIMEOUT_MESSAGE, findText);
+      throw new StudioError((e as Error).message, findText);
     }
   }
 
@@ -626,8 +649,7 @@ export class MongoStudioAdapter {
       try {
         return ((await this.track(text, () => this.collection(m).aggregate(pipeline, { maxTimeMS: SEARCH_TIMEOUT_MS, allowDiskUse: true }).toArray())) as Doc[])[0];
       } catch (e) {
-        const err = e as Error & { codeName?: string; code?: number };
-        throw new StudioError(err.codeName === "MaxTimeMSExpired" || err.code === 50 ? STATS_TIMEOUT_MESSAGE : err.message, text);
+        throw new StudioError(isTooLong(e) ? STATS_TIMEOUT_MESSAGE : (e as Error).message, text);
       }
     };
     let partial = false;
@@ -937,7 +959,7 @@ export class MongoStudioAdapter {
       throw new StudioError((e as Error).message, sql);
     }
     if (!commands.length) throw new StudioError("Nothing to run. Try db.getCollectionNames()", sql);
-    let last: { rows: Doc[]; rowCount: number } = { rows: [], rowCount: 0 };
+    let last: { rows: Doc[]; rowCount: number; note?: string } = { rows: [], rowCount: 0 };
     for (const c of commands) {
       const text = sql.slice(c.from, c.to);
       try {
@@ -949,7 +971,7 @@ export class MongoStudioAdapter {
     return { ...last, durationMs: Date.now() - started };
   }
 
-  private async run(c: ShellCommand): Promise<{ rows: Doc[]; rowCount: number }> {
+  private async run(c: ShellCommand): Promise<{ rows: Doc[]; rowCount: number; note?: string }> {
     const db = this.db();
     const asRows = (v: unknown): Doc[] =>
       Array.isArray(v) ? v.map((x) => (x && typeof x === "object" && !Array.isArray(x) ? (x as Doc) : { value: x })) : v && typeof v === "object" ? [v as Doc] : [{ value: v }];
@@ -1002,8 +1024,11 @@ export class MongoStudioAdapter {
       }
       // Never stream an unbounded collection into the browser.
       if (!limited) cursor = cursor.limit(MAX_RAW_ROWS + 1);
-      const docs = await cursor.toArray();
-      return { rows: docs.slice(0, limited ? undefined : MAX_RAW_ROWS), rowCount: docs.length };
+      const budget = new Budget();
+      const docs = await keep(cursor, budget);
+      if (budget.cut) return { rows: docs, rowCount: docs.length, note: `These are the first ${docs.length.toLocaleString("en-US")} documents: more would take too much memory` };
+      if (limited || docs.length <= MAX_RAW_ROWS) return { rows: docs, rowCount: docs.length };
+      return { rows: docs.slice(0, MAX_RAW_ROWS), rowCount: MAX_RAW_ROWS, note: `There are more than ${MAX_RAW_ROWS.toLocaleString("en-US")} documents: these are the first. Add .limit(n) to get others` };
     }
     const result = await (coll[c.method] as (...a: unknown[]) => Promise<unknown>).apply(coll, c.args);
     if (c.method === "indexes" || c.method === "listIndexes") {
