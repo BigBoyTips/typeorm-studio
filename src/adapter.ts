@@ -79,6 +79,9 @@ function clipped({ name, group }: { name: string; group: string }, scale: number
   return /[^\x00-\x7f]/.test(v) && now.length <= v.length && [...now].some((ch, i) => ch === "?" && !["?", undefined].includes([...v][i]));
 }
 
+/** The coordinate system before a geometry, as PostGIS writes it: SRID=4326;POINT(1 2). */
+const SRID = /^\s*SRID\s*=\s*(\d{1,6})\s*;/i;
+
 const SQLITE = /sqlite|sqljs|capacitor|cordova|expo|nativescript|react-native/;
 
 /** A number written without an exponent or needless zeros: "1.50e3" is "1500". Nothing for what is no number, or a huge one. */
@@ -1150,7 +1153,7 @@ export class TypeormStudioAdapter {
   }
 
   /** The columns whose new value the SQL Server driver would round or refuse, with SQL that keeps it and a value nearby that it takes. */
-  private exactlySaved(m: EntityMetadata, values: Record<string, unknown>): { column: ColumnMetadata; sql: string; params: ObjectLiteral; near: unknown }[] {
+  private exactlySaved(m: EntityMetadata, values: Record<string, unknown>, edit = false): { column: ColumnMetadata; sql: string; params: ObjectLiteral; near: unknown }[] {
     // TypeORM writes a list for a json[] column as one JSON value. {} is what it makes of an empty array.
     const lists = m.columns.filter((c) => c.databaseName in values && this.nativeArray(c) && /^jsonb?$/.test(columnType(c).name)).flatMap((c, i) => {
       const text = this.persist(c, this.coerce(c, values[c.databaseName]));
@@ -1168,7 +1171,7 @@ export class TypeormStudioAdapter {
       const text = this.zeroDate(c, values[c.databaseName]); // the driver would not take it for a date
       if (text) documents.push({ column: c, sql: `:zero${i}`, params: { [`zero${i}`]: text }, near: () => `'${text}'` });
     });
-    documents.push(...this.exactMoments(m, values));
+    documents.push(...this.exactMoments(m, values), ...this.placedShapes(m, values, edit));
     if (this.dataSource.options.type !== "mssql") return [...lists, ...documents];
     return m.columns.flatMap((c, i) => {
       if (!(c.databaseName in values)) return [];
@@ -1192,6 +1195,37 @@ export class TypeormStudioAdapter {
     }).concat(documents);
   }
 
+  /**
+   * Geometry in its coordinate system: the one that is given (SRID=4326;POINT(1 2)), or else, in an edit, the one
+   * that the row has. TypeORM writes the column's `srid`, or 0 without one, which SQL Server's geography refuses.
+   */
+  private placedShapes(m: EntityMetadata, values: Record<string, unknown>, edit: boolean) {
+    return m.columns.flatMap((c, i) => {
+      const as = this.spatial(c), v = values[c.databaseName];
+      if (!as || c.transformer || v === null || v === undefined) return [];
+      const near = this.coerce(c, v), text = this.persist(c, near), ref = this.esc(c.databaseName), own = this.ownSrid(c);
+      if (typeof text !== "string") return [];
+      const params = { [`shape${i}`]: text };
+      if (as === "geojson") {
+        // GeoJSON names its system, unless it is 4326 or none
+        if (!edit || columnType(c).name !== "geometry" || /"crs"/.test(text)) return [];
+        return [{ column: c, sql: `ST_SetSRID(ST_GeomFromGeoJSON(:shape${i}), COALESCE(ST_SRID(${ref}), ${c.srid ?? 4326}))`, params, near }];
+      }
+      const given = typeof v === "string" ? SRID.exec(v)?.[1] : undefined;
+      if (!given && !edit && own === (c.srid ?? 0)) return [];
+      const ms = this.dataSource.options.type === "mssql";
+      const srid = given ?? (edit ? `COALESCE(${ms ? `${ref}.STSrid` : `ST_SRID(${ref})`}, ${own})` : own);
+      // TypeORM's own insert, before this is written, has to pass too
+      const first = !edit && own !== (c.srid ?? 0) ? (c.isNullable ? null : () => "geography::STGeomFromText('POINT(0 0)', 4326)") : near;
+      return [{ column: c, sql: `${ms ? `${columnType(c).name}::STGeomFromText` : "ST_GeomFromText"}(:shape${i}, ${srid})`, params, near: first }];
+    });
+  }
+
+  /** The coordinate system that a geometry gets when nothing says which. */
+  private ownSrid(c: ColumnMetadata): number {
+    return c.srid ?? (columnType(c).name === "geography" ? 4326 : 0);
+  }
+
   /** Moments given with more digits than the milliseconds of a Date, for columns that keep them, or with an offset that SQL Server keeps. */
   private exactMoments(m: EntityMetadata, values: Record<string, unknown>, name = "moment") {
     const t = this.dataSource.options.type;
@@ -1212,10 +1246,10 @@ export class TypeormStudioAdapter {
     });
   }
 
-  /** What the changed columns of each row hold now, where that has more digits than are shown: undoing an edit puts them back. */
+  /** What the changed columns of each row hold now, where that is more than is shown (digits, a time zone, a coordinate system): undoing an edit puts it back. */
   private async formerMoments(em: EntityManager, m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>): Promise<Record<string, string>[] | undefined> {
     const t = this.dataSource.options.type;
-    const finer = t === "oracle" || SQLITE.test(t) ? [] : m.columns.filter((c) => !c.transformer && !c.isVirtualProperty && this.millisecond(c, new Date(0)) && updates.some((u) => c.databaseName in u.changes));
+    const finer = t === "oracle" || SQLITE.test(t) ? [] : m.columns.filter((c) => !c.transformer && !c.isVirtualProperty && (this.spatial(c) === "wkt" || this.millisecond(c, new Date(0))) && updates.some((u) => c.databaseName in u.changes));
     if (!finer.length) return undefined;
     const digits = (ref: string) => (t === "mssql" ? `DATEPART(ns, ${ref})` : /mysql|mariadb/.test(t) ? `DATE_FORMAT(${ref}, '%f')` : `CAST(EXTRACT(microseconds FROM ${ref}) AS bigint) % 1000000`);
     const out: Record<string, string>[] = [];
@@ -1227,11 +1261,17 @@ export class TypeormStudioAdapter {
         const qb = em.createQueryBuilder().from(m.target, ALIAS).withDeleted().cache(false).select([]);
         columns.forEach((c, i) => {
           const ref = `${ALIAS}.${this.esc(c.databaseName)}`;
+          if (this.spatial(c)) return void qb.addSelect(t === "mssql" ? `${ref}.STSrid` : `ST_SRID(${ref})`, `s${i}`);
           qb.addSelect(digits(ref), `d${i}`);
           if (columnType(c).name === "datetimeoffset") qb.addSelect(`DATEPART(tz, ${ref})`, `o${i}`);
         });
         const row = await qb.where(...this.keyCondition(m, u.row)).getRawOne<Record<string, unknown>>();
         columns.forEach((c, i) => {
+          const srid = row?.[`s${i}`];
+          if (srid !== undefined) {
+            if (srid !== null && Number(srid) !== this.ownSrid(c)) former[c.databaseName] = `SRID=${Number(srid)};${String(now[c.databaseName])}`;
+            return;
+          }
           const at = now[c.databaseName], fraction = String(row?.[`d${i}`] ?? "").padStart(t === "mssql" ? 9 : 6, "0").replace(/0+$/, "");
           // +00:00 too: what is sent without an offset gets that of the machine Studio runs on
           const zoned = columnType(c).name === "datetimeoffset", offset = Number(row?.[`o${i}`] ?? 0);
@@ -1831,7 +1871,8 @@ export class TypeormStudioAdapter {
     // before anything else: TypeORM takes an object for a foreign key as the related entity, and stores NULL
     if (this.spatial(c) === "wkt") {
       if (typeof v !== "string") throw new StudioError(`Write ${c.databaseName} as text, such as POINT(1 2)`);
-      return v.trim() === "" && c.isNullable ? null : v.trim();
+      const shape = v.replace(SRID, "").trim(); // see placedShapes()
+      return shape === "" && c.isNullable ? null : shape;
     }
     const zero = this.zeroDate(c, v);
     if (zero) return zero; // the server says if it takes none
@@ -2434,7 +2475,7 @@ export class TypeormStudioAdapter {
       const exact = this.exactlySaved(as, clean);
       const rounded = exact.some((e) => e.column.isPrimary) || m.primaryColumns.some((c) => (this.exactDecimal(c) || this.bigInteger(c) || (SQLITE.test(String(this.dataSource.options.type)) && columnType(c).group === "numeric")) && !fitsNumber(String(clean[c.databaseName])));
       const misread = as.columns.some((c) => c.databaseName in clean && ((c.isPrimary && this.millisecond(c, new Date(0)) !== undefined) || (columnType(c).name === "date" && (c.utc || this.driverOffset() !== null)) || (columnType(c).name === "time" && this.dataSource.options.type === "mssql")
-        || (c.type === Number && !c.isPrimary && SQLITE.test(String(this.dataSource.options.type))))); // 19.99 read as 19: see hydrated()
+        || this.spatial(c) !== undefined || (c.type === Number && !c.isPrimary && SQLITE.test(String(this.dataSource.options.type))))); // 19.99 read as 19: see hydrated()
       if (existing === "update" && (rounded || misread) && (await this.keyTaken(em, m, clean))) {
         // save() would look for the rounded key, or compare with another day than the row has, or leave out a time's fraction
         const key = this.pkOnly(m, clean);
@@ -2521,7 +2562,7 @@ export class TypeormStudioAdapter {
       // the parent's key as a column of its own is enough: together they would set it twice
       if (place && joins.every((c) => !c.isVirtual)) delete set[m.treeParentRelation!.propertyName];
       const keys = this.wholeKeys(m, set, u.changes);
-      const exact = this.exactlySaved(m, u.changes);
+      const exact = this.exactlySaved(m, u.changes, true);
       for (const e of exact) this.setValue(set, e.column, () => e.sql);
       const res = await em.createQueryBuilder().update(m.target).set(set).setParameters(Object.assign(keys, ...exact.map((e) => e.params))).where(...this.keyCondition(m, u.row, (c) => this.esc(c.databaseName))).execute();
       // MySQL reports 0 affected rows for no-op updates, so confirm before failing.

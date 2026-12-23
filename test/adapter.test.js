@@ -4109,6 +4109,44 @@ test("SQLite: a property of type Number shows the number that is stored, with it
   }
 });
 
+test("a geometry keeps its coordinate system when it is edited, and when that is undone", { skip: !/mysql|mariadb|mssql/.test(DB) }, async () => {
+  const types = DB === "mssql" ? ["geometry", "geography"] : ["geometry", "point"];
+  const point = (x, y) => (DB === "mssql" ? `POINT (${x} ${y})` : `POINT(${x} ${y})`);
+  for (const type of types) for (const srid of [undefined, 4326]) for (const nullable of [true, false]) {
+    const own = await new DataSource({ ...CONNECTIONS[DB], ...(DB === "mysql" ? { legacySpatialSupport: false } : {}), entities: [new EntitySchema({ name: "StudioPlace", tableName: "studio_place", columns: { id: { type: Number, primary: true }, g: { type, nullable, ...(srid ? { srid } : {}) } } })], synchronize: true }).initialize();
+    try {
+      const run = createStudioDispatcher(own);
+      const what = `${type} ${srid} ${nullable}`;
+      const go = async (request) => { const r = await run({ table: "StudioPlace", ...request }); assert.equal(r.ok, true, `${what}: ${r.error?.message}`); return r.result; };
+      const stored = async () => (await own.query(DB === "mssql" ? "SELECT CONCAT(g.STSrid, ';', g.ToString()) AS g FROM studio_place" : "SELECT CONCAT(ST_SRID(g), ';', ST_AsText(g)) AS g FROM studio_place"))[0]?.g;
+      const usual = srid ?? (type === "geography" ? 4326 : 0);
+      await go({ procedure: "insert", rows: [{ id: 1, g: "POINT(1 2)" }] });
+      assert.equal(await stored(), `${usual};${point(1, 2)}`, what);
+      await go({ procedure: "delete", rows: [{ id: 1 }] });
+      // declared or not, the row's own system counts
+      const other = type === "geography" ? 4269 : 3857;
+      await go({ procedure: "insert", rows: [{ id: 1, g: ` srid = ${other}; POINT(1.5 2)` }] });
+      assert.equal(await stored(), `${other};${point(1.5, 2)}`, what);
+      const { rows: [row] } = await go({ procedure: "query", pageIndex: 0, pageSize: 9, sortOrder: [], filter: g([f("g", "=", "POINT(1.5 2)")]) });
+      assert.equal(row.g, point(1.5, 2));
+      const { former } = await go({ procedure: "save", updates: [{ row: { id: 1 }, changes: { g: "POINT(3 4)" }, original: { g: row.g } }] });
+      assert.equal(await stored(), `${other};${point(3, 4)}`, what);
+      assert.equal(former[0].g, `SRID=${other};${point(1.5, 2)}`);
+      if (nullable) await go({ procedure: "update", updates: [{ row: { id: 1 }, changes: { g: null } }] });
+      await go({ procedure: "update", updates: [{ row: { id: 1 }, changes: former[0] }] });
+      assert.equal(await stored(), `${other};${point(1.5, 2)}`, what);
+      await go({ procedure: "insert", existing: "update", rows: [{ id: 1, g: "POINT(5 6)" }] });
+      assert.equal(await stored(), `${other};${point(5, 6)}`, what);
+      const bad = await run({ procedure: "update", table: "StudioPlace", updates: [{ row: { id: 1 }, changes: { g: "SRID=4326;POINT(5" } }] });
+      assert.equal(bad.ok, false);
+      assert.equal(await stored(), `${other};${point(5, 6)}`, "what isn't a geometry changes nothing");
+    } finally {
+      await own.query("DROP TABLE studio_place");
+      await own.destroy();
+    }
+  }
+});
+
 test("MySQL's 0000-00-00 and its years before 1000 are shown, found, copied and undone as they are", { skip: DB !== "mysql" && DB !== "mariadb" }, async () => {
   const own = await new DataSource({
     ...CONNECTIONS[DB],
