@@ -1,5 +1,5 @@
 import { getHeapStatistics } from "v8";
-import type { DataSource, QueryRunner } from "typeorm";
+import type { DataSource, ObjectLiteral, QueryRunner, SelectQueryBuilder } from "typeorm";
 import { logStudioOperation } from "./insights";
 
 /** One result: its columns in order, and its rows keyed by them. */
@@ -99,6 +99,55 @@ export async function holding<T>(runner: QueryRunner, budget: Budget, work: () =
   } finally {
     if (own) Object.defineProperty(conn, "query", own);
     else delete conn.query;
+  }
+}
+/** The rows of a query that Studio built, within the budget, in the form that TypeORM gives them. */
+export async function heldRows(ds: DataSource, runner: QueryRunner, qb: SelectQueryBuilder<ObjectLiteral>, budget: Budget): Promise<Record<string, unknown>[]> {
+  const work = () => qb.setQueryRunner(runner).getRawMany();
+  const { type } = ds.options;
+  if (type === "mssql") return streaming(runner, budget, work);
+  if (type !== "better-sqlite3" && type !== "sqljs") return holding(runner, budget, work);
+  // SQLite's query runner is the application's too: read directly
+  const conn = (await runner.connect()) as { prepare: (sql: string) => SqliteStatement };
+  const [text, values] = qb.getQueryAndParameters();
+  return sqliteLogged(ds, runner, text, values, (given) => {
+    const rows = capped([], budget);
+    for (const row of type === "sqljs" ? sqljsRows(conn as unknown as Sqljs, text, given) : conn.prepare(text).iterate(...given)) {
+      rows.push(row);
+      if (budget.cut) break;
+    }
+    return rows as Record<string, unknown>[];
+  });
+}
+
+function* sqljsRows(conn: Sqljs, text: string, values: unknown[]) {
+  const stmt = conn.prepare(text);
+  try {
+    stmt.bind(values);
+    while (stmt.step()) yield stmt.getAsObject();
+  } finally {
+    stmt.free();
+  }
+}
+
+type MssqlClass = new (parent: unknown) => { query(text: string): Promise<object>; on(event: string, listener: (x: never) => void): unknown };
+/** While `work` runs, this runner, which is Studio's own, reads the rows of SQL Server one by one. */
+async function streaming<T>(runner: QueryRunner, budget: Budget, work: () => Promise<T>): Promise<T> {
+  const own = runner as unknown as { driver: { mssql: { Request: MssqlClass } } };
+  const { driver } = own, { mssql } = driver;
+  class Request extends mssql.Request {
+    async query(text: string) {
+      const read = mssqlSets(this, budget);
+      const result = await super.query(text);
+      const recordsets = read();
+      return { ...result, recordsets, recordset: recordsets[0] };
+    }
+  }
+  own.driver = Object.create(driver, { mssql: { value: Object.create(mssql, { Request: { value: Request } }) } }) as typeof driver;
+  try {
+    return await work();
+  } finally {
+    own.driver = driver;
   }
 }
 /** Says of a table how many rows there were. */
@@ -287,6 +336,9 @@ function pgTable(r: PgResult, budget: Budget): RawTable {
 }
 
 interface SqljsStatement {
+  bind(values: unknown[]): boolean;
+  step(): boolean;
+  free(): boolean;
   getColumnNames(): string[];
   get(params: null, config: { useBigInt: boolean }): unknown[];
   getAsObject(): object;
@@ -335,10 +387,7 @@ interface SqliteStatement {
 }
 
 function readSqlite(ds: DataSource, runner: QueryRunner, prepare: (sql: string) => SqliteStatement, text: string, given: unknown[], budget: Budget): RawTable {
-  const values = given.map((v) => (typeof v === "boolean" ? (v ? 1 : 0) : v));
-  const started = performance.now();
-  void ds.logger.logQuery(text, values, runner);
-  try {
+  return sqliteLogged(ds, runner, text, given, (values) => {
     let stmt = prepare(text);
     let table: RawTable;
     if (stmt.reader) {
@@ -349,8 +398,19 @@ function readSqlite(ds: DataSource, runner: QueryRunner, prepare: (sql: string) 
       for (const row of stmt.iterate(...values)) rows.push(row);
       table = outOf(tableOf(names, rows as unknown[][], names.map(() => safeInteger)), rows.length + moreOf(rows));
     } else table = { columns: [], rows: [], rowCount: stmt.run(...values).changes };
-    logStudioOperation(text, performance.now() - started, null);
     return table;
+  });
+}
+
+/** Runs a statement on SQLite directly, and logs it as TypeORM would. */
+function sqliteLogged<T>(ds: DataSource, runner: QueryRunner, text: string, given: unknown[], run: (values: unknown[]) => T): T {
+  const values = given.map((v) => (typeof v === "boolean" ? (v ? 1 : 0) : v));
+  const started = performance.now();
+  void ds.logger.logQuery(text, values, runner);
+  try {
+    const out = run(values);
+    logStudioOperation(text, performance.now() - started, null);
+    return out;
   } catch (e) {
     void ds.logger.logQueryError(e as Error, text, values, runner);
     logStudioOperation(text, performance.now() - started, (e as Error).message);
