@@ -572,6 +572,8 @@ All notable changes to this project are listed here. The format follows
   2026-03-00 and those before the year 100, which were shown in 1901 or 2001. Undoing an edit of one stored the wrong date.
 - **PostgreSQL: a `date` before the year 1 or after 9999** is shown as the database writes it, `0044-03-15 BC`, and not
   as `0-43-03-15`. It can be filtered by, typed, imported and undone, which was refused.
+- **Running a routine takes the values that the database takes**: `infinity`, `NaN`, `now` and dates BC on PostgreSQL, and
+  0000-00-00 on MySQL. The Run button stayed disabled.
 
 ## [2.2.2] - 2026-12-20
 

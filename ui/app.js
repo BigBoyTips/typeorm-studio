@@ -6398,6 +6398,11 @@
     const t = type.replace(/^VARIADIC /, "").trim().toLowerCase();
     const v = raw.trim();
     if (/\[\]$/.test(t)) return "";
+    // words that PostgreSQL takes, its dates outside the years 1 to 9999, and MySQL's 0000-00-00
+    const pg = /postgres|cockroach/.test(S.meta.driver);
+    if (pg && /^(numeric|decimal|real|float|double)/.test(t) && /^([-+]?infinity|nan)$/i.test(v)) return "";
+    if (pg && /^(date|timestamp)/.test(t) && (/^([-+]?infinity|now|today|yesterday|tomorrow|epoch)$/i.test(v) || /^\d{4,7}-\d\d-\d\d.*(\bBC)$|^\d{5,7}-\d\d-\d\d/i.test(v))) return "";
+    if (/mysql|mariadb/.test(S.meta.driver) && /^(date|timestamp)/.test(t) && /^\d{4}-(00-\d\d|\d\d-00)( \d\d:\d\d(:\d\d(\.\d+)?)?)?$/.test(v)) return "";
     if (/^(tinyint|smallint|mediumint|int|integer|bigint|int2|int4|int8)\b/.test(t)) return /^[-+]?\d+$/.test(v) ? "" : "Enter a whole number";
     if (/^(numeric|decimal|dec|real|float|float4|float8|double|money|smallmoney)\b/.test(t)) return /^[-+]?(\d+(?:\.\d*)?|\.\d+)([eE][-+]?\d+)?$/.test(v) ? "" : `“${raw}” is not a number`;
     if (/^(boolean|bool)$/.test(t)) return /^(true|false|t|f|yes|no|y|n|on|off|1|0)$/i.test(v) ? "" : "Enter true or false";
