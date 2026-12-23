@@ -3606,7 +3606,7 @@
     m.replaceChildren(el("div", { class: "m-items" },
       el("div", { class: "m-group", text: `Export ${what}` }),
       item("csv", "CSV", `${titleOf(T())}.csv`),
-      item("excel", "CSV for Excel", null, "keeps accents and emoji"),
+      item("excel", "CSV for Excel", null, "keeps accents"),
       item("json", "JSON", `${titleOf(T())}.json`),
       hidden > 0 ? el("label", { class: "m-item m-check", title: `${plural(hidden, "column")} hidden in the grid` },
         el("input", { type: "checkbox", id: "export-visible", checked: visibleOnly, onchange: (e) => { store.set("export-visible", e.target.checked); openExportMenu(); } }),
