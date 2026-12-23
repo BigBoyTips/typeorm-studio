@@ -595,6 +595,8 @@ All notable changes to this project are listed here. The format follows
   equal to 1. As part of a key, such a value kept its row from being changed.
 - **Ids and values of an application's own class**, given by a transformer (`UserId`, `Money`), are shown as they are
   stored where Studio can't make the class again itself. Before, rows with such a key couldn't be edited, linked or deleted.
+- **JSON columns whose transformer gives a class, or text**, can be edited and their rows duplicated. The transformer got
+  the plain object and failed (`toObject is not a function`).
 
 ## [2.2.2] - 2026-12-20
 

@@ -142,6 +142,37 @@ export function readsBack(c: ColumnMetadata, value: object, stored: unknown, key
   }
 }
 
+/** What a JSON column's transformer takes for the JSON `value`: the value itself, or the class, Set, Map or text that it is shown for. */
+export function jsonFor(c: ColumnMetadata, value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+  const all = ([] as Transformer[]).concat(c.transformer as unknown as Transformer);
+  const to = (v: unknown) => all.reduce((x, t) => t.to(x), v);
+  const from = (v: unknown) => [...all].reverse().reduce((x, t) => t.from(x), sent(v)); // as it is read: from JSON
+  const plain = (x: unknown) => textOf(sent(typeof x === "string" ? (parsed(x) ?? x) : x));
+  const wanted = plain(value);
+  const fits = (make: () => unknown, check: (x: unknown, stored: unknown) => boolean) => {
+    try {
+      const x = make(), stored = to(x);
+      return stored !== undefined && stored !== null && check(x, stored) ? { value: x } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const shown = (_x: unknown, stored: unknown) => plain(from(stored)) === wanted;
+  const kept = (x: unknown, stored: unknown) => x !== value && plain(stored) === wanted;
+  // a list first as what is shown as one: a transformer may take a list for a Set, and store no size of it
+  const listed = Array.isArray(value)
+    ? fits(() => new Set(value), (x, stored) => from(stored) instanceof Set && shown(x, stored)) ??
+      fits(() => new Map(value as [unknown, unknown][]), (x, stored) => from(stored) instanceof Map && shown(x, stored))
+    : undefined;
+  const made =
+    listed ??
+    fits(() => value, shown) ??
+    fits(() => JSON.stringify(value), (x, stored) => typeof from(stored) === "string" && shown(x, stored)) ??
+    fits(() => from(value), kept); // as it is stored
+  return made ? made.value : value;
+}
+
 function parsed(text: string): unknown {
   try {
     return JSON.parse(text);

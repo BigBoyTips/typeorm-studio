@@ -30,7 +30,7 @@ import { endSession, oracleSession, mssqlSession } from "./session";
 import { dateOnly, intervalText, mssqlTable, mysqlMoment, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
-import { readTransformed, readsBack, takes } from "./transformed";
+import { jsonFor, readTransformed, readsBack, takes } from "./transformed";
 import { dayStart, readDay, readMoment } from "./zone";
 
 // TypeORM's index doesn't name these two, and their own files aren't found with `moduleResolution: "bundler"`
@@ -1858,6 +1858,7 @@ export class TypeormStudioAdapter {
     if (c.transformer && (typeof v === "string" || typeof v === "number") && columnType(c).group !== "json" && !(typeof v === "number" && takes(c, v))) v = String(v);
     if (c.transformer && typeof v === "string" && columnType(c).group !== "json") return readTransformed(c, v, (x) => this.coerceValue(c, x));
     const out = this.coerceValue(c, v);
+    if (c.transformer && columnType(c).group === "json" && !(columnType(c).name === "hstore" && typeof out === "string")) return jsonFor(c, out);
     // TypeORM sets the milliseconds of what it stores in a `datetime` of SQL Server to 0, in the Date itself
     if (out instanceof Date && this.dataSource.options.type === "mssql" && columnType(c).name === "datetime") Object.defineProperty(out, "setUTCMilliseconds", { value: () => out.getTime(), configurable: true });
     // and it makes 0001-01-01 for a `date` there a day in 1901

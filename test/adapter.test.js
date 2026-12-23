@@ -4604,3 +4604,55 @@ test("rows whose key is a class of the application are linked, edited, copied an
     }
   }
 });
+
+test("JSON columns with a transformer that gives a class, a Set, a Map or text are edited and copied", async () => {
+  class Prefs { constructor(o) { Object.assign(this, o); } toObject() { return { ...this }; } }
+  class Closed { #o; constructor(o) { this.#o = o; } raw() { return this.#o; } }
+  const given = (f) => (v) => (v === null || v === undefined ? v : f(v));
+  // what is stored, what is shown, what is typed, what is stored then
+  const kinds = {
+    methods: [(x) => x.toObject(), (v) => new Prefs(v), { a: 1 }, { a: 1 }, '{"a":2,"b":[1]}', { a: 2, b: [1] }],
+    closed: [(x) => x.raw(), (v) => new Closed(v), { a: 1 }, { a: 1 }, '{"a":2}', { a: 2 }],
+    wrapped: [(x) => ({ data: x }), (v) => v.data, { data: { a: 1 } }, { a: 1 }, '{"a":2}', { data: { a: 2 } }],
+    set: [(x) => ({ size: x.size, all: [...x] }), (v) => new Set(v.all), { size: 2, all: ["a", "b"] }, ["a", "b"], '["c"]', { size: 1, all: ["c"] }],
+    map: [(x) => Object.fromEntries(x.entries()), (v) => new Map(Object.entries(v)), { k: 1 }, [["k", 1]], '[["l",2],["m",3]]', { l: 2, m: 3 }],
+    text: [(x) => JSON.parse(x), (v) => JSON.stringify(v), { a: 1 }, '{"a":1}', '{"a": 2}', { a: 2 }],
+  };
+  const column = ([to, from]) => ({ type: DB === "postgres" ? "jsonb" : DB === "mysql" || DB === "mariadb" ? "json" : "simple-json", nullable: true, transformer: { to: given(to), from: given(from) } });
+  const own = await new DataSource({
+    ...CONNECTIONS[DB],
+    entities: [new EntitySchema({ name: "StudioJsonOwn", tableName: "studio_json_own", columns: { id: { type: Number, primary: true }, ...Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, column(v)])) } })],
+    synchronize: true,
+  }).initialize();
+  try {
+    const run = createStudioDispatcher(own), repo = own.getRepository("StudioJsonOwn");
+    const ok = async (request) => {
+      const r = JSON.parse(JSON.stringify(await run(JSON.parse(JSON.stringify({ table: "StudioJsonOwn", ...request }))), jsonReplacer));
+      assert.equal(r.ok, true, r.error?.message);
+      return r.result;
+    };
+    const rows = async () => (await ok({ procedure: "query", pageIndex: 0, pageSize: 5, sortOrder: [{ column: "id", direction: "asc" }] })).rows;
+    const stored = async (id) => {
+      const [raw] = await own.query(`SELECT * FROM ${own.driver.escape("studio_json_own")} WHERE id = ${id}`);
+      return Object.fromEntries(Object.keys(kinds).map((k) => [k, typeof raw[k] === "string" ? JSON.parse(raw[k]) : raw[k]]));
+    };
+    const pick = (i) => Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, v[i]]));
+    await repo.save(repo.create({ id: 1, ...Object.fromEntries(Object.entries(kinds).map(([k, [, from, value]]) => [k, from(value)])) }));
+    assert.deepEqual(await stored(1), pick(2));
+    const [row] = await rows();
+    assert.deepEqual(row, { id: 1, ...pick(3) });
+
+    const { id, ...shown } = row;
+    await ok({ procedure: "save", updates: [{ row: { id }, changes: shown, original: shown }] }); // an undo sends what was shown
+    assert.deepEqual(await stored(1), pick(2));
+    await ok({ procedure: "insert", rows: [{ id: 2, ...shown }] });
+    assert.deepEqual(await stored(2), pick(2));
+    await ok({ procedure: "save", updates: [{ row: { id }, changes: pick(4), original: shown }] });
+    assert.deepEqual(await stored(1), pick(5));
+    await ok({ procedure: "save", updates: [{ row: { id: 2 }, changes: Object.fromEntries(Object.keys(kinds).map((k) => [k, null])) }] });
+    assert.ok(Object.values(await stored(2)).every((v) => v === null));
+  } finally {
+    await own.query(`DROP TABLE ${own.driver.escape("studio_json_own")}`);
+    await own.destroy();
+  }
+});
