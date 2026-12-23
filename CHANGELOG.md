@@ -468,6 +468,276 @@ All notable changes to this project are listed here. The format follows
   the code finds the same rows on a server in another zone.
 - **An import keeps every row of the file.** A row with nothing but its id (all its other columns NULL) was left out
   without a word: "Import 8 rows" added 7.
+- **Very long text doesn't keep Studio busy.** Some patterns took minutes on a pasted number of a few thousand digits or
+  a very long statement, and Studio answered nobody meanwhile. On SQL Server, opening a procedure that starts with 28
+  comments and `CREATE/**/PROCEDURE` took seconds, and twice as long for each further comment.
+- **The CLI opens TypeScript data sources of ES module projects** (`"type": "module"`, as `typeorm init --module esm`
+  sets up), with ts-node or tsx, including entity globs, `import.meta` and top-level `await`. It stopped with "Invalid or
+  unexpected token" or "Cannot find module" before.
+- The package's types resolve with `moduleResolution: "bundler"` too, and the README's programmatic example compiles.
+- **CockroachDB was checked and fixed.** `bytes` columns are binary, and no longer saved as the text shown. Geometry is
+  GeoJSON that can be edited and filtered, "is one of" works on lists, the sidebar has its row counts, and "Explain
+  analyze" runs.
+- The SQL view underlines the column, table or function that doesn't exist. On MySQL, MariaDB and SQLite it underlined
+  the whole statement.
+- **SQLite through `sqlite3` or `sql.js`: a script that left a transaction open left it open for good.** Studio's saves
+  then failed, and what the application wrote afterwards was lost when it stopped. The script is rolled back now, as
+  with the other databases.
+- With `sql.js`, binary values are shown and copied as such, and SQL results keep columns with equal names. The test
+  suite now runs on it as well.
+- **Oracle was checked and fixed.** Filters on dates, CLOBs and JSON, sorting by a CLOB, "Copy as SQL" and "View SQL"
+  failed. Numbers keep all their digits. The SQL view runs PL/SQL blocks (ended by a line with only `/`), checks what is
+  typed, and has "Explain"; what a script sets in its session no longer reaches the application's connections.
+- Entities kept in one table (table inheritance, or two entities for the same table) are told apart: the list calls them
+  `content (Photo)`, and reloading, going back or opening a link no longer switches to another of them.
+- With table inheritance, the column that says which entity a row is offers those entities to choose from, and sample
+  rows use them. A name that no entity has is refused; it was replaced by the parent's without a word.
+- "Query in SQL" works for tables called `user`, `order`, `group` and the like: names are always quoted. On PostgreSQL
+  the statement for `user` ran, but gave the name of the login. It also finds tables of another database.
+- The SQL editor's autocomplete puts names like `user`, `order` and `group` in quotes, so the statement runs.
+- Relations inside embedded entities: their foreign keys can be set to NULL, and their columns can be joined, sorted and
+  filtered. The code of a view that joins several relations of one entity names that entity once.
+- A foreign key to an entity whose primary key is embedded was saved as NULL, without an error; new rows had the same.
+  Emptying one column of a key of two emptied the other as well. A column that is part of a key and a property of its
+  own, such as a `tenantId` that several keys share, was emptied when the rest of the key was saved with it.
+- Foreign keys of several columns: opening the referenced row, its name on hover and the list to pick from go by the
+  whole key, picking a row fills in each column, sample rows take them from one row, and the diagram has one line.
+- SQL Server: a new row whose key is a `decimal` of more than 15 digits, or a key changed to one, was stored with the
+  last digits rounded. MySQL and MariaDB: rows with a `float` key can be edited.
+- After saving or deleting rows, another table can be opened right away. Until the rows were read and counted again,
+  which takes seconds in a big table, Studio said "Saving. Try again in a moment".
+- MySQL and SQLite: a row can be added without a key when the database makes it by default, like `(uuid())`. PostgreSQL:
+  rows with an identity key that is always generated can be copied as SQL and run again.
+- Running a SQL Server or Oracle procedure of thousands of statements no longer keeps the server busy for seconds to
+  minutes before it is sent. SQL Server: a name with a bracket in it, `[a]]b]`, doesn't end a statement early.
+- Diagram: when every table refers to another one in a circle (a user's team, a team's owner), the cards no longer lie on
+  top of each other. Many tables of one kind take several rows instead of one very long one, and moving a card in a
+  diagram of hundreds of tables follows the mouse.
+- Format in the SQL view keeps scripts working: `GO` (SQL Server), `/` (Oracle) and `DELIMITER` (MySQL) stay on lines of
+  their own, where they were joined to the next statement. It also takes `:name` placeholders on MySQL, MariaDB and
+  Oracle, and PL/SQL.
+- API: a request without its `table` or `sql` says which one is missing, not "Cannot read properties of undefined".
+- **Editing or deleting a row could reach another one** when the application has its driver read `bigint` columns as
+  numbers (`parseInt8: true` or a type parser on PostgreSQL, `supportBigNumbers: false` on MySQL and MariaDB) and a key is
+  larger than 2^53: 9007199254740993 was read as 9007199254740992. Such keys, and large decimals with `decimalNumbers`,
+  are now read with every digit. With `dateStrings`, `timestamp` columns of MySQL and MariaDB are moments again.
+- **An import that updates rows could leave a change out** when TypeORM's query cache is always on
+  (`cache: { alwaysEnabled: true }`): the new values were compared with cached ones instead of the table's. Moving a row
+  in a tree entity, and adding a row whose key was looked for shortly before, failed for the same reason.
+- **Dates could be shown and saved a day off** when the driver reads them in another time zone than the server's: with
+  `timezone` on MySQL and MariaDB (`"Z"` on a server west of UTC was enough), `useUTC: true` on SQL Server, and for columns
+  with `utc: true`. A row saved without touching its date moved it by a day.
+- **"March 5, 2026" in a date column was stored as 2002-03-05** on PostgreSQL and SQL Server, and as "March 5, 2" on
+  SQLite: only the first ten characters were kept. The day is now taken as it is written, in any spelling. 05.03.2026
+  is March 5, not May 3, and what has no year ("March 5", "1.5", 45000) is refused; it was stored as a day in 2001 or
+  in the year 45000.
+- **"1:30 PM" in a `time` column of SQL Server was stored as 01:30**, with the seconds of the moment it was saved, and
+  "13.30" as 13:53. Times with AM and PM are now read on every database, and what isn't a time is refused. SQL Server's
+  times are shown, filtered, saved and copied with every digit: 13:30:15.1234567 was shown as 13:30:15.
+- **MongoDB: Studio works with the driver options `promoteValues: false` and `promoteBuffers: true`.** With the first,
+  counts, paging, edits and the query console failed.
+- **"1,234.50" in a decimal column of SQL Server was stored as 1**: its driver reads a number up to the first character
+  it doesn't know. SQLite stored the text. Such values, typed or imported, are now refused with their column's name.
+  A fraction in a column for whole numbers is refused too; MySQL and MariaDB stored 1.5 as 2, SQL Server as 1.
+- **Text that a column would store as something else is refused.** SQL Server's `varchar` and `char` columns stored
+  characters outside their code page as "?". MySQL and MariaDB took "1" for an enum column as its first value. A list
+  element with a comma in a `simple-array` became two, which sample rows had as well. Text that is too long for a column of SQL Server is now said to
+  be that; the message was about a "tabular data stream".
+- **A save that fails says which row is wrong and goes to its cell**: "New row 45 of 60: "1,234" is not a number (views).
+  Nothing was saved." In the API's reply, `error.at` has the row's place in what was sent.
+- **Filters by a number that the column can't hold.** SQL Server rounded it to the column's decimals first, so `= 2.999`
+  on a `decimal(12,2)` found 3.00 and `< 1.004` missed 1.00; `1e3` was an error. On PostgreSQL `> 1.5` on an integer
+  column was an error, as was a number beyond the type's range.
+- **SQL Server: milliseconds in a `datetime` column are kept.** Saving 13:30:15.997 stored 13:30:15.000, undoing an
+  edit put the old value back without them, and a filter by a value that has them found nothing. A row whose key has
+  milliseconds can be edited and deleted.
+- **MySQL and MariaDB without strict mode**: such a server cuts text to its column's length, stores 300 as 127 in a
+  `tinyint` and empties a value that an enum doesn't have, and calls it done. Studio now refuses the save, and says
+  what would have been stored.
+- **Microseconds are kept.** A moment typed or imported with more than three digits after the second lost the others,
+  and undoing an edit of a `now()` default put it back with milliseconds only. They are still shown with milliseconds.
+- SQL Server: a `datetimeoffset` keeps the offset that is typed or imported (`+07:00`), and undoing an edit puts back the
+  one it had. Both became `+00:00`, the same moment.
+- **0001-01-01, which .NET stores for no date, stays 0001-01-01.** Typed or imported with a time it was stored in 2001,
+  and in a `date` column of SQL Server in 1901, also when an edit of it was undone. Filters by dates before 1753 work there.
+- **SQLite: a `@CreateDateColumn` can be filtered by its own values.** The database writes its default without
+  milliseconds and Studio compared with them, so `=` found nothing, `<` found the row itself, a day began just after
+  its midnight, and a row with such a key could not be edited or deleted.
+- **SQLite: a whole number beyond 2^53 is exact in every number column.** Only `bigint` columns were read with every
+  digit. In an `integer` one 9007199254740993 was shown as …992, and with such a key an edit or a delete went to the
+  neighbouring row.
+- **SQLite: `@Column() price: number` shows 19.99, not 19.** SQLite keeps the decimals in such a column. TypeORM cuts
+  them off when it reads, so Studio did too, and undoing an edit wrote 19. An import that updates such a row to 19 left it at 19.99.
+- **Geometry keeps its coordinate system.** On MySQL, MariaDB and SQL Server, editing a cell set its SRID to the one
+  that the column declares, or to 0, and so did undoing the edit. It is the row's own now, and `SRID=4326;POINT(1 2)`
+  gives another. SQL Server's `geography` columns without a declared one can be written too: they get 4326.
+- **An export has every row, also when the key is a moment.** It reads 1,000 rows at a time, each time those after the
+  last key. With a date and time as the key, which is shown without its microseconds, it left rows out or had them twice.
+- **Exported files have the whole value**: the microseconds of a moment, the offset of SQL Server's `datetimeoffset` and
+  the coordinate system of a geometry, where the grid shows less. Importing such a file again gives the same data.
+- **MySQL's and MariaDB's 0000-00-00 is shown as it is**, not as 1899-11-30 or an empty cell, and so are dates such as
+  2026-03-00 and those before the year 100, which were shown in 1901 or 2001. Undoing an edit of one stored the wrong date.
+- **PostgreSQL: a `date` before the year 1 or after 9999** is shown as the database writes it, `0044-03-15 BC`, and not
+  as `0-43-03-15`. It can be filtered by, typed, imported and undone, which was refused.
+- **Running a routine takes the values that the database takes**: `infinity`, `NaN`, `now` and dates BC on PostgreSQL, and
+  0000-00-00 on MySQL. The Run button stayed disabled.
+- **Tables whose entity has a `@VirtualColumn` can be opened.** Studio looked for the column in the table and showed only an
+  error. It now runs the column's query as TypeORM does: the value can be filtered, sorted, exported and joined, not edited.
+- **A many-to-many relation without a `@JoinTable` on either side** kept Studio from loading any table. Such a relation,
+  which TypeORM accepts and has no table for, is now left out, and so is a one-to-one without a `@JoinColumn`.
+- **SQLite: a `jsonb` column shows its JSON**, and not the bytes it is stored as. Editing a row with one was refused as
+  changed by someone else, and one with a transformer had no value at all.
+- **PostgreSQL and SQL Server: tables whose entity has an order of its own, `@Entity({ orderBy })`, can be opened.** The
+  order was also put on the query that counts the rows, which these databases refuse.
+- **A `Set` or `Map` that a column's transformer gives** is shown as a list, `["a","b"]`. It was shown as `{}`, and saving
+  that stored `{,}` or the like. A class that refers to itself no longer fails the whole table: its text is shown.
+- **MySQL and MariaDB: a filter finds the values of a `FLOAT(5,2)`** that end in a zero: 1 is `1.00` there and wasn't
+  equal to 1. As part of a key, such a value kept its row from being changed.
+- **Ids and values of an application's own class**, given by a transformer (`UserId`, `Money`), are shown as they are
+  stored where Studio can't make the class again itself. Before, rows with such a key couldn't be edited, linked or deleted.
+- **JSON columns whose transformer gives a class, or text**, can be edited and their rows duplicated. The transformer got
+  the plain object and failed (`toObject is not a function`).
+- **Numbers, dates and booleans that a transformer shows as text** (`usr_12` for 12, `12.50 EUR` for 1250, `31/01/2024`) can
+  be edited, filtered for and used as a key: "is not a number" was all they gave. `01/02/2024` was saved as 2 January
+  for a column of days first, and an unchanged `yes` as no.
+- **A foreign key that is a class of the application** (`UserId`, by a transformer) is saved. A new or changed one was
+  stored as NULL, though the save was reported as done.
+- **Searching a table without a text column** for a word shows no rows. It showed all of them, as if each one matched.
+  What a transformer shows for a number or a date (`usr_12`, `high`) can be searched for.
+- **Booleans, dates and times that a transformer shows as text** (`yes`, `31/01/2024`) are shown and edited as that text. A
+  `no` was shown as `true`, and picking `true` for it stored false. An enum offers the names its transformer shows.
+- **An enum that lists `null`** among its values no longer offers the word "null": the database refused it or, on SQLite,
+  stored the word. Set NULL is there for that.
+- **PostgreSQL arrays whose transformer gives an object or a text**, such as a `{"x":1,"y":2}`, can be edited, filtered
+  for and duplicated. "Invalid array" was the answer to what the table itself showed.
+- **Tables with ids and values that are classes** of the application are read up to four times as fast.
+- **Diagram: long names stay in their card.** The type of an enum column left one letter of the column's name, and a long
+  table name pushed the button that opens the table out of the card. The exported picture wrote them over each other. In the table's details, long names of related tables ran out of the panel.
+- **Long table and column names in menus:** the export menu lost the words CSV and JSON to the name of the file, the
+  import dialog ran off its box and, on a phone, off the screen with its button, and headings were cut. On a phone, the button that removes a filter
+  could be off the screen as well.
+- **The pager stays usable beside the row panel** in a medium window: the button for the next page was cut off.
+- **Chart of a SQL result:** the last date was cut by the edge, and in a narrow window or with long names the labels
+  were written over each other. A name that is too long ends in an ellipsis,
+  and an axis across zero says 0, not -6.61744e-24.
+- **Ctrl+C copies the rows that are ticked.** After Shift+click on a second row the browser copied the text between the
+  two, without the last row; with one row ticked nothing was copied.
+- **Phone: the menu of views opens above the sidebar.** It opened behind it, so SQL, the diagram, objects and the console
+  could not be reached.
+- **Dark mode: easier to read.** Errors, NULLs in ticked rows and the main buttons under the pointer had too little contrast.
+- **Studio behind a proxy, or in Koa, Hono and other frameworks:** opened without the slash at the end of its address, the
+  page came up bare when the path it is mounted at is hidden from it. And when the proxy put its own name in the `Host`
+  header, as nginx does unless told otherwise, every request was refused.
+- **The CLI opens data source files that call `initialize()` themselves**, as TypeORM's guide shows; they ended in "already
+  connected". It also takes an exported promise of a data source, and ES modules with an `await` at the top.
+- **Studio mounted before the app calls `initialize()`:** a request that came early, from a tab left open while the app
+  restarts for instance, made Studio show no tables until the next restart. It now waits a moment for the data source.
+- **The CLI follows the `baseUrl` and `paths` of `tsconfig.json`** with ts-node when the project has `tsconfig-paths`, as those
+  made by NestJS do. And a data source that fails after it connected, for instance over an entity, is no longer reported as
+  "Could not connect".
+- **The CLI no longer changes your schema.** It opened the data source with its options as they are: with `synchronize: true`
+  it altered tables, and could drop columns with their data where the entities were those of another branch; with
+  `dropSchema: true` it emptied the database, also with `--read-only`. These two and `migrationsRun` are now off, as in
+  TypeORM's own CLI.
+- **In a bundled app,** where Studio's page can't be found, it says how to leave the package out of the bundle, instead of
+  "Not found".
+- **The CLI warns when SQLite made a new, empty database** because the file wasn't there, as when a relative path is opened
+  from another folder. Every table then said "no such table".
+- **Foreign keys declared with `@ForeignKey()`,** without a relation, are foreign keys in Studio too: with the link to the
+  row, its name on hover, the picker, sample rows that fit, and a line in the diagram. So are those of a closure table.
+- **Lock edits is one database's own again.** With a data source set up by `url`, or with databases of the same name on two
+  servers, projects opened on the same address shared the switch: unlocking the development database unlocked production.
+  Hidden columns, saved views and the other table settings are now kept per database too, so a column hidden in one
+  project is no longer hidden in another that has a table of that name. What you had is taken over.
+- **The name of the database** shows at the bottom of the sidebar and in the tab's title with a `url` as well.
+- **Cookies of earlier Studios are cleared.** Every start of the CLI left one, and browsers send those of `localhost` to
+  every app there, until one of them answered 400 or 431 because the header was too long. Studio keeps the ten latest.
+- **Typing Japanese, Chinese or Korean:** the Enter that confirms a word no longer saves the cell with half of it and closes
+  the editor, nor does Escape throw the edit away. The same goes for the search boxes, filters and dialogs.
+- **Shortcuts on keyboards of other scripts** (Russian, Greek, Arabic, Khmer…): Ctrl/⌘ with S, Z, Y, D, A, K and F did
+  nothing there, or what the browser does with them. Typing a Khmer or Hindi letter of two characters now starts an edit.
+- **Phones and tablets:** the keyboard no longer starts a cell's value, a filter or a name with a capital, nor replaces
+  words in it.
+- **Pages translated by the browser:** the values in the grid, names of tables and columns, and SQL are left as they are.
+- **Contrast themes of Windows:** Studio's icons were blank there, and nothing showed the open table, selected rows and
+  cells, or unsaved changes.
+- **Copy buttons and menus on a page of `http://` that isn't localhost** (`http://192.168.1.20:5555`, say) did nothing,
+  because the browser has no clipboard for pages there. They now copy in another way.
+- SQL Server 2025: a table can be sorted by a `vector` column, and filtered by its value. Both ended in an error of the
+  database.
+- MySQL 9: "Explain" of an UPDATE or DELETE said "not executable by iterator executor" instead of the plan, a filter for
+  one of several dates left out `0000-00-00`, and the SQL editor wrote a table named `library`, a reserved word there,
+  without quotes.
+- MySQL 5.7, and 8.0 before 8.0.18: "Explain" in the SQL editor failed with "Unknown EXPLAIN format name: 'TREE'". It
+  now shows the plan as a table there.
+- CockroachDB: the SQL editor said "The script left a transaction open, so Studio rolled it back" after every script,
+  also when it had left none and all of its changes were stored. Tables and columns named `family` or `none`, reserved
+  words there, are written in quotes.
+- **PostgreSQL behind PgBouncer, Supabase's or Neon's pooler** (in transaction mode): what a script in the SQL editor
+  set for its session, such as `SET ROLE` or `SET search_path`, its temporary tables and its advisory locks stayed on
+  the pooler's connection, and the application's queries met them there. They are now undone when the script ends.
+- The SQL editor no longer marks every statement as an error ("SHOWPLAN permission denied") for a user of SQL Server
+  without the right to see plans, nor one that reads a view for a user of MySQL or MariaDB without `SHOW VIEW`.
+- The README says which versions of each database the tests have passed on: PostgreSQL 11 to 18, MySQL 5.7 to 9, MariaDB
+  10.6 to 12, SQL Server 2019 to 2025 and MongoDB 4.4 to 8.
+- **With the package `mysql`**, which TypeORM 0.3 takes before `mysql2` when both are installed: a result in the SQL
+  editor with two columns of the same name showed only one of them, and dates before the year 100 as other ones. The
+  editor also underlined the whole statement instead of the name that is wrong.
+- **PGlite** (`typeorm-pglite`): a script in the SQL editor failed and, as its driver has one connection for everything,
+  closed the application's database; one in memory lost its data. Scripts work there now, and leave the connection open.
+- **One of a kind** is said as one: "1 row" under a table with a single row, not "1–1 of 1 rows", "1 column differs" when
+  comparing rows, and "1 entity" when the CLI starts.
+- **TypeScript 7:** the CLI said that `ts-node` isn't installed, as `ts-node` can't compile with that version. It works now
+  when Microsoft's `@typescript/typescript6` is there too, and else the message says what to install. With `tsx`, a column
+  without a type of its own is told so, instead of the advice to set `emitDecoratorMetadata`, which `tsx` ignores.
+- **TiDB:** Explain works; it failed with a syntax error. Analyze shows all that the database measured, not only the names of
+  the steps.
+- **YugabyteDB**, through PostgreSQL's driver: changing one column of a foreign key of two could empty the other one, as this
+  database makes `SET a = a` NULL. And a mistake in an edited materialized view lost the view, as a `DROP` isn't rolled
+  back there: the old version is put back now.
+- **PostgreSQL's partitioned tables** have their rows counted in the sidebar, which said ~0; so do TimescaleDB's hypertables
+  and other tables that some inherit from.
+- **Indexes and constraints** of a table are shown as the database has them: the columns in the order of the index, not of
+  the table, and expressions such as `lower(name)`, which were left out or empty. The columns that an index only
+  carries along (`INCLUDE`) and the condition of a partial index of SQLite are told as such.
+- **A change that a trigger throws away** without an error, as one of PostgreSQL or SQLite can, was reported as saved. It is
+  reported as not saved now, and the edit stays.
+- **MongoDB: "Document failed validation" names the rules** of the collection that failed, with their fields: "pages: maximum
+  10; title is missing", or the description that the schema has for a field.
+- **MongoDB's indexes:** a text index lists its fields instead of `_fts`, and a TTL index says when it removes documents. A
+  view says that it has no indexes, instead of an error.
+- **Database errors say what helps:** on PostgreSQL also the detail and the hint, such as "Key (email)=(a@b.c) already exists."
+  or "Perhaps you meant to reference the column …". Errors don't start with "Error: " or "SqliteError: " any more, and text
+  too long for a SQL Server column is refused with its length and the column's, instead of a message about the protocol.
+- **A statement that takes too long can be stopped** in the SQL view: **Stop** appears while it runs, on PostgreSQL, MySQL,
+  MariaDB and SQL Server. Before, it went on, with one of the application's connections, even after the page was closed.
+  **Analyze** can be stopped too.
+- **A query that nobody waits for is cancelled** on PostgreSQL, MySQL and MariaDB: when the page is closed, or asks for
+  another table, sort or filter by then. On a large table such queries piled up, and after some the next one was refused.
+- **The rows of a very large table don't wait for their count** on PostgreSQL, MySQL and MariaDB. If counting takes long, the
+  page shows the rows and "1–50 of … rows", and fills the number in when it is there.
+- **The statistics of a column of a large table** show its nulls, minimum and maximum when the distinct values take too long.
+  Before, there was only an error, which spoke of a search.
+- **Very long values don't freeze the page.** The grid and the results of the SQL view hold the first 1,000 characters of a value,
+  the row preview the first 50,000 with a button for the rest. Copying, editing and exporting take the whole value, as before.
+- **The first rows don't wait for the comparison with the database**, which takes seconds with very many entities.
+- **A statement in the SQL view that gives millions of rows no longer ends the process.** `SELECT * FROM` a very large table filled
+  the memory, and an application with Studio in it went down with it. Studio keeps the first 100,000 rows of a statement
+  now, and says how many there were (PostgreSQL, MySQL and MariaDB through `mysql2`, SQL Server, SQLite).
+  The same goes for a procedure that is run in the Objects view on MySQL and SQL Server.
+- **Exports and SQL results with very large rows no longer end the process.** An export of 20,000 rows with some JSON was enough
+  where Node had 512 MB. Studio now holds rows for an eighth of the memory that Node may use, and 250 MB at most, and says how
+  many of them there are.
+- **Large MongoDB collections:** turning a page no longer counts all documents again, the rows don't wait for a slow count, and an
+  export holds only as many documents as fit in memory. `db.x.find()` says when there are more than the 1,000 it shows.
+- **Tables that store files open at once.** Every page came with the content of all its files: 25 rows of 10 MB took 16 seconds, and 50
+  couldn't be shown at all. Binary values of more than 100 KB now come as their size. The preview, copying and editing get the
+  content when they need it. PostgreSQL, MySQL, MariaDB, SQL Server and SQLite, for tables with a primary key.
+- **Saving many rows is much faster when the database is far away.** Each row was a statement of its own, or two. New rows on
+  PostgreSQL and MariaDB, one change to many rows, and deletions go together now: with 20 ms to the database, 300 rows
+  take 0.1 to 0.3 seconds instead of 7 to 13. Different edits take half as long.
+- API: a column that is in `sortOrder` twice counts once, as it is there first. With joined columns, the pages could repeat
+  rows and leave out others.
 
 ## [2.2.2] - 2026-12-20
 
