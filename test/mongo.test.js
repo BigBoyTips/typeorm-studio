@@ -617,3 +617,61 @@ test("documents are read alike whatever the application has its driver make of n
     await own.destroy();
   }
 });
+
+test("a document that fails the collection's validation: the rules are named", { skip }, async () => {
+  const own = await new DataSource({ type: "mongodb", url: URL, entities: [new EntitySchema({
+    name: "Ruled", tableName: "studio_ruled",
+    columns: { _id: { type: "objectId", objectId: true, primary: true }, title: { type: String, nullable: true }, pages: { type: Number, nullable: true }, size: { type: String, nullable: true }, more: { type: "json", nullable: true } },
+  })] }).initialize();
+  const db = own.driver.queryRunner.databaseConnection.db(own.driver.database);
+  const run = async (req) => createStudioDispatcher(own)({ table: "Ruled", ...req });
+  const validator = { $jsonSchema: { bsonType: "object", description: "a book", required: ["title"], properties: {
+    title: { bsonType: "string", minLength: 3 },
+    pages: { maximum: 10, description: "at most ten pages" },
+    more: { bsonType: "object", description: "the rest", required: ["z"], additionalProperties: false, properties: { z: { bsonType: "string" }, list: { items: { bsonType: "string" } } } },
+  } } };
+  try {
+    await db.collection("studio_ruled").drop().catch(() => {});
+    await db.createCollection("studio_ruled", { validator });
+    const added = await run({ procedure: "insert", rows: [{ title: "Good" }] });
+    assert.ok(added.ok, added.error?.message);
+    const { _id } = added.result.rows[0];
+    const refused = async (changes) => {
+      const r = await run({ procedure: "update", updates: [{ row: { _id: String(_id) }, changes, original: { title: "Good" } }] });
+      assert.equal(r.ok, false);
+      return r.error.message;
+    };
+    assert.equal(await refused({ title: "ab" }), "Document failed validation: title: minLength 3");
+    const several = await refused({ title: "ab", pages: "11", more: '{"list":["a",1],"q":1}' });
+    assert.match(several, /^Document failed validation: /);
+    assert.deepEqual(several.slice(28).split("; ").sort(), ["more.list[1]: bsonType \"string\"", "more.q isn't one of the fields allowed", "more.z is missing", "pages: at most ten pages", "title: minLength 3"]);
+    assert.match((await run({ procedure: "raw", sql: "db.studio_ruled.insertOne({ pages: 1 })" })).error.message, /^Document failed validation: title is missing$/);
+    await db.command({ collMod: "studio_ruled", validator: { $and: [{ pages: { $gt: 3 } }] } });
+    assert.equal(await refused({ pages: "2" }), 'Document failed validation: {"pages":{"$gt":3}}');
+  } finally {
+    await db.collection("studio_ruled").drop().catch(() => {});
+    await own.destroy();
+  }
+});
+
+test("table-structure: the fields of a text index, when a TTL index removes documents, and a view", { skip }, async () => {
+  const columns = { _id: { type: "objectId", objectId: true, primary: true }, title: { type: String, nullable: true } };
+  const own = await new DataSource({ type: "mongodb", url: URL, entities: [new EntitySchema({ name: "Indexed", tableName: "studio_indexed", columns }), new EntitySchema({ name: "Viewed", tableName: "studio_viewed", columns })] }).initialize();
+  const db = own.driver.queryRunner.databaseConnection.db(own.driver.database);
+  const structure = async (table) => (await createStudioDispatcher(own)({ procedure: "table-structure", table })).result;
+  try {
+    for (const name of ["studio_viewed", "studio_indexed"]) await db.collection(name).drop().catch(() => {});
+    await db.createCollection("studio_indexed");
+    await db.collection("studio_indexed").createIndex({ kind: 1, title: "text", body: "text" }, { name: "words" });
+    await db.collection("studio_indexed").createIndex({ at: 1 }, { name: "old", expireAfterSeconds: 7200 });
+    await db.createCollection("studio_viewed", { viewOn: "studio_indexed", pipeline: [] });
+    const [old, words] = (await structure("Indexed")).indexes;
+    assert.deepEqual(old, { name: "old", columns: ["at"], unique: false, expireAfterSeconds: 7200 });
+    assert.deepEqual([words.columns[0], ...words.columns.slice(1).sort()], ["kind", "body (text)", "title (text)"]);
+    const view = await structure("Viewed");
+    assert.deepEqual([view.indexes, view.note], [[], "A view has no indexes or constraints of its own."]);
+  } finally {
+    for (const name of ["studio_viewed", "studio_indexed"]) await db.collection(name).drop().catch(() => {});
+    await own.destroy();
+  }
+});

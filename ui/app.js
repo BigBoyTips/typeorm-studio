@@ -5247,9 +5247,10 @@
           tags.map((x) => el("span", { class: "ep-tag", text: x }))),
         detail ? el("code", { class: "ep-meta", text: detail, title: detail }) : null,
         note ? el("span", { class: "ep-meta", text: note, title: note }) : null);
+      const age = (n) => { const [unit, name] = [[86400, "day"], [3600, "hour"], [60, "minute"]].find(([x]) => n && n % x === 0) ?? [1, "second"]; return plural(n / unit, name); };
       const idx = [];
       if (s.primaryKey.length) idx.push(li("Primary key", s.primaryKey.join(", "), ["primary"]));
-      for (const i of s.indexes) idx.push(li(i.name || "(unnamed)", i.columns.join(", ") + (i.include ? ` include (${i.include.join(", ")})` : ""), [i.unique ? "unique" : null, i.kind].filter(Boolean), i.where ? `where ${i.where}` : null));
+      for (const i of s.indexes) idx.push(li(i.name || "(unnamed)", i.columns.join(", ") + (i.include ? ` include (${i.include.join(", ")})` : ""), [i.unique ? "unique" : null, i.kind].filter(Boolean), [i.where ? `where ${i.where}` : null, i.expireAfterSeconds === undefined ? null : `removes documents ${age(i.expireAfterSeconds)} after that time`].filter(Boolean).join("; ") || null));
       const cons = [
         ...s.uniques.map((u) => li(u.name || "(unnamed)", u.columns.join(", "), ["unique"])),
         ...s.checks.map((c) => li(c.name || "(unnamed)", c.expression, ["check"])),

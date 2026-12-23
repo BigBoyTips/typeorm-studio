@@ -702,6 +702,10 @@ All notable changes to this project are listed here. The format follows
   carries along (`INCLUDE`) and the condition of a partial index of SQLite are told as such.
 - **A change that a trigger throws away** without an error, as one of PostgreSQL or SQLite can, was reported as saved. It is
   reported as not saved now, and the edit stays.
+- **MongoDB: "Document failed validation" names the rules** of the collection that failed, with their fields: "pages: maximum
+  10; title is missing", or the description that the schema has for a field.
+- **MongoDB's indexes:** a text index lists its fields instead of `_fts`, and a TTL index says when it removes documents. A
+  view says that it has no indexes, instead of an error.
 
 ## [2.2.2] - 2026-12-20
 

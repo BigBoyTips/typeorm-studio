@@ -26,6 +26,7 @@ import {
 import { connectionId } from "./connection-id";
 import { EntityIds } from "./entity-id";
 import { logStudioOperation } from "./insights";
+import { nameFailedRules } from "./mongo-validation";
 import { relativeDate, relativeDay } from "./relative-date";
 import { readMoment } from "./zone";
 import { EjsonLib, fromExtendedJson, toExtendedJson } from "./extended-json";
@@ -175,6 +176,7 @@ export class MongoStudioAdapter {
       logStudioOperation(text, performance.now() - started, null);
       return out;
     } catch (e) {
+      nameFailedRules(e);
       logStudioOperation(text, performance.now() - started, (e as Error).message);
       throw e;
     }
@@ -726,6 +728,7 @@ export class MongoStudioAdapter {
         }
       });
     } catch (e) {
+      nameFailedRules(e);
       const key = m.primaryColumns[0].databasePath;
       const left: unknown[] = [];
       for (const { id, before, after } of written.reverse()) {
@@ -1034,12 +1037,13 @@ export class MongoStudioAdapter {
   async structure(entity: string): Promise<TableStructure> {
     const m = this.meta(entity);
     const base = { primaryKey: ["_id"], uniques: [], checks: [], exclusions: [] };
-    let list: { name?: string; key: Record<string, unknown>; unique?: boolean; partialFilterExpression?: unknown }[];
+    let list: { name?: string; key: Record<string, unknown>; unique?: boolean; partialFilterExpression?: unknown; weights?: Record<string, number>; expireAfterSeconds?: number }[];
     try {
       list = (await this.collection(m).indexes()) as unknown as typeof list;
     } catch (e) {
       // a collection that doesn't exist yet has no indexes
       if ((e as { codeName?: string }).codeName === "NamespaceNotFound") return { ...base, indexes: [], note: `The collection ${m.tableName} doesn't exist yet.` };
+      if ((e as { codeName?: string }).codeName === "CommandNotSupportedOnView") return { ...base, indexes: [], note: "A view has no indexes or constraints of its own." };
       throw new StudioError((e as Error).message);
     }
     const indexes = list
@@ -1050,9 +1054,15 @@ export class MongoStudioAdapter {
         return {
           name: i.name ?? "",
           // ascending keys by name; others with their direction or type, as in mongosh
-          columns: Object.entries(i.key).map(([k, v]) => (v === 1 ? k : `${k} (${String(v)})`)),
+          columns: Object.entries(i.key).flatMap(([k, v]) => {
+            // a text index has names of its own for its fields, and lists them as its weights
+            if (k === "_ftsx") return [];
+            if (k === "_fts" && i.weights) return Object.keys(i.weights).map((name) => `${name} (text)`);
+            return v === 1 ? k : `${k} (${String(v)})`;
+          }),
           unique: !!i.unique,
           ...(kind ? { kind } : {}),
+          ...(typeof i.expireAfterSeconds === "number" ? { expireAfterSeconds: i.expireAfterSeconds } : {}),
           ...(i.partialFilterExpression ? { where: JSON.stringify(i.partialFilterExpression) } : {}),
         };
       })
