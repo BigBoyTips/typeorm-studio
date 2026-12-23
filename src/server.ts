@@ -129,6 +129,9 @@ const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", 
 
 const formatSeconds = (ms: number) => `${Math.round(ms / 100) / 10} s`;
 
+/** How long a request waits for a data source that isn't connected yet, in ms. */
+const CONNECT_WAIT = 3000;
+
 /** Most rows one `export` request returns; the result says when it stopped early. */
 export const EXPORT_MAX_ROWS = 100_000;
 
@@ -138,7 +141,20 @@ export const EXPORT_MAX_ROWS = 100_000;
  */
 export function createStudioDispatcher(dataSource: DataSource, options: StudioHandlerOptions = {}) {
   const mongo = dataSource.options.type === "mongodb";
-  const adapter = mongo ? new MongoStudioAdapter(dataSource) : new TypeormStudioAdapter(dataSource);
+  const createAdapter = () => (mongo ? new MongoStudioAdapter(dataSource) : new TypeormStudioAdapter(dataSource));
+  let adapter = createAdapter();
+  let entities = dataSource.entityMetadatas;
+  // TypeORM sets `isInitialized` before it has read the entities; its version 1 also says when it is done
+  const connected = () => dataSource.isInitialized && !(dataSource as unknown as { isInitializing?: boolean }).isInitializing;
+  /** Studio may be mounted, and asked, before the app calls `initialize()`, and the app may do so again later. */
+  async function whenConnected() {
+    for (const start = Date.now(); !connected() && Date.now() - start < CONNECT_WAIT; ) await new Promise((r) => setTimeout(r, 50));
+    if (!connected()) throw new StudioError("The data source is not connected. Studio works once the app has called its initialize()");
+    // the adapter keeps what it read from the entities, and each initialize() makes new ones
+    if (entities === dataSource.entityMetadatas) return;
+    entities = dataSource.entityMetadatas;
+    adapter = createAdapter();
+  }
   // Always installed: it also captures each operation's SQL for the Console view.
   const recorder = QueryInsights.shared(dataSource);
   if (options.insights !== false) recorder.enabled = true;
@@ -176,6 +192,7 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
     if (options.readOnly && "filter" in req && hasSqlFilter(req.filter)) {
       throw new StudioError("SQL filters are disabled in read-only mode");
     }
+    await whenConnected();
     const work = () => inZone(req.timeZone, () => perform(req));
     return TAKES_TURNS.has(req.procedure) ? inTurn(dataSource, work) : work();
   }

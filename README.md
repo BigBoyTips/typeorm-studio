@@ -511,6 +511,9 @@ Anything else that gives you Node's request and response works too: the handler 
 a plain `(req, res)` function, and takes the path after the one it is mounted at from
 `req.url`.
 
+You can mount it before your app calls `AppDataSource.initialize()`: a request that comes
+early waits a moment for it.
+
 It works before or after `express.json()`. After it, that parser's size limit
 (100 kB unless you set one) also applies to what you save in Studio, so mounting
 Studio first is better.

@@ -4929,3 +4929,28 @@ test("a class that only sometimes reads back from JSON is shown the same whateve
     await own.destroy();
   }
 });
+
+test("Studio can be mounted, and asked, before the app calls initialize(), and after it did so again", async () => {
+  const L = new EntitySchema({ name: "StudioLate", tableName: "studio_late", columns: { id: { type: Number, primary: true }, name: { type: String, length: 50 } } });
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [L], synchronize: true });
+  const run = createStudioDispatcher(own);
+  const introspect = async () => { const r = await run({ procedure: "introspect" }); return r.ok ? r.result.tables.map((t) => t.id) : r.error.message; };
+  assert.match(await introspect(), /The data source is not connected/);
+  const early = introspect();
+  const rows = run({ procedure: "query", table: "StudioLate", pageIndex: 0, pageSize: 5 });
+  await new Promise((r) => setTimeout(r, 20));
+  await own.initialize();
+  try {
+    assert.deepEqual(await early, ["StudioLate"], "a request that came first waits");
+    assert.equal((await rows).ok, true);
+    await own.destroy();
+    const between = introspect();
+    await own.initialize();
+    assert.deepEqual(await between, ["StudioLate"]);
+    const saved = await run({ procedure: "insert", table: "StudioLate", rows: [{ id: 1, name: "a" }] });
+    assert.equal(saved.ok, true, saved.error?.message);
+  } finally {
+    await own.query("DROP TABLE studio_late");
+    await own.destroy();
+  }
+});
