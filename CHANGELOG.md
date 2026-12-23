@@ -632,6 +632,9 @@ All notable changes to this project are listed here. The format follows
   connected". It also takes an exported promise of a data source, and ES modules with an `await` at the top.
 - **Studio mounted before the app calls `initialize()`:** a request that came early, from a tab left open while the app
   restarts for instance, made Studio show no tables until the next restart. It now waits a moment for the data source.
+- **The CLI follows the `baseUrl` and `paths` of `tsconfig.json`** with ts-node when the project has `tsconfig-paths`, as those
+  made by NestJS do. And a data source that fails after it connected, for instance over an entity, is no longer reported as
+  "Could not connect".
 
 ## [2.2.2] - 2026-12-20
 

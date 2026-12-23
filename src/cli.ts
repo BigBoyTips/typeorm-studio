@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import "reflect-metadata";
 import * as fs from "fs";
-import { register } from "module";
+import Module = require("module");
 import * as path from "path";
 import { spawn } from "child_process";
 import { pathToFileURL } from "url";
@@ -156,7 +156,7 @@ function isEsModule(file: string): boolean {
  */
 function registerEsModules(): boolean {
   try {
-    register(pathToFileURL(projectRequire.resolve("ts-node/esm")), pathToFileURL(process.cwd() + path.sep));
+    Module.register(pathToFileURL(projectRequire.resolve("ts-node/esm")), pathToFileURL(process.cwd() + path.sep));
     return true;
   } catch {
     try {
@@ -169,12 +169,49 @@ function registerEsModules(): boolean {
   }
 }
 
+/**
+ * ts-node compiles `import … from "src/users/user.entity"` and other `baseUrl` and `paths` of tsconfig.json
+ * as they are. With `tsconfig-paths` in the project, as in one that NestJS made, look there for what Node
+ * doesn't find by itself: a folder src/typeorm never stands in for the package.
+ */
+function registerTsconfigPaths(): boolean {
+  type Paths = { loadConfig(cwd: string): { resultType: string; absoluteBaseUrl: string; paths: Record<string, string[]>; addMatchAll?: boolean }; createMatchPath(...args: unknown[]): (name: string) => string | undefined };
+  let paths: Paths;
+  try {
+    paths = projectRequire("tsconfig-paths") as Paths;
+  } catch {
+    return false;
+  }
+  const config = paths.loadConfig(process.cwd());
+  if (config.resultType !== "success") return true;
+  const match = paths.createMatchPath(config.absoluteBaseUrl, config.paths, undefined, config.addMatchAll);
+  const loader = Module as unknown as { _resolveFilename(name: string, ...rest: unknown[]): string };
+  const resolve = loader._resolveFilename;
+  loader._resolveFilename = function (name, ...rest) {
+    try {
+      return resolve.call(this, name, ...rest);
+    } catch (e) {
+      const found = (e as { code?: string }).code === "MODULE_NOT_FOUND" && !/^[./]/.test(name) ? match(name) : undefined;
+      if (!found) throw e;
+      return resolve.call(this, found, ...rest);
+    }
+  };
+  return true;
+}
+
+/** Data sources whose driver reached the database: what fails after that is no matter of the connection. */
+const reached = new WeakSet<object>();
 /** Data sources that their own file has begun to initialize, as TypeORM's guide shows. */
 const starting = new WeakMap<object, Promise<unknown>>();
 /** Notes who calls `initialize()`: a second call fails, and `isInitialized` is set before the entities are read. */
 function noteInitialize(Source: typeof DataSource) {
   const { initialize } = Source.prototype;
   Source.prototype.initialize = function () {
+    const { driver } = this, { connect } = driver;
+    driver.connect = async () => {
+      await connect.call(driver);
+      reached.add(this);
+    };
     const done = initialize.call(this);
     // a second call fails: the first is the one to wait for
     if (!starting.has(this)) {
@@ -189,10 +226,13 @@ function noteInitialize(Source: typeof DataSource) {
 async function loadDataSource(file: string): Promise<DataSource> {
   const full = path.resolve(process.cwd(), file);
   const esm = isEsModule(full) && registerEsModules();
+  let hint = "";
+  let tsNode = false;
   if (!esm && /\.(c|m)?ts$/.test(full)) {
     // Prefer ts-node: it honours emitDecoratorMetadata, which TypeORM relies on to infer column types.
     try {
       projectRequire("ts-node/register");
+      tsNode = true;
     } catch {
       try {
         projectRequire("tsx/cjs");
@@ -201,6 +241,7 @@ async function loadDataSource(file: string): Promise<DataSource> {
       }
     }
   }
+  if (tsNode && !registerTsconfigPaths()) hint = ". If that is a path of your tsconfig.json, install `tsconfig-paths` in the project";
   if (!fs.existsSync(full)) throw new Error(`Data source file not found: ${file} (looked for ${full})`);
   if (fs.statSync(full).isDirectory()) throw new Error(`${file} is a folder. Give the file in it that exports your DataSource`);
   noteInitialize(DataSource);
@@ -226,7 +267,8 @@ async function loadDataSource(file: string): Promise<DataSource> {
     // `module.exports = dataSource` (CommonJS) makes the module itself the DataSource
     candidates = await Promise.all([mod, mod.default, ...Object.values(mod)]);
   } catch (e) {
-    throw new Error(`Could not load ${file}: ${describeLoadError(e)}`);
+    const reason = describeLoadError(e);
+    throw new Error(`Could not load ${file}: ${reason}${/^it needs "(?![./])/.test(reason) ? hint : ""}`);
   }
   const ds = candidates.find((v) => v instanceof DataSource || (v && (v as DataSource).constructor?.name === "DataSource"));
   if (!ds) throw new Error(`${file} does not export a DataSource`);
@@ -254,6 +296,7 @@ function describeTarget(ds: DataSource): string {
  * AggregateError (e.g. "localhost" refused on both ::1 and 127.0.0.1) has no message at all.
  */
 function describeConnectError(e: unknown, ds: DataSource): string {
+  if (reached.has(ds)) return `Connected to ${ds.options.type}, but the data source could not start: ${describeLoadError(e)}`;
   const inner = e instanceof AggregateError ? e.errors : [];
   const messages = [...new Set(inner.map((x) => (x as Error)?.message).filter(Boolean))];
   const message = (e as Error)?.message || messages.join("; ") || String(e);

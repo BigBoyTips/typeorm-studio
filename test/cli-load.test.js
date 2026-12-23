@@ -94,3 +94,38 @@ test("a data source that its file initializes itself, a promise of one, and a mo
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("with ts-node, the paths of tsconfig.json lead to the project's files, and never past a package", { skip }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-paths-"));
+  try {
+    const put = (name, text) => {
+      fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      fs.writeFileSync(path.join(dir, name), text);
+    };
+    const link = (name) => fs.symlinkSync(fs.realpathSync(path.join(__dirname, "..", "node_modules", name)), path.join(dir, "node_modules", name), "junction");
+    // stand-ins for the two packages, with the parts that Studio uses
+    const typescript = JSON.stringify(require.resolve("typescript"));
+    put("node_modules/ts-node/register.js", `const ts = require(${typescript}); require.extensions[".ts"] = (m, f) => m._compile(ts.transpileModule(require("fs").readFileSync(f, "utf8"), { compilerOptions: { module: "commonjs", target: "es2022", experimentalDecorators: true, esModuleInterop: true } }).outputText, f);`);
+    put("node_modules/tsconfig-paths/index.js", `const path = require("path"), fs = require("fs");
+      exports.loadConfig = (cwd) => ({ resultType: "success", absoluteBaseUrl: path.join(cwd, "src"), paths: { "@app/*": ["*"] } });
+      exports.createMatchPath = (base) => (name) => [name.replace(/^@app\\//, ""), name].map((n) => path.join(base, n)).find((f) => fs.existsSync(f + ".ts") || fs.existsSync(f + "/index.ts"));`);
+    for (const name of ["typeorm", "better-sqlite3"]) link(name);
+    put("src/typeorm/index.ts", 'throw new Error("this is not the package");');
+    put("src/users/user.entity.ts", 'import { Column, Entity, PrimaryColumn } from "typeorm";\n@Entity()\nexport class User {\n  @PrimaryColumn("int") id!: number;\n  @Column("varchar") name!: string;\n}\n');
+    put("src/users/role.entity.ts", 'import { Entity, ManyToOne, PrimaryColumn } from "typeorm";\nimport { User } from "@app/users/user.entity";\n@Entity()\nexport class Role {\n  @PrimaryColumn("int") id!: number;\n  @ManyToOne(() => User) user!: User;\n}\n');
+    put("src/data-source.ts", 'import { DataSource } from "typeorm";\nimport { User } from "users/user.entity";\nif (!User) throw new Error("no user");\nexport const AppDataSource = new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [__dirname + "/users/*.entity.ts"] });\n');
+    const script = `process.argv.splice(1, 1, ${JSON.stringify(CLI)}); const log = console.log; console.log = (...a) => { log(...a); process.exit(); }; require(${JSON.stringify(CLI)});`;
+    const load = () => spawnSync(process.execPath, ["-e", script, "-", "-d", "src/data-source.ts", "--no-token", "-p", "0"], { cwd: dir, encoding: "utf8", timeout: 30000 });
+    let r = load();
+    assert.match(r.stdout, /is up on http.*\(2 entities, better-sqlite3\)/, r.stderr);
+
+    // an entity that fails is no matter of the connection
+    put("src/users/wrong.entity.ts", 'throw new Error("no luck");');
+    assert.match(load().stderr, /^Connected to better-sqlite3, but the data source could not start: no luck$/m);
+
+    fs.rmSync(path.join(dir, "node_modules/tsconfig-paths"), { recursive: true });
+    assert.match(load().stderr, /it needs "users\/user\.entity", which is not installed or not found .*install `tsconfig-paths` in the project/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

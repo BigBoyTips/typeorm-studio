@@ -476,6 +476,8 @@ every start and keeps other programs and users on your machine out of Studio.
 
 `.ts` data sources load with `ts-node` when it is installed (it emits the
 decorator metadata TypeORM uses to infer column types), otherwise with `tsx`.
+Paths of your `tsconfig.json`, such as `src/users/user.entity` in a NestJS project,
+work with tsx, and with ts-node when `tsconfig-paths` is installed too.
 With tsx, give columns explicit types and use `Relation<T>` for circular
 relations. ES module projects (`"type": "module"`) work with both.
 
