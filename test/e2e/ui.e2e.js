@@ -4278,6 +4278,78 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("a statement with very many rows: the status says that they are the first ones", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.goto(`${BASE}#view=sql`);
+      await tab.click(".cm-content");
+      await tab.keyboard.press("ControlOrMeta+a");
+      await tab.keyboard.insertText("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 100005) SELECT n FROM c");
+      await tab.click("#sql-run");
+      await tab.waitForSelector("#sql-grid tbody tr");
+      const status = await tab.textContent("#sql-status");
+      assert(status.startsWith("the first 100,000 of 100,005 rows (showing 5,000)"), status);
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("files: the page has their size, and the content comes when it is needed", async () => {
+    const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+    const tab = await context.newPage();
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAC56t6BAAAAEUlEQVR4nGP4z8DwH4QZMBgAoXkL9U3EmgcAAAAASUVORK5CYII="; // 2×3 red
+    const sizes = [200_000, 9_000_000, 9_000_001, 300_000_000];
+    let asked = 0, saved = null;
+    try {
+      // the example has no files: `body` holds some here
+      await tab.route("**/api", async (route) => {
+        const req = route.request().postDataJSON();
+        if (req.procedure === "save") {
+          saved = req;
+          return route.fulfill({ json: { ok: true, result: { inserted: [], updated: [null], affected: 0 } } });
+        }
+        if (req.procedure !== "query" || req.table !== "Post" || req.rows === false) return route.continue();
+        const json = await (await route.fetch()).json();
+        if (!req.largeOver) asked++;
+        json.result.rows.forEach((row, i) => { if (i < 4) row.body = req.largeOver ? { $studioLarge: sizes[i] } : { $binary: png }; });
+        await route.fulfill({ json });
+      });
+      await tab.goto(`${BASE}#table=post&view=table`);
+      const at = (r) => tab.locator(`#grid tbody tr[data-r="${r}"] td`, { hasText: "<binary" });
+      await at(0).waitFor();
+      assert(/<binary 200,?000 bytes>/.test(await at(0).innerText()) && asked === 0, await at(0).innerText());
+      // a small one is previewed by itself, a large one when asked
+      await at(0).click();
+      await tab.click("#preview-btn");
+      const body = tab.locator('#rp-body .rp-field[data-col="body"]');
+      await body.locator("img.rp-img").waitFor();
+      assert(asked === 1, `${asked} asked`);
+      await at(1).click();
+      const load = body.locator("button", { hasText: "Load 9 MB" });
+      await load.waitFor();
+      await tab.waitForTimeout(400);
+      assert(asked === 1, "not by itself");
+      await load.click();
+      await body.locator("img.rp-img").waitFor();
+      assert(asked === 2 && !(await tab.locator("#popover").isVisible()), "loaded, and no editor");
+      // copying and editing get the content first
+      await at(2).click();
+      await tab.keyboard.press("ControlOrMeta+c");
+      await tab.waitForFunction(async (b64) => (await navigator.clipboard.readText()).includes(b64.slice(0, 40)), png);
+      await at(3).click();
+      await tab.keyboard.press("ControlOrMeta+c");
+      await tab.waitForFunction(() => /300 MB together, too much/.test(document.body.innerText));
+      assert(asked === 3, `${asked} asked`);
+      // clearing one doesn't: the server knows it by its size
+      await tab.keyboard.press("Delete");
+      await tab.click("#save-btn");
+      await tab.waitForFunction(() => document.querySelector("#save-btn").classList.contains("hidden")); // nothing is staged when the page closes
+      assert(asked === 3 && saved.updates[0].original.body.$studioLarge === sizes[3], JSON.stringify(saved));
+    } finally {
+      await context.close();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");
