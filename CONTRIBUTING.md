@@ -45,8 +45,8 @@ npm run studio:mongo
 npm test
 ```
 
-This runs the backend suite on an in-memory SQLite database. The same suite
-runs against a live server when `TEST_DB` is set:
+This runs the backend suite on an in-memory SQLite database, once through
+`better-sqlite3` and once through `sql.js`. The same suite runs against a live server when `TEST_DB` is set:
 
 | Script | Database | Connection variable (default) |
 |---|---|---|
@@ -58,11 +58,11 @@ runs against a live server when `TEST_DB` is set:
 
 With Docker installed, `npm run db:up` starts PostgreSQL and MySQL with these
 defaults (see [docker-compose.yml](docker-compose.yml)); `npm run db:down`
-stops them. MariaDB and SQL Server are in the same file but start only by name:
-`docker compose up -d --wait mariadb mssql`.
+stops them. MariaDB, SQL Server and MongoDB are in the same file but start only
+by name: `docker compose up -d --wait mariadb mssql mongo`.
 
-CI runs the suite on SQLite, PostgreSQL, MySQL, MariaDB and SQL Server, and the
-browser test.
+CI runs the suite on SQLite, PostgreSQL, MySQL, MariaDB, SQL Server and
+MongoDB, and the browser test.
 
 The scripts work in any shell, including PowerShell and cmd on Windows. They
 call `test/run.js`, which you can also run directly:

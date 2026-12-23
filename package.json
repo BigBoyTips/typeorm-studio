@@ -24,7 +24,7 @@
     "studio:simulation:mysql": "node dist/cli.js -d simulation/mysql.ts -p 5556 --no-token",
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
-    "test": "node test/run.js",
+    "test": "node test/run.js && node test/run.js sqljs",
     "typecheck": "tsc -p .",
     "build:ui": "esbuild ui-src/codemirror-entry.js --bundle --format=iife --target=es2020 --minify --outfile=ui/vendor/codemirror.js --legal-comments=none --define:process.env.LOG=undefined --define:process.env=undefined && node ui-src/licenses.js",
     "test:postgres": "node test/run.js postgres",
@@ -80,6 +80,8 @@
     "mssql": "^12.8.4",
     "mysql2": "^3.26.1",
     "pg": "^8.23.1",
+    "sql-formatter": "^15.10.1",
+    "sql.js": "^1.17.0",
     "tsx": "^4.23.15",
     "typeorm": "^1.1.4",
     "typescript": "5.6"

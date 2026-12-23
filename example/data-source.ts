@@ -1,7 +1,7 @@
 import "reflect-metadata";
 // Column types are explicit so this file also loads under esbuild/tsx, which does not emit decorator metadata.
 import {
-  Column, CreateDateColumn, DataSource, Entity, JoinTable, ManyToMany, ManyToOne,
+  Column, CreateDateColumn, DataSource, DeleteDateColumn, Entity, JoinTable, ManyToMany, ManyToOne,
   OneToMany, OneToOne, JoinColumn, PrimaryGeneratedColumn, Relation, UpdateDateColumn,
 } from "typeorm";
 
@@ -20,8 +20,9 @@ export class User {
   @PrimaryGeneratedColumn() id!: number;
   @Column({ type: "varchar", unique: true }) email!: string;
   @Column({ type: "varchar" }) name!: string;
+  @Column({ type: "varchar", nullable: true, select: false }) passwordHash!: string | null;
   @Column({ type: "simple-enum", enum: Role, default: Role.Reader }) role!: Role;
-  @Column({ type: "boolean", default: true }) active!: boolean;
+  @Column({ type: "boolean", default: true, comment: "Inactive users can't sign in; their posts stay visible" }) active!: boolean;
   @OneToOne(() => Profile, (p) => p.user, { nullable: true }) @JoinColumn() profile!: Relation<Profile> | null;
   @OneToMany(() => Post, (p) => p.author) posts!: Relation<Post[]>;
   @CreateDateColumn() createdAt!: Date;
@@ -32,15 +33,16 @@ export class Tag {
   @PrimaryGeneratedColumn() id!: number;
   @Column({ type: "varchar" }) label!: string;
   @ManyToMany(() => Post, (p) => p.tags) posts!: Relation<Post[]>;
+  @DeleteDateColumn() deletedAt!: Date | null;
 }
 
-@Entity()
+@Entity({ comment: "Blog posts; drafts stay unpublished until an editor publishes them" })
 export class Post {
   @PrimaryGeneratedColumn("uuid") id!: string;
   @Column({ type: "varchar" }) title!: string;
   @Column({ type: "text", nullable: true }) body!: string | null;
   @Column({ type: "boolean", default: false }) published!: boolean;
-  @Column({ type: "integer", default: 0 }) views!: number;
+  @Column({ type: "integer", default: 0, comment: "Times the post was opened, counted once per visitor and day" }) views!: number;
   @ManyToOne(() => User, (u) => u.posts, { onDelete: "CASCADE" }) author!: Relation<User>;
   @ManyToMany(() => Tag, (t) => t.posts) @JoinTable() tags!: Relation<Tag[]>;
   @CreateDateColumn() createdAt!: Date;

@@ -5,23 +5,36 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>TypeORM Studio</title>
     <link rel="icon" type="image/svg+xml" href="logo.svg" />
+    <script>
+      // opened at /studio behind something that hides that path from Studio: the page's files are found from /studio/
+      (function (l, key) {
+        try {
+          var asked = sessionStorage.getItem(key) === l.pathname;
+          sessionStorage.removeItem(key);
+          if (asked || /(\/|\.html)$/.test(l.pathname)) return; // asked: something takes the slash off again
+          sessionStorage.setItem(key, l.pathname);
+          l.replace(l.origin + l.pathname + "/" + l.search + l.hash);
+        } catch (e) { /* no storage in this window */ }
+      })(location, "typeorm-studio-slash");
+    </script>
     <script src="theme.js"></script>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
+    <div id="palette-anchor" aria-hidden="true"></div>
     <div id="app">
       <!-- ================= SIDEBAR ================= -->
       <aside id="sidebar" aria-label="Navigation">
         <div class="brand">
           <svg class="logo" viewBox="409 409 1230 1230" aria-hidden="true"><circle cx="1024" cy="1024" r="502.5" /><path class="n" d="M1024 704l105 320H919z" /><path d="M919 1024h210l-105 320z" /></svg>
-          <span class="brand-name">TypeORM Studio</span>
+          <h1 class="brand-name">TypeORM Studio</h1>
           <button class="icon-btn sm" id="more-btn" aria-label="More options" aria-haspopup="menu" title="Visualizer, Objects, Console, SQL, Queries"><span class="ico ico-more"></span></button>
           <button class="icon-btn bare" id="side-close" aria-label="Close navigation" title="Close navigation"><span class="ico ico-x"></span></button>
         </div>
         <button class="schema-select" id="schema" type="button" aria-haspopup="listbox" aria-expanded="false">
           <span class="ico ico-db" aria-hidden="true"></span>
           <span class="schema-label">Schema</span>
-          <span class="schema-cur" id="schema-cur"></span>
+          <span class="schema-cur" id="schema-cur" translate="no"></span>
           <span class="ico ico-chevron" aria-hidden="true"></span>
         </button>
 
@@ -34,12 +47,12 @@
             </span>
           </div>
           <div class="tables-search hidden" id="tables-search-wrap">
-            <input id="tables-search" type="search" placeholder="Search tables…" autocomplete="off" aria-label="Search tables" />
+            <input id="tables-search" type="search" placeholder="Search tables…" autocomplete="off" aria-label="Search tables" autocapitalize="off" autocorrect="off" spellcheck="false" />
           </div>
-          <nav class="side-links" id="tables"></nav>
+          <nav class="side-links" id="tables" translate="no"></nav>
         </div>
         <div class="side-foot muted">
-          <span id="conn"></span>
+          <span id="conn" translate="no"></span>
           <button class="icon-btn sm" id="theme-btn"><span class="ico"></span></button>
         </div>
         <div id="sidebar-resizer" aria-hidden="true"></div>
@@ -51,24 +64,30 @@
         <section id="view-table" class="view">
           <header class="toolbar">
             <button class="icon-btn sidebar-toggle" aria-label="Toggle navigation" title="Toggle navigation"><span class="ico ico-sidebar"></span></button>
-            <span class="toolbar-title" id="table-title"></span>
+            <span class="toolbar-title" id="table-title" translate="no"></span>
             <div class="search-box" id="search-box">
               <button class="icon-btn" id="search-btn" aria-label="Search rows" title="Search rows"><span class="ico ico-search"></span></button>
               <div class="search-field hidden" id="search-field">
-                <input id="search" type="text" placeholder="Search…" autocomplete="off" aria-label="Search rows" />
+                <input id="search" type="text" placeholder="Search…" autocomplete="off" aria-label="Search rows" autocapitalize="off" autocorrect="off" spellcheck="false" />
                 <button class="icon-btn bare" id="search-clear" aria-label="Clear search"><span class="ico ico-x"></span></button>
               </div>
             </div>
             <div class="menu-anchor">
               <button class="btn" id="filter-btn" aria-label="Add filter" aria-haspopup="menu"><span class="ico ico-filter"></span><span class="badge count hidden" id="filter-count"></span><span class="ico ico-chevron"></span></button>
             </div>
-            <button class="btn" id="insert-btn">Insert row</button>
+            <div class="split" id="insert-wrap">
+              <button class="btn" id="insert-btn">Insert row</button>
+              <button class="btn split-more" id="insert-more" aria-label="More ways to insert rows" aria-haspopup="menu" title="Generate sample rows"><span class="ico ico-chevron"></span></button>
+            </div>
             <div class="menu-anchor hidden" id="copy-wrap">
               <button class="btn" id="copy-btn" aria-haspopup="menu">copy as <span class="ico ico-chevron"></span></button>
             </div>
+            <button class="btn hidden" id="bulk-edit-btn" title="Set one column to the same value in every selected row"></button>
+            <button class="btn hidden" id="compare-btn" aria-haspopup="dialog" title="The two selected rows side by side, differences highlighted">Compare</button>
             <button class="btn hidden" id="duplicate-btn"></button>
             <button class="btn save hidden" id="save-btn"></button>
             <button class="btn discard hidden" id="discard-btn">Discard edits</button>
+            <button class="btn subtle hidden" id="review-btn" aria-haspopup="dialog" title="See every staged change before saving">Review</button>
             <button class="btn subtle hidden" id="delete-btn"></button>
             <span class="spacer"></span>
             <span class="muted small" id="table-note"></span>
@@ -79,12 +98,13 @@
             <button class="btn" id="import-btn" aria-label="Import" title="Import rows from a CSV, TSV or JSON file"><span class="ico ico-upload"></span><span class="tb-label">Import</span></button>
             <input type="file" id="import-file" class="hidden" accept=".csv,.tsv,.json,text/csv,text/tab-separated-values,application/json" aria-hidden="true" tabindex="-1" />
             <button class="icon-btn" id="refresh-btn" aria-label="Refresh table" title="Refresh table"><span class="ico ico-refresh"></span></button>
+            <button class="btn auto-refresh" id="auto-refresh-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Auto-refresh: off" title="Refresh the rows automatically"><span class="ico ico-clock"></span><span class="tb-label" id="auto-refresh-label">Auto</span></button>
             <button class="icon-btn" id="preview-btn" aria-label="Preview row" aria-controls="row-panel" aria-expanded="false" title="Preview row (Shift+Space)"><span class="ico ico-panel"></span></button>
           </header>
-          <div id="filter-bar" class="filter-bar hidden"></div>
+          <div id="filter-bar" translate="no" class="filter-bar hidden"></div>
 
-          <div id="grid-wrap" tabindex="0" aria-label="Data grid. Arrow keys move, Enter edits, Ctrl+C / Ctrl+V copy and paste.">
-            <table id="grid"></table>
+          <div id="grid-wrap" tabindex="0" role="group" aria-label="Data grid. Arrow keys move, Enter edits, Ctrl+C / Ctrl+V copy and paste.">
+            <table id="grid" translate="no"></table>
             <div id="empty" class="empty-note hidden"></div>
           </div>
 
@@ -102,8 +122,10 @@
             </div>
             <label class="toggle"><input type="checkbox" id="infinite" /><span class="track"></span> infinite scroll</label>
             <span class="spacer"></span>
+            <button type="button" class="sel-stats hidden" id="sel-stats" aria-live="polite" title="Summary of the selected cells (click to copy)"></button>
             <span class="muted small" id="row-count"></span>
-            <button class="btn" id="info-btn" aria-controls="row-panel" aria-expanded="false" title="Columns, relations and references of this table"><span class="ico ico-info"></span><span class="tb-label">Table info</span></button>
+            <button type="button" class="deleted-btn hidden" id="deleted-btn"></button>
+            <button class="btn" id="info-btn" aria-label="Table info" aria-controls="row-panel" aria-expanded="false" title="Columns, relations and references of this table"><span class="ico ico-info"></span><span class="tb-label">Table info</span></button>
           </footer>
         </section>
 
@@ -115,10 +137,12 @@
             <span class="legend"><span class="key nul">?</span>Nullable</span>
             <span class="legend"><span class="key fk"></span>Foreign Key</span>
             <span class="spacer"></span>
+            <label class="viz-find" title="Find a table or column (Ctrl/⌘ + F)"><span class="ico ico-search"></span><input id="viz-find" type="search" placeholder="Find table or column" aria-label="Find a table or column" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" /><span id="viz-find-count" class="muted small" aria-live="polite"></span></label>
+            <button class="btn" id="viz-export" aria-haspopup="menu" aria-expanded="false" title="Export the diagram as SVG or PNG"><span class="ico ico-download"></span> Export</button>
             <button class="btn" id="drift-btn">Schema drift <span class="badge hidden" id="drift-badge"></span></button>
           </header>
           <div class="viz-body">
-            <div id="viz" class="viz" tabindex="0" aria-label="Entity diagram. Drag to pan, scroll to zoom.">
+            <div id="viz" translate="no" class="viz" tabindex="0" aria-label="Entity diagram. Drag to pan, scroll to zoom.">
               <div id="viz-stage"><svg id="viz-lines"></svg></div>
               <div class="viz-zoom">
                 <button class="icon-btn" id="zoom-in" aria-label="Zoom in">+</button>
@@ -126,10 +150,10 @@
                 <button class="icon-btn" id="zoom-fit" aria-label="Fit view"><span class="ico ico-fit"></span></button>
               </div>
             </div>
-            <aside id="drift-panel" class="hidden" aria-label="Schema drift"></aside>
+            <aside id="drift-panel" translate="no" class="hidden" aria-label="Schema drift"></aside>
             <aside id="erd-panel" class="hidden" aria-label="Table details">
               <header class="rp-head" id="ep-head"></header>
-              <div class="ep-body" id="ep-body"></div>
+              <div class="ep-body" id="ep-body" translate="no"></div>
             </aside>
           </div>
         </section>
@@ -138,26 +162,37 @@
         <section id="view-console" class="view hidden">
           <header class="toolbar">
             <button class="icon-btn sidebar-toggle" aria-label="Toggle navigation" title="Toggle navigation"><span class="ico ico-sidebar"></span></button>
+            <label class="tb-find"><span class="ico ico-search"></span><input id="console-search" type="search" placeholder="Search operations and SQL" aria-label="Search operations and SQL" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" /></label>
+            <button class="btn" id="console-errors" aria-pressed="false" title="Show only operations that failed or ran a failing query">Errors only</button>
+            <span id="console-count" class="muted small" aria-live="polite"></span>
             <span class="spacer"></span>
+            <button class="btn" id="console-download" title="Download the operations shown as JSON">Download</button>
             <button class="btn" id="console-clear">Clear</button>
           </header>
-          <div class="console-body" id="console"></div>
+          <div class="console-body" id="console" translate="no"></div>
         </section>
 
         <!-- ================= SQL ================= -->
         <section id="view-sql" class="view hidden">
           <header class="toolbar">
             <button class="icon-btn sidebar-toggle" aria-label="Toggle navigation" title="Toggle navigation"><span class="ico ico-sidebar"></span></button>
-            <button class="btn" id="sql-history" aria-haspopup="menu" aria-expanded="false" title="Recent queries"><span class="ico ico-clock"></span><span id="sql-history-label">History</span><span class="ico ico-chevron"></span></button>
+            <button class="btn" id="sql-history" aria-haspopup="menu" aria-expanded="false" title="Saved and recent queries"><span class="ico ico-clock"></span><span id="sql-history-label">History</span><span class="ico ico-chevron"></span></button>
+            <button class="icon-btn" id="sql-open" aria-label="Open a file" title="Open a file (or drop one on the editor)"><span class="ico ico-upload"></span></button>
+            <button class="icon-btn" id="sql-save" aria-label="Download as a file" title="Download as a file (Ctrl/Cmd + Shift + S)"><span class="ico ico-download"></span></button>
+            <input type="file" id="sql-file" class="hidden" aria-hidden="true" tabindex="-1" />
             <span class="spacer"></span>
-            <button class="btn primary" id="sql-run" title="Ctrl/Cmd + Enter"><span class="ico ico-play"></span> Run SQL</button>
+            <button class="btn hidden" id="sql-explain" title="Show how the database would run each statement, without running it"><span class="ico ico-activity"></span> Explain</button>
+            <button class="btn hidden" id="sql-analyze" title="Run each statement to measure its plan, in a transaction that is rolled back">Analyze</button>
+            <button class="btn" id="sql-format" title="Format the SQL, or just the selection (Shift + Alt + F)">Format</button>
+            <button class="btn hidden" id="sql-stop" title="Ask the database to cancel the statement that is running">Stop</button>
+            <button class="btn primary" id="sql-run" title="Ctrl/Cmd + Enter. Shift + Ctrl/Cmd + Enter runs the statement at the cursor."><span class="ico ico-play"></span> Run SQL</button>
           </header>
           <div class="sql-top">
-            <div id="sql-editor"></div>
+            <div id="sql-editor" translate="no"></div>
           </div>
           <div class="sql-result">
-            <div class="sql-status"><span id="sql-status" class="muted"></span><span class="spacer"></span><button class="btn" id="sql-export" disabled title="Run a query first">Export CSV</button></div>
-            <div class="sql-grid-wrap"><table id="sql-grid" class="plain-grid"></table><div id="sql-empty" class="empty-note">Run a query to see its results here. <kbd>Ctrl/Cmd</kbd> + <kbd>Enter</kbd> runs it.</div></div>
+            <div class="sql-status"><span id="sql-status" class="muted"></span><span class="spacer"></span><button class="btn hidden" id="sql-chart-btn" aria-pressed="false" title="Show the result as a chart">Chart</button><button class="btn" id="sql-export" disabled title="Run a query first" aria-haspopup="menu">Export <span class="ico ico-chevron"></span></button></div>
+            <div class="sql-grid-wrap" tabindex="0" role="region" aria-label="Result"><table id="sql-grid" translate="no" class="plain-grid"></table><div id="sql-results" class="sql-results hidden" aria-live="polite"></div><div id="sql-plan" class="sql-plan hidden" aria-live="polite"></div><div id="sql-chart" class="sql-chart hidden"></div><div id="sql-empty" class="empty-note">Run a query to see its results here. <kbd>Ctrl/Cmd</kbd> + <kbd>Enter</kbd> runs it.</div></div>
           </div>
         </section>
 
@@ -165,7 +200,7 @@
         <section id="view-objects" class="view hidden">
           <header class="toolbar">
             <button class="icon-btn sidebar-toggle" aria-label="Toggle navigation" title="Toggle navigation"><span class="ico ico-sidebar"></span></button>
-            <input id="ob-search" class="field" type="search" placeholder="Search objects…" autocomplete="off" aria-label="Search objects" />
+            <input id="ob-search" class="field" type="search" placeholder="Search objects…" autocomplete="off" aria-label="Search objects" autocapitalize="off" autocorrect="off" spellcheck="false" />
             <button class="btn hidden" id="ob-schema" type="button" aria-haspopup="listbox" aria-expanded="false"><span class="ico ico-db"></span><span id="ob-schema-label">All schemas</span><span class="ico ico-chevron"></span></button>
             <span class="spacer"></span>
             <button class="btn primary" id="ob-new" aria-haspopup="menu" aria-expanded="false"><span class="ico ico-plus"></span> New <span class="ico ico-chevron"></span></button>
@@ -173,8 +208,8 @@
           </header>
           <div id="ob-types" class="ob-types" role="group" aria-label="Object type"></div>
           <div class="ob-body">
-            <nav id="ob-list" aria-label="Database objects"></nav>
-            <div id="ob-detail" role="region" aria-label="Object details"></div>
+            <nav id="ob-list" translate="no" aria-label="Database objects"></nav>
+            <div id="ob-detail" translate="no" role="region" aria-label="Object details"></div>
           </div>
         </section>
 
@@ -182,14 +217,17 @@
         <section id="view-queries" class="view hidden">
           <header class="toolbar">
             <button class="icon-btn sidebar-toggle" aria-label="Toggle navigation" title="Toggle navigation"><span class="ico ico-sidebar"></span></button>
-            <input id="q-filter" class="field" type="search" placeholder="Filter queries…" autocomplete="off" aria-label="Filter queries" />
+            <input id="q-filter" class="field" type="search" placeholder="Filter queries…" autocomplete="off" aria-label="Filter queries" autocapitalize="off" autocorrect="off" spellcheck="false" />
             <label class="check"><input type="checkbox" id="q-studio" /> Include Studio's own queries</label>
+            <label class="check"><input type="checkbox" id="q-errors" /> Errors only</label>
             <label class="toggle"><input type="checkbox" id="q-live" checked /><span class="track"></span> Live</label>
             <span class="spacer"></span>
             <span class="muted small" id="q-summary"></span>
+            <button class="btn" id="q-export" title="Download the queries shown as CSV">Export CSV</button>
             <button class="btn" id="q-reset">Reset</button>
           </header>
-          <div class="scroll"><table id="q-grid" class="plain-grid"></table><div id="q-empty" class="empty-note hidden"></div></div>
+          <div class="scroll" tabindex="0" role="region" aria-label="Queries">
+            <table id="q-grid" translate="no" class="plain-grid"></table><div id="q-empty" class="empty-note hidden"></div></div>
         </section>
       </main>
 
@@ -198,13 +236,14 @@
         <div id="panel-resizer" aria-hidden="true"></div>
         <div class="rp-inner">
           <header class="rp-head" id="rp-head"></header>
-          <div class="rp-body" id="rp-body" tabindex="0" aria-label="Row fields"></div>
+          <div class="rp-body" id="rp-body" translate="no" tabindex="0" aria-label="Row fields"></div>
         </div>
       </aside>
     </div>
 
-    <div id="popover" class="popover hidden" role="dialog"></div>
-    <div id="menu" class="menu hidden" role="menu"></div>
+    <div id="popover" translate="no" class="popover hidden" role="dialog"></div>
+    <dialog id="shortcuts" aria-labelledby="shortcuts-title"></dialog>
+    <div id="menu" class="menu hidden"></div>
     <div id="toast" role="status" aria-live="polite"></div>
     <script src="app.js"></script>
   </body>

@@ -37,7 +37,7 @@ services:
       interval: 2s
       retries: 60
 
-  # Only for the test suite, so `npm run db:up` leaves these two out. Start one with
+  # Only for the test suite, so `npm run db:up` leaves these three out. Start one with
   #   docker compose up -d --wait mariadb
   mariadb:
     image: mariadb:10.11
@@ -65,6 +65,16 @@ services:
       # the image has no setting for a first database, so the check creates it
       test: ["CMD", "/opt/mssql-tools18/bin/sqlcmd", "-C", "-b", "-U", "sa", "-P", "Studio_Pass1", "-Q", "IF DB_ID('studio') IS NULL CREATE DATABASE studio"]
       interval: 3s
+      retries: 60
+
+  # The MongoDB suite (npm run test:mongo) expects it here.
+  mongo:
+    image: mongo:7
+    profiles: [tests]
+    ports: ["127.0.0.1:27018:27017"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 2s
       retries: 60
 
 volumes:
