@@ -711,6 +711,7 @@ All notable changes to this project are listed here. The format follows
   too long for a SQL Server column is refused with its length and the column's, instead of a message about the protocol.
 - **A statement that takes too long can be stopped** in the SQL view: **Stop** appears while it runs, on PostgreSQL, MySQL,
   MariaDB and SQL Server. Before, it went on, with one of the application's connections, even after the page was closed.
+  **Analyze** can be stopped too.
 
 ## [2.2.2] - 2026-12-20
 

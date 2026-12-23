@@ -5881,6 +5881,19 @@
     while (to > from && /\s/.test(text[to - 1])) to--;
     return { from, to };
   }
+  /** Show the Stop button while something runs that is named `runId`, until `over()`. */
+  function offerStop() {
+    const runId = uid(), stop = $("#sql-stop");
+    // most are done before a button could be clicked
+    const slow = S.caps.sqlStop ? setTimeout(() => stop.classList.remove("hidden"), 400) : null;
+    stop.disabled = false;
+    stop.onclick = async () => {
+      stop.disabled = true;
+      $("#sql-status").textContent = "Stopping…";
+      await call("raw-cancel", { runId }).catch(() => undefined);
+    };
+    return { runId, over: () => { clearTimeout(slow); stop.classList.add("hidden"); } };
+  }
   async function runSql({ atCursor = false, params = null } = {}) {
     if (!editor) return; // still loading
     if ($("#sql-run").disabled) return toast("Still running"); // Ctrl+Enter again would run it again
@@ -5908,15 +5921,7 @@
     $("#sql-results").classList.add("hidden");
     $("#sql-plan").classList.add("hidden");
     $("#sql-grid").classList.remove("hidden");
-    const runId = uid(), stop = $("#sql-stop");
-    // most are done before a button could be clicked
-    const slow = S.caps.sqlStop ? setTimeout(() => stop.classList.remove("hidden"), 400) : null;
-    stop.disabled = false;
-    stop.onclick = async () => {
-      stop.disabled = true;
-      $("#sql-status").textContent = "Stopping…";
-      await call("raw-cancel", { runId }).catch(() => undefined);
-    };
+    const { runId, over } = offerStop();
     try {
       const r = await call("raw", { sql, runId, ...(params ? { params } : {}) });
       const remember = () => {
@@ -5960,8 +5965,7 @@
       if (e.message === "Stopped") empty.replaceChildren("Stopped. The statement didn't finish.");
       else empty.replaceChildren(el("div", { class: "err-title" }, ico("err"), isMongo() ? "The command failed" : "The query failed"), el("pre", { class: "err-msg", text: e.message }));
     } finally {
-      clearTimeout(slow);
-      stop.classList.add("hidden");
+      over();
       $("#sql-run").disabled = false;
     }
   }
@@ -6136,8 +6140,9 @@
     buttons.forEach((b) => (b.disabled = true));
     $("#sql-status").textContent = analyze ? "Analyzing…" : "Explaining…";
     const box = $("#sql-plan");
+    const { runId, over } = analyze ? offerStop() : {}; // a plan alone takes no time
     try {
-      const { plans } = await call("sql-explain", { sql, analyze });
+      const { plans } = await call("sql-explain", { sql, analyze, runId });
       lastResult = null;
       $("#sql-export").disabled = true;
       $("#sql-export").title = "Explain has no rows to export";
@@ -6168,6 +6173,7 @@
       empty.classList.add("error");
       empty.replaceChildren(el("div", { class: "err-title" }, ico("err"), "Explain failed"), el("pre", { class: "err-msg", text: e.message }));
     } finally {
+      over?.();
       buttons.forEach((b) => (b.disabled = false));
     }
   }

@@ -5450,6 +5450,15 @@ test("a script is stopped while it runs, and its connection goes on for nobody",
     await stopped("three", [begin, "INSERT INTO studio_stop VALUES (3)", wait].join(go));
     assert.deepEqual(await own.query("SELECT id FROM studio_stop"), [{ id: 1 }]);
     assert.deepEqual((await run({ procedure: "raw-cancel", runId: "one" })).result, { cancelled: false });
+    if (DB !== "mssql") {
+      const started = Date.now();
+      const answer = run({ procedure: "sql-explain", analyze: true, sql: `${wait}; SELECT 1`, runId: "plan" });
+      await new Promise((r) => setTimeout(r, 600));
+      await run({ procedure: "raw-cancel", runId: "plan" });
+      const { plans } = (await answer).result;
+      assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
+      assert.deepEqual(plans.map((p) => [p.error, p.text, p.rows]), [["Stopped", null, null]]);
+    }
     assert.equal(Number((await run({ procedure: "raw", sql: "SELECT 1 AS n", runId: "one" })).result.rows[0].n), 1);
   } finally {
     await own.query("DROP TABLE IF EXISTS studio_stop");

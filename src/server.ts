@@ -280,7 +280,7 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       case "sql-schema":
         return adapter.sqlSchema();
       case "sql-explain":
-        return adapter.explainPlans(req.sql, req.analyze === true);
+        return stoppable(req.runId, 0, (signal) => adapter.explainPlans(req.sql, req.analyze === true, req.runId ? signal : undefined));
       case "table-ddl":
         if (adapter instanceof MongoStudioAdapter) throw new StudioError("CREATE TABLE is not available for MongoDB");
         return adapter.tableDdl(req.table);

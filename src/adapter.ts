@@ -3215,7 +3215,7 @@ export class TypeormStudioAdapter {
    * compiles it under SHOWPLAN_TEXT. With `analyze`, PostgreSQL, MySQL and MariaDB run it to
    * measure it, in a transaction that is rolled back.
    */
-  async explainPlans(sql: string, analyze: boolean): Promise<{ plans: SqlPlan[] }> {
+  async explainPlans(sql: string, analyze: boolean, signal?: AbortSignal): Promise<{ plans: SqlPlan[] }> {
     const support = this.explainSupport();
     if (!support) throw new StudioError(`Explain is not available for ${this.dataSource.options.type}`);
     if (analyze && support !== "analyze") throw new StudioError(`Explain can't analyze on ${this.dataSource.options.type}`);
@@ -3244,9 +3244,13 @@ export class TypeormStudioAdapter {
         }
         try {
           if (planner) plan.text = await planner.showPlan(text);
-          else Object.assign(plan, await this.explainOne(text, analyze));
+          else Object.assign(plan, await this.explainOne(text, analyze, signal));
         } catch (e) {
           plan.error = databaseMessage(e);
+        }
+        if (signal?.aborted) {
+          Object.assign(plan, { text: null, rows: null, note: null, error: signal.reason.message });
+          break;
         }
       }
     } finally {
@@ -3255,7 +3259,7 @@ export class TypeormStudioAdapter {
     return { plans };
   }
 
-  private async explainOne(text: string, analyze: boolean): Promise<Partial<Pick<SqlPlan, "text" | "rows" | "note">>> {
+  private async explainOne(text: string, analyze: boolean, signal?: AbortSignal): Promise<Partial<Pick<SqlPlan, "text" | "rows" | "note">>> {
     const t = this.dataSource.options.type;
     const runner = this.dataSource.createQueryRunner();
     const sqlite = /sqlite|sqljs/.test(t);
@@ -3263,9 +3267,14 @@ export class TypeormStudioAdapter {
       await runner.connect();
       if (!sqlite) await runner.startTransaction();
       try {
+        const cancel = signal && analyze ? await canceller(this.dataSource, runner) : null;
+        const run = (query: string) => {
+          if (signal?.aborted) throw signal.reason;
+          return runner.query(query).finally(whenStopped(signal, () => cancel?.(query))) as Promise<unknown>;
+        };
         if (sqlite) return { text: sqlitePlanTree((await runner.query(`EXPLAIN QUERY PLAN ${text}`)) as Record<string, unknown>[]), rows: null };
         if (/postgres|cockroach/.test(t)) {
-          const rows = (await runner.query(`EXPLAIN ${!analyze ? "" : /cockroach/.test(t) ? "ANALYZE " : "(ANALYZE, BUFFERS) "}${text}`)) as Record<string, unknown>[];
+          const rows = (await run(`EXPLAIN ${!analyze ? "" : /cockroach/.test(t) ? "ANALYZE " : "(ANALYZE, BUFFERS) "}${text}`)) as Record<string, unknown>[];
           return { text: rows.map((r) => String(Object.values(r)[0])).join("\n"), rows: null };
         }
         if (t === "oracle") {
@@ -3275,9 +3284,9 @@ export class TypeormStudioAdapter {
         }
         if (t === "mariadb") {
           // MariaDB has no tree format: its table, with the measured r_ columns when analyzed
-          return { text: null, rows: (await runner.query(`${analyze ? "ANALYZE" : "EXPLAIN"} ${text}`)) as Record<string, unknown>[] };
+          return { text: null, rows: (await run(`${analyze ? "ANALYZE" : "EXPLAIN"} ${text}`)) as Record<string, unknown>[] };
         }
-        const rows = (await runner.query(`EXPLAIN ${analyze ? "ANALYZE" : "FORMAT=TREE"} ${text}`).catch((e) => {
+        const rows = (await run(`EXPLAIN ${analyze ? "ANALYZE" : "FORMAT=TREE"} ${text}`).catch((e) => {
           // MySQL 5.7 knows neither, and 8.0 has them from 8.0.16 and 8.0.18 on. TiDB has no TREE
           if (!/Unknown EXPLAIN format|near 'ANALYZE\b|near "TREE\b/i.test(e.message)) throw e;
           return null;

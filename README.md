@@ -700,7 +700,7 @@ times without a zone are then in that zone, and otherwise in the server's.
 | `sql-schema` | none | `{ dialect, namespace }` |
 | `table-ddl` | `table` | `{ statements[], note }`: the CREATE TABLE (with indexes and foreign keys) or CREATE VIEW that TypeORM would run for the entity. Nothing is executed. SQL databases only. |
 | `sql-lint` | `sql` | `{ diagnostics[] }` |
-| `sql-explain` | `sql, analyze?` | `{ plans[{ statement, from, to, text, rows, note, error }] }` (at most 20 statements) |
+| `sql-explain` | `sql, analyze?, runId?` (`raw-cancel` stops an analysis) | `{ plans[{ statement, from, to, text, rows, note, error }] }` (at most 20 statements) |
 | `insights` | `since?, limit?, includeStudio?, reset?, sort?` (`total`, `avg`, `p95`, `max`, `count`, `rows`, `errors`, `lastSeen`) | `{ totalQueries, studioQueries, queries[] }` |
 | `schema-diff` | none | `{ inSync, up[], down[] }` |
 | `migrations` | none | `{ configured, migrations[] }` |

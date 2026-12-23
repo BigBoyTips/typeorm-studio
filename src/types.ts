@@ -431,6 +431,8 @@ export type StudioRequest = { timeZone?: string } & (
       procedure: "sql-explain";
       sql: string;
       analyze?: boolean;
+      /** As for `raw`: `raw-cancel` stops an analysis with it. */
+      runId?: string;
     }
   | { procedure: "insights"; since?: number; limit?: number; includeStudio?: boolean; reset?: boolean; sort?: InsightSort }
   | { procedure: "schema-diff" }
