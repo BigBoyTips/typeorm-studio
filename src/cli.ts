@@ -197,13 +197,13 @@ function newTypeScript(): string | undefined {
  * Lets Node load the TypeScript of an ES module project ("type": "module"), as `typeorm-ts-node-esm` and
  * `tsx` do: the loaders for `require` refuse it, and TypeORM reads such a project's entity globs with `import`.
  */
-function registerEsModules(): boolean {
+async function registerEsModules(): Promise<boolean> {
   try {
     Module.register(pathToFileURL(projectRequire.resolve("ts-node/esm")), pathToFileURL(process.cwd() + path.sep));
     return true;
   } catch {
     try {
-      (projectRequire("tsx/esm/api") as { register(): unknown }).register();
+      await import(pathToFileURL(projectRequire.resolve("tsx/esm")).href); // registers itself; register() of tsx/esm/api fails on Node 20 when it is required
       projectRequire("tsx/cjs");
       return (withTsx = true);
     } catch {
@@ -300,7 +300,7 @@ function noteInitialize(Source: typeof DataSource) {
 async function loadDataSource(file: string): Promise<DataSource> {
   const full = path.resolve(process.cwd(), file);
   if (/\.(c|m)?ts$/.test(full)) chooseCompiler();
-  const esm = isEsModule(full) && registerEsModules();
+  const esm = isEsModule(full) && (await registerEsModules());
   let hint = "";
   let tsNode = false;
   if (!esm && /\.(c|m)?ts$/.test(full)) {
