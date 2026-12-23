@@ -47,6 +47,8 @@ export interface StudioColumn {
   isMasked: boolean;
   /** The entity has a `transformer` for it: values are what that shows, whatever the column's type. */
   hasTransformer?: boolean;
+  /** The transformer shows a boolean, date or time as something else (yes, 31/01/2024), which is edited as text. */
+  shownAsText?: boolean;
   defaultValue: string | null;
   enumValues: string[];
   /** For the column that says which entity a row is (table inheritance): the entity of each value. */
@@ -55,11 +57,12 @@ export interface StudioColumn {
   /** Digits in all and after the point, where the entity says so: 4 and 2 for `decimal(4,2)`. */
   precision?: number;
   scale?: number;
-  /** Foreign key target when this column is a relation join column. */
+  /** Foreign key target when this column is a relation's join column, or has a key of its own (`@ForeignKey()`). */
   fk: {
     entity: string;
     column: string;
-    relation: string;
+    /** The relation it belongs to, if any. */
+    relation: string | null;
     /** Every column of the key, this one included, where it has more than one: they point to a row together. */
     key?: { column: string; references: string }[];
   } | null;
@@ -107,6 +110,8 @@ export interface StudioTable {
 export interface IntrospectResult {
   driver: string;
   database: string | null;
+  /** The same for as long as it is the same database on the same server: what the browser keeps settings by. */
+  connection: string;
   tables: StudioTable[];
   filterOperators: FilterOperator[];
 }
@@ -188,11 +193,23 @@ export interface QueryDetails {
    * search can page and re-sort without it.
    */
   count?: boolean;
+  /**
+   * The most milliseconds that the rows wait for the count, once they are there. If it takes longer, the count is
+   * dropped, and the reply says `counting: true` with a filteredRowCount of -1: ask for it with `rows: false`.
+   * Without effect in a search, and where the `lateCount` capability is false.
+   */
+  countWithin?: number;
+  /** `false`: only the count, and no rows. */
+  rows?: false;
+  /** Binary values of more bytes than this come as `{ $studioLarge: <bytes> }`, without their content (SQL databases). */
+  largeOver?: number;
 }
 
 export interface QueryResult {
   rows: Record<string, unknown>[];
   filteredRowCount: number;
+  /** The count took longer than `countWithin`. */
+  counting?: true;
   sql: string;
   durationMs: number;
 }
@@ -325,7 +342,9 @@ export interface DbObjectDetails extends DbObject {
 /** A table's indexes and constraints as the database has them (which may differ from the entities). */
 export interface TableStructure {
   primaryKey: string[];
-  indexes: { name: string; columns: string[]; unique: boolean; kind?: "fulltext" | "spatial"; where?: string }[];
+  /** `columns` in the order of the index, with the text of an expression such as `lower(name)`; `include`: those it only carries.
+   * `expireAfterSeconds`: of a TTL index of MongoDB, which deletes documents that old. */
+  indexes: { name: string; columns: string[]; include?: string[]; unique: boolean; kind?: "fulltext" | "spatial"; where?: string; expireAfterSeconds?: number }[];
   uniques: { name: string; columns: string[] }[];
   checks: { name: string; expression: string }[];
   /** PostgreSQL EXCLUDE constraints. */
@@ -353,6 +372,8 @@ export interface ColumnStats {
   max?: unknown;
   /** The most common values, most frequent first (at most 10); left out for JSON and binary columns. */
   top: { value: unknown; count: number }[];
+  /** `distinct` and `top` are left out because they took too long. */
+  partial?: true;
 }
 
 /** What each part means: see the `insert`, `update` and `delete` requests. */
@@ -362,6 +383,8 @@ export interface SaveDetails {
   updates?: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[];
   deletes?: Record<string, unknown>[];
   asLoaded?: boolean;
+  /** As for `query`, in the rows of the reply. */
+  largeOver?: number;
 }
 
 /** `timeZone`: the zone that days (`2026-01-31`, `today`) and times without a zone are in, such as "Asia/Tokyo". Else the server's. */
@@ -371,6 +394,7 @@ export type StudioRequest = { timeZone?: string } & (
   | { procedure: "rows-sql"; table: string; rows: Record<string, unknown>[] }
   | ({ procedure: "query" } & QueryDetails)
   | ({ procedure: "view-sql" } & QueryDetails)
+  /** Rows as they are stored: a moment with its microseconds, and a time zone or coordinate system that "query" leaves out. */
   | ({ procedure: "export"; limit?: number } & Omit<QueryDetails, "pageIndex" | "pageSize" | "offset">)
   | {
       procedure: "insert";
@@ -402,11 +426,19 @@ export type StudioRequest = { timeZone?: string } & (
       asLoaded?: boolean;
     }
   | ({
-      /** New rows, edits and deletions of one entity, stored together or not at all. They run in this order. */
+      /**
+       * New rows, edits and deletions of one entity, stored together or not at all. They run in this order.
+       * The reply's `former`, where there is one, has what the changed columns of each edit held before, with
+       * the digits after the milliseconds, and the offset of a `datetimeoffset`, that a row doesn't show:
+       * 2026-01-05T10:11:12.123456Z. A geometry has its coordinate system in front where that isn't the
+       * column's: SRID=4326;POINT(1 2), which can be sent too.
+       */
       procedure: "save";
       table: string;
     } & SaveDetails)
-  | { procedure: "raw"; sql: string; params?: Record<string, unknown> }
+  /** `runId`: a name of the caller's choice, with which `raw-cancel` can stop it while it runs. */
+  | { procedure: "raw"; sql: string; params?: Record<string, unknown>; runId?: string }
+  | { procedure: "raw-cancel"; runId: string }
   | { procedure: "sql-schema" }
   | { procedure: "table-ddl"; table: string }
   | { procedure: "sql-lint"; sql: string }
@@ -415,6 +447,8 @@ export type StudioRequest = { timeZone?: string } & (
       procedure: "sql-explain";
       sql: string;
       analyze?: boolean;
+      /** As for `raw`: `raw-cancel` stops an analysis with it. */
+      runId?: string;
     }
   | { procedure: "insights"; since?: number; limit?: number; includeStudio?: boolean; reset?: boolean; sort?: InsightSort }
   | { procedure: "schema-diff" }
@@ -462,9 +496,12 @@ export interface StudioQueryLogEntry {
   error: string | null;
 }
 
+/** Which of the rows that were sent to be saved an error is about. */
+export type SentRow = { in: "rows" | "updates"; index: number };
+
 export type StudioResponse<T = unknown> =
   | { ok: true; result: T; queries?: StudioQueryLogEntry[] }
-  | { ok: false; error: { name: string; message: string; query?: string }; queries?: StudioQueryLogEntry[] };
+  | { ok: false; error: { name: string; message: string; query?: string; at?: SentRow }; queries?: StudioQueryLogEntry[] };
 
 /** One statement's outcome in a `raw` script. SQL Server gives result sets, not statements: no text or offsets. */
 export interface RawStatementResult {
@@ -477,6 +514,8 @@ export interface RawStatementResult {
   rows: Record<string, unknown>[];
   /** Rows returned, or rows affected for a statement that returns none. */
   rowCount: number;
+  /** There are more than 100,000 rows, or more than fit in memory: `rows` has the first ones, and `rowCount` counts all. */
+  truncated?: true;
   durationMs: number;
   error: string | null;
 }
@@ -486,6 +525,7 @@ export interface RawResult {
   columns: string[];
   rows: Record<string, unknown>[];
   rowCount: number;
+  truncated?: true;
   durationMs: number;
   /** Every statement that ran, in order, up to and including one that failed. */
   results: RawStatementResult[];
