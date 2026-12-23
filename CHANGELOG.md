@@ -721,6 +721,9 @@ All notable changes to this project are listed here. The format follows
 - **Very long values don't freeze the page.** The grid and the results of the SQL view hold the first 1,000 characters of a value,
   the row preview the first 50,000 with a button for the rest. Copying, editing and exporting take the whole value, as before.
 - **The first rows don't wait for the comparison with the database**, which takes seconds with very many entities.
+- **A statement in the SQL view that gives millions of rows no longer ends the process.** `SELECT * FROM` a very large table filled
+  the memory, and an application with Studio in it went down with it. Studio keeps the first 100,000 rows of a statement
+  now, and says how many there were (PostgreSQL, MySQL and MariaDB through `mysql2`, SQL Server, SQLite).
 
 ## [2.2.2] - 2026-12-20
 

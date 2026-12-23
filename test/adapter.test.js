@@ -5588,3 +5588,20 @@ test("column statistics: what one pass gives, when the distinct values take too 
   slow = 2;
   await assert.rejects(adapter.columnStats({ table: "Book", column: "pages" }), /^StudioError: Reading this column took longer than 5s/);
 });
+
+test("a statement with very many rows: the first 100,000 are kept, and all are counted", async () => {
+  const n = 100_005;
+  const digits = "(SELECT 0 AS d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
+  const at = "a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 10000 * f.d + 100000 * g.d";
+  const many = `SELECT ${at} AS i, 'x' AS i FROM ${digits} a, ${digits} b, ${digits} c, ${digits} e, ${digits} f, ${digits} g WHERE ${at} < ${n}`;
+  const { rows, columns, rowCount, truncated } = await call({ procedure: "raw", sql: many });
+  assert.deepEqual([rows.length, rowCount, truncated, columns], [100_000, n, true, ["i", "i (2)"]]);
+  assert.equal(rows[99_999]["i (2)"], "x");
+  // in a script, and what comes after it; a result of exactly that many is whole
+  const script = await call({ procedure: "raw", sql: `${many};\nSELECT 7 AS z;\n${many.replace(`< ${n}`, "< 100000")}` });
+  assert.deepEqual(script.results.map((r) => [r.rows.length, r.rowCount, r.truncated]), [[100_000, n, true], [1, 1, undefined], [100_000, 100_000, undefined]]);
+  if (DB === "postgres") {
+    const bound = await call({ procedure: "raw", sql: "SELECT i FROM generate_series(1, :n::int) AS i", params: { n } });
+    assert.deepEqual([bound.rows.length, bound.rowCount, bound.truncated], [100_000, n, true]);
+  }
+});

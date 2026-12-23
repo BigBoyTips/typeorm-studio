@@ -510,6 +510,8 @@ export interface RawStatementResult {
   rows: Record<string, unknown>[];
   /** Rows returned, or rows affected for a statement that returns none. */
   rowCount: number;
+  /** There are more than 100,000 rows: `rows` has the first ones, and `rowCount` counts all. */
+  truncated?: true;
   durationMs: number;
   error: string | null;
 }
@@ -519,6 +521,7 @@ export interface RawResult {
   columns: string[];
   rows: Record<string, unknown>[];
   rowCount: number;
+  truncated?: true;
   durationMs: number;
   /** Every statement that ran, in order, up to and including one that failed. */
   results: RawStatementResult[];

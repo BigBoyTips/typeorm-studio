@@ -556,6 +556,8 @@
   const revealed = new Set();
   const maskKey = (c) => `${S.table}.${c.name}`;
   const masked = (c, v) => !!c?.isMasked && v !== null && v !== undefined && !revealed.has(maskKey(c));
+  /** How many rows a statement gave. Of very many, the server sends the first ones only. */
+  const rowsOf = (r) => (r.truncated ? `the first ${r.rows.length.toLocaleString()} of ${r.rowCount.toLocaleString()} rows` : plural(r.rows.length, "row"));
   /** `text`, or dots when the value is masked: for menus, dialogs and lists that name a value. */
   const maskedText = (c, v, text) => (masked(c, v) ? MASK : text);
   function toggleReveal(c) {
@@ -6005,7 +6007,7 @@
       lastCols = r.columns || null;
       sqlSort = null;
       renderSqlGrid();
-      $("#sql-status").textContent = `${r.rows.length ? plural(r.rows.length, "row") + (r.rows.length > 5000 ? " (showing 5,000)" : "") : "Done" + (r.rowCount ? ` · ${r.rowCount} affected` : "")} · ${r.durationMs} ms${scope}${params ? ` · ${plural(Object.keys(params).length, "parameter")}` : ""}`;
+      $("#sql-status").textContent = `${r.rows.length ? rowsOf(r) + (r.rows.length > 5000 ? " (showing 5,000)" : "") : "Done" + (r.rowCount ? ` · ${r.rowCount} affected` : "")} · ${r.durationMs} ms${scope}${params ? ` · ${plural(Object.keys(params).length, "parameter")}` : ""}`;
       $("#sql-export").disabled = !r.rows.length;
       $("#sql-export").title = r.rows.length ? "" : "The last statement returned no rows";
       const empty = $("#sql-empty");
@@ -6175,7 +6177,7 @@
     $("#sql-empty").classList.add("hidden");
     box.replaceChildren(...r.results.map((x, i) => {
       const cols = columnsOf(x.rows, x.columns);
-      const count = x.error ? "failed" : x.rows.length ? plural(x.rows.length, "row") + (x.rows.length > shown ? ` (showing ${shown.toLocaleString()})` : "") : x.rowCount ? `${plural(x.rowCount, "row")} affected` : "done";
+      const count = x.error ? "failed" : x.rows.length ? rowsOf(x) + (x.rows.length > shown ? ` (showing ${shown.toLocaleString()})` : "") : x.rowCount ? `${plural(x.rowCount, "row")} affected` : "done";
       return el("section", { class: "sql-result-item" + (x.error ? " failed" : "") },
         el("div", { class: "sql-plan-head" },
           el("span", { class: "muted", text: `${i + 1}.` }),

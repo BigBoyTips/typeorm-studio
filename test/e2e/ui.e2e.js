@@ -4278,6 +4278,22 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("a statement with very many rows: the status says that they are the first ones", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.goto(`${BASE}#view=sql`);
+      await tab.click(".cm-content");
+      await tab.keyboard.press("ControlOrMeta+a");
+      await tab.keyboard.insertText("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 100005) SELECT n FROM c");
+      await tab.click("#sql-run");
+      await tab.waitForSelector("#sql-grid tbody tr");
+      const status = await tab.textContent("#sql-status");
+      assert(status.startsWith("the first 100,000 of 100,005 rows (showing 5,000)"), status);
+    } finally {
+      await tab.close();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

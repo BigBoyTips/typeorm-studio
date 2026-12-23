@@ -7,7 +7,28 @@ export interface RawTable {
   rows: Record<string, unknown>[];
   /** Rows returned, or rows changed by a statement that returns none. */
   rowCount: number;
+  /** There were more rows than RAW_MAX_ROWS. */
+  truncated?: true;
 }
+
+/**
+ * The most rows of a statement that are kept. `SELECT *` from a table of millions would fill the memory of this
+ * process, and end it: the application too, where Studio is a part of it. The statement still runs to its end.
+ */
+export const RAW_MAX_ROWS = 100_000;
+
+/** A list for a driver to fill, which lets go of what is more than that. */
+function capped(list: unknown[]): unknown[] {
+  let more = 0;
+  Object.defineProperties(list, {
+    push: { value: (...rows: unknown[]) => { for (const r of rows) list.length < RAW_MAX_ROWS ? (list[list.length] = r) : more++; return list.length; } },
+    more: { get: () => more },
+  });
+  return list;
+}
+/** Says of a table how many rows there were. */
+const outOf = (table: RawTable, total: number): RawTable => (total > table.rows.length ? { ...table, rowCount: total, truncated: true } : table);
+const moreOf = (list: unknown) => (list as { more?: number }).more ?? 0;
 
 type Read = (value: unknown) => unknown;
 
@@ -79,6 +100,10 @@ const MYSQL_DATE = new Set([10, 14]);
 const MYSQL_MOMENT = new Set([7, 12]);
 
 type Field = { name: string; dataTypeID?: number; columnType?: number; type?: number };
+type PgQuery = {
+  new (config: object, values: undefined, done: (e: unknown, r: unknown) => void): { handleDataRow(this: { _result?: { rows?: unknown[] } }, row: unknown): void };
+  prototype?: { handleDataRow?: unknown };
+};
 type PgResult = { fields?: Field[]; rows?: unknown[]; rowCount?: number | null; affectedRows?: number };
 
 /**
@@ -127,12 +152,31 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
       if (mysql && !("execute" in conn)) Object.assign(arrays, { typeCast: collect(cells, conn) });
       const sent = plain ? q : arrays;
       const done = rest[rest.length - 1];
+      const Query = (conn.constructor as { Query?: PgQuery }).Query;
+      if (pg && !plain && Query?.prototype?.handleDataRow) {
+        const send = (answer: (e: unknown, r: unknown) => void) => {
+          const query = new Query({ ...arrays, ...(Array.isArray(rest[0]) ? { values: rest[0] } : {}) }, undefined, (e, r) => answer(e, (rows = r)));
+          const keep = query.handleDataRow;
+          query.handleDataRow = function (row) {
+            if ((this._result?.rows?.length ?? 0) < RAW_MAX_ROWS) keep.call(this, row);
+          };
+          return original.call(this, query);
+        };
+        if (typeof done === "function") return send(done as (e: unknown, r: unknown) => void); // TypeORM's way with CockroachDB
+        return new Promise((resolve, reject) => send((e, r) => (e ? reject(e) : resolve(r))));
+      }
       if (typeof done === "function") {
         rest[rest.length - 1] = (err: unknown, r: unknown, f: unknown) => {
           [rows, fields] = [r, f];
           (done as (...a: unknown[]) => void)(err, r, f);
         };
-        return original.call(this, sent, ...rest);
+        const command = original.call(this, sent, ...rest);
+        // where mysql2 puts the rows of the result that it reads
+        if (command && typeof command === "object" && "_currentRows" in command) {
+          let list = command._currentRows;
+          Object.defineProperty(command, "_currentRows", { get: () => list, set: (to) => (list = Array.isArray(to) ? capped(to) : to) });
+        }
+        return command;
       }
       const answer = original.call(this, sent, ...rest);
       if (answer && typeof (answer as Promise<unknown>).then === "function") return (answer as Promise<unknown>).then((r) => (rows = r));
@@ -159,7 +203,8 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
         if (!Array.isArray(f) || !Array.isArray(list)) return [];
         if (cells.length) list = list.map(() => cells.splice(0, f.length));
         if ((list as unknown[]).length && !Array.isArray((list as unknown[])[0])) return [objectRows(list, undefined)];
-        return [tableOf(f.map((x) => x.name), list as unknown[][], f.map((x) => readOf(x.columnType ?? x.type ?? -1)))];
+        const table = tableOf(f.map((x) => x.name), list as unknown[][], f.map((x) => readOf(x.columnType ?? x.type ?? -1)));
+        return [outOf(table, table.rows.length + moreOf(list))];
       });
       if (tables.length) return tables;
     }
@@ -176,6 +221,7 @@ function pgTable(r: PgResult): RawTable {
   // rows as objects, of a driver in the place of node-postgres: of equal names only the last is there
   const rows = (r.rows ?? []).map((row) => (Array.isArray(row) ? row : fields.map((f) => (row as Record<string, unknown>)[f.name])));
   const table = tableOf(fields.map((f) => f.name), rows, fields.map((f) => PG_READS.get(f.dataTypeID)));
+  if (table.rows.length === RAW_MAX_ROWS) return outOf(table, changed);
   return fields.length ? { ...table, rowCount: table.rows.length || changed } : { ...table, rows: [], rowCount: changed };
 }
 
@@ -194,7 +240,7 @@ async function readSqljs(runner: QueryRunner, conn: Sqljs, text: string, values:
   const own = Object.getOwnPropertyDescriptor(conn, "prepare");
   const original = conn.prepare;
   let names: string[] = [];
-  const rows: unknown[][] = [];
+  const rows = capped([]) as unknown[][];
   conn.prepare = function (sql: string) {
     const stmt = original.call(this, sql);
     if (sql !== text) return stmt;
@@ -212,7 +258,7 @@ async function readSqljs(runner: QueryRunner, conn: Sqljs, text: string, values:
     if (own) Object.defineProperty(conn, "prepare", own);
     else delete (conn as Partial<Sqljs>).prepare;
   }
-  return names.length ? tableOf(names, rows, names.map(() => safeInteger)) : { columns: [], rows: [], rowCount: result.affected ?? 0 };
+  return names.length ? outOf(tableOf(names, rows, names.map(() => safeInteger)), rows.length + moreOf(rows)) : { columns: [], rows: [], rowCount: result.affected ?? 0 };
 }
 
 /** Integers past 2^53 would be rounded, so they are read as bigint; the others are numbers. */
@@ -223,7 +269,7 @@ interface SqliteStatement {
   columns(): { name: string }[];
   raw(on: boolean): SqliteStatement;
   safeIntegers?(on: boolean): SqliteStatement;
-  all(...values: unknown[]): unknown[];
+  iterate(...values: unknown[]): Iterable<unknown>;
   run(...values: unknown[]): { changes: number };
 }
 
@@ -238,7 +284,9 @@ function readSqlite(ds: DataSource, runner: QueryRunner, prepare: (sql: string) 
       const names = stmt.columns().map((c) => c.name);
       stmt = stmt.raw(true);
       if (stmt.safeIntegers) stmt = stmt.safeIntegers(true);
-      table = tableOf(names, stmt.all(...values) as unknown[][], names.map(() => safeInteger));
+      const rows = capped([]);
+      for (const row of stmt.iterate(...values)) rows.push(row);
+      table = outOf(tableOf(names, rows as unknown[][], names.map(() => safeInteger)), rows.length + moreOf(rows));
     } else table = { columns: [], rows: [], rowCount: stmt.run(...values).changes };
     logStudioOperation(text, performance.now() - started, null);
     return table;
@@ -255,6 +303,25 @@ export type MssqlRecordset = unknown[] & { columns?: MssqlColumn[] | Record<stri
 
 /** SQL Server has no date without a time either, nor a time without a date. */
 export function mssqlTable(set: MssqlRecordset, ds: DataSource): RawTable {
+  return outOf(mssqlRows(set, ds), set.length + moreOf(set));
+}
+
+/** The results of a request, read row by row, and the error as it comes when it is read at once. */
+export function mssqlSets(given: object) {
+  const request = given as { stream?: boolean; on(event: string, listener: (x: never) => void): unknown };
+  const sets: MssqlRecordset[] = [], errors: Error[] = [];
+  request.stream = true;
+  request.on("recordset", (columns: MssqlRecordset["columns"]) => sets.push(Object.assign(capped([]), { columns })));
+  request.on("row", (row: unknown) => sets[sets.length - 1].push(row));
+  request.on("error", (e: Error) => errors.push(e));
+  return () => {
+    const last = errors.pop();
+    if (last) throw Object.assign(last, { precedingErrors: errors });
+    return sets;
+  };
+}
+
+function mssqlRows(set: MssqlRecordset, ds: DataSource): RawTable {
   if (!Array.isArray(set.columns)) return objectRows([...set], undefined);
   // TypeORM sets this to false unless the options say true
   const utc = (ds.options as { options?: { useUTC?: boolean } }).options?.useUTC === true;

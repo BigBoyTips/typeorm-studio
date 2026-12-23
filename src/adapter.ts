@@ -31,7 +31,7 @@ import { type CapturedQuery, logStudioOperation, studioContext } from "./insight
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
 import { EntityIds } from "./entity-id";
 import { endSession, isOnlyConnection, oracleSession, mssqlSession } from "./session";
-import { dateOnly, intervalText, mssqlTable, mysqlMoment, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
+import { dateOnly, intervalText, mssqlSets, mssqlTable, mysqlMoment, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
 import { isPlain, jsonFor, shownFor, readTransformed, readsBack, takes } from "./transformed";
@@ -3004,6 +3004,7 @@ export class TypeormStudioAdapter {
       columns: last.columns,
       rows: last.rows,
       rowCount: last.rowCount,
+      truncated: last.truncated,
       durationMs: Date.now() - started,
       results,
       error: failed ? failed.error : null,
@@ -3036,11 +3037,12 @@ export class TypeormStudioAdapter {
           const [text, values] = params ? bindNamedParameters(b.text, params, "mssql") : [b.text, []];
           values.forEach((v, i) => request.input(String(i), v)); // @0, @1, …
           if (signal?.aborted) throw signal.reason;
+          const read = mssqlSets(request);
           const done = whenStopped(signal, () => request.cancel());
           const r = await (values.length ? request.query(text) : request.batch(text)).finally(done);
+          const sets = read();
           const durationMs = Date.now() - t0;
           logStudioOperation(b.text, durationMs, null);
-          const sets = r.recordsets ?? [];
           if (sets.length) for (const set of sets) results.push({ ...base, ...mssqlTable(set, this.dataSource), durationMs, error: null });
           else results.push({ ...base, columns: [], rows: [], rowCount: (r.rowsAffected ?? []).reduce((n, x) => n + x, 0), durationMs, error: null });
         } catch (e) {
@@ -3057,7 +3059,7 @@ export class TypeormStudioAdapter {
       await session.close();
     }
     const last = results[results.length - 1];
-    return { columns: last.columns, rows: last.rows, rowCount: last.rowCount, durationMs: Date.now() - started, results, error: last.error, note };
+    return { columns: last.columns, rows: last.rows, rowCount: last.rowCount, truncated: last.truncated, durationMs: Date.now() - started, results, error: last.error, note };
   }
 
   /**

@@ -692,7 +692,7 @@ times without a zone are then in that zone, and otherwise in the server's.
 | `delete` | `table, rows[] (pk), asLoaded?` | `{ affected }`. With `asLoaded: true`, `rows` hold the values as loaded, and nothing is deleted if one of them changed since (`EditConflict`). |
 | `save` | `table, rows[]?, existing?, updates[]?, deletes[]?, asLoaded?` | `{ inserted[], updated[], affected }`. New rows, edits and deletions (as in the three requests above) in one transaction, in this order: if one fails, nothing is saved. |
 | `rows-sql` | `table, rows[] (pk)` | `{ sql, rows }`: `INSERT` statements in the database's dialect (SQL databases only, at most 1,000 rows) |
-| `raw` | `sql`, `params?` (values for `:name` placeholders, bound by the driver), `runId?` (any text, with which `raw-cancel` can stop it) | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, durationMs, error }], error, note }` (`rows` and `rowCount` are the last statement's) |
+| `raw` | `sql`, `params?` (values for `:name` placeholders, bound by the driver), `runId?` (any text, with which `raw-cancel` can stop it) | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, truncated?, durationMs, error }], error, note }` (at most the first 100,000 rows of a statement, then `truncated` is `true`; `rows` and `rowCount` are the last statement's) |
 | `raw-cancel` | `runId` | `{ cancelled }`. On PostgreSQL, MySQL, MariaDB and SQL Server the statement that runs is cancelled, elsewhere the ones after it don't run |
 | `count` | `tables?` | `{ [entity]: number }` |
 | `table-structure` | `table` | `{ primaryKey[], indexes[], uniques[], checks[], exclusions[], note? }`: read from the database catalog (MongoDB: the collection's indexes) |
