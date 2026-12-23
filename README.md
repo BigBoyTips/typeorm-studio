@@ -42,7 +42,8 @@ logo are this project's own.
 Oracle (23ai, through `oracledb`) and CockroachDB (24.3 and 26.4) work too, without the
 Objects view, and so does SQLite through `sqlite3`, though its SQL results show
 only one of several columns with the same name. These were checked by hand. In
-Oracle's scripts, a line with only `/` ends a PL/SQL block. Other databases TypeORM supports may work, but are untested.
+Oracle's scripts, a line with only `/` ends a PL/SQL block. TiDB works
+through the MySQL driver. Other databases TypeORM supports may work, but are untested.
 
 PostgreSQL may be behind PgBouncer, also in transaction mode. The page is
 checked in Firefox and in the engines of Chrome, Edge and Safari.

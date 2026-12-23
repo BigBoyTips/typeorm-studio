@@ -3245,10 +3245,12 @@ export class TypeormStudioAdapter {
           return { text: null, rows: (await runner.query(`${analyze ? "ANALYZE" : "EXPLAIN"} ${text}`)) as Record<string, unknown>[] };
         }
         const rows = (await runner.query(`EXPLAIN ${analyze ? "ANALYZE" : "FORMAT=TREE"} ${text}`).catch((e) => {
-          // MySQL 5.7 knows neither, and 8.0 has them from 8.0.16 and 8.0.18 on
-          if (!/Unknown EXPLAIN format|near 'ANALYZE\b/i.test(e.message)) throw e;
+          // MySQL 5.7 knows neither, and 8.0 has them from 8.0.16 and 8.0.18 on. TiDB has no TREE
+          if (!/Unknown EXPLAIN format|near 'ANALYZE\b|near "TREE\b/i.test(e.message)) throw e;
           return null;
         })) as Record<string, unknown>[] | null;
+        // TiDB draws its tree in the first column of a table
+        if (rows?.length && Object.keys(rows[0]).length > 1) return { text: null, rows };
         const tree = rows?.map((r) => String(Object.values(r)[0])).join("\n");
         // MySQL can't draw (or analyze) single-table UPDATE and DELETE as a tree: its table instead
         if (tree !== undefined && !/not executable by iterator executor/.test(tree)) return { text: tree, rows: null };

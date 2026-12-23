@@ -690,6 +690,8 @@ All notable changes to this project are listed here. The format follows
 - **TypeScript 7:** the CLI said that `ts-node` isn't installed, as `ts-node` can't compile with that version. It works now
   when Microsoft's `@typescript/typescript6` is there too, and else the message says what to install. With `tsx`, a column
   without a type of its own is told so, instead of the advice to set `emitDecoratorMetadata`, which `tsx` ignores.
+- **TiDB:** Explain works; it failed with a syntax error. Analyze shows all that the database measured, not only the names of
+  the steps.
 
 ## [2.2.2] - 2026-12-20
 

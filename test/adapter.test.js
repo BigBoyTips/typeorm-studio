@@ -5119,6 +5119,31 @@ test("sql-explain shows a table where MySQL has no tree, and no ANALYZE", { skip
   }
 });
 
+test("sql-explain shows TiDB's table, which draws the tree in its first column", { skip: DB !== "mysql" }, async () => {
+  const createQueryRunner = ds.createQueryRunner;
+  const steps = [{ id: "Update_5", estRows: "N/A", task: "root" }, { id: "└─SelectLock_7", estRows: "10.00", task: "root" }];
+  ds.createQueryRunner = function (...args) {
+    const runner = createQueryRunner.apply(this, args);
+    const query = runner.query;
+    runner.query = function (sql, ...rest) {
+      if (/^EXPLAIN FORMAT=TREE/.test(sql)) return Promise.reject(new Error(`You have an error in your SQL syntax; check the manual that corresponds to your TiDB version for the right syntax to use line 1 column 19 near "${sql.slice(15)}" `));
+      if (/^EXPLAIN ANALYZE/.test(sql)) return Promise.resolve(steps.map((s) => ({ ...s, actRows: "2" })));
+      if (/^EXPLAIN /.test(sql)) return Promise.resolve(steps);
+      return query.call(this, sql, ...rest);
+    };
+    return runner;
+  };
+  try {
+    const plan = async (analyze) => (await call({ procedure: "sql-explain", sql: "UPDATE book SET title = 'x'", analyze })).plans[0];
+    const { text, rows, note, error } = await plan(false);
+    assert.deepEqual([text, rows, note, error], [null, steps, null, null]);
+    const measured = await plan(true);
+    assert.deepEqual([measured.text, measured.rows[1].actRows, measured.note, measured.error], [null, "2", null, null]);
+  } finally {
+    ds.createQueryRunner = createQueryRunner;
+  }
+});
+
 test("CockroachDB: only a script that leaves a transaction open is said to", async () => {
   const { TypeormStudioAdapter } = require("../dist");
   const adapter = Object.assign(Object.create(TypeormStudioAdapter.prototype), { dataSource: { options: { type: "cockroachdb" } } });

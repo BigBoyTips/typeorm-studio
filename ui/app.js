@@ -6138,7 +6138,7 @@
         p.text !== null ? el("pre", { class: "sql-plan-text", text: p.text }) : null,
         p.rows ? (() => {
           const cols = [...new Set(p.rows.flatMap((x) => Object.keys(x)))];
-          return el("div", { class: "sql-plan-rows" }, el("table", { class: "plain-grid" },
+          return el("div", { class: "sql-plan-rows" }, el("table", { class: "plain-grid sql-plan-table" },
             el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c })))),
             el("tbody", {}, p.rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c]))))))));
         })() : null)));
