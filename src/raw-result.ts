@@ -26,6 +26,29 @@ function capped(list: unknown[]): unknown[] {
   });
   return list;
 }
+/** The same for a command of mysql2, which puts the rows of the result that it reads there. */
+function capCommand<T>(command: T): T {
+  if (command && typeof command === "object" && "_currentRows" in command) {
+    let list = command._currentRows;
+    Object.defineProperty(command, "_currentRows", { get: () => list, set: (to) => (list = Array.isArray(to) ? capped(to) : to) });
+  }
+  return command;
+}
+/** `runner.query()` on MySQL, for a CALL that may give very many rows. */
+export async function callCapped(runner: QueryRunner, text: string, values: unknown[]): Promise<unknown> {
+  const conn = (await runner.connect()) as { query: (...args: unknown[]) => unknown };
+  const own = Object.getOwnPropertyDescriptor(conn, "query");
+  const original = conn.query;
+  conn.query = function (this: unknown, ...args: unknown[]) {
+    return capCommand(original.apply(this, args));
+  };
+  try {
+    return await runner.query(text, values);
+  } finally {
+    if (own) Object.defineProperty(conn, "query", own);
+    else delete (conn as { query?: unknown }).query;
+  }
+}
 /** Says of a table how many rows there were. */
 const outOf = (table: RawTable, total: number): RawTable => (total > table.rows.length ? { ...table, rowCount: total, truncated: true } : table);
 const moreOf = (list: unknown) => (list as { more?: number }).more ?? 0;
@@ -170,13 +193,7 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
           [rows, fields] = [r, f];
           (done as (...a: unknown[]) => void)(err, r, f);
         };
-        const command = original.call(this, sent, ...rest);
-        // where mysql2 puts the rows of the result that it reads
-        if (command && typeof command === "object" && "_currentRows" in command) {
-          let list = command._currentRows;
-          Object.defineProperty(command, "_currentRows", { get: () => list, set: (to) => (list = Array.isArray(to) ? capped(to) : to) });
-        }
-        return command;
+        return capCommand(original.call(this, sent, ...rest));
       }
       const answer = original.call(this, sent, ...rest);
       if (answer && typeof (answer as Promise<unknown>).then === "function") return (answer as Promise<unknown>).then((r) => (rows = r));

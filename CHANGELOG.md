@@ -724,6 +724,7 @@ All notable changes to this project are listed here. The format follows
 - **A statement in the SQL view that gives millions of rows no longer ends the process.** `SELECT * FROM` a very large table filled
   the memory, and an application with Studio in it went down with it. Studio keeps the first 100,000 rows of a statement
   now, and says how many there were (PostgreSQL, MySQL and MariaDB through `mysql2`, SQL Server, SQLite).
+  The same goes for a procedure that is run in the Objects view on MySQL and SQL Server.
 
 ## [2.2.2] - 2026-12-20
 

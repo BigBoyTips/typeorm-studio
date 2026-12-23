@@ -5605,3 +5605,32 @@ test("a statement with very many rows: the first 100,000 are kept, and all are c
     assert.deepEqual([bound.rows.length, bound.rowCount, bound.truncated], [100_000, n, true]);
   }
 });
+
+test("a procedure that gives very many rows: not all of them are held, and its other results are there", { skip: !["mysql", "mariadb", "mssql"].includes(DB) }, async () => {
+  const { callCapped } = require("../dist/raw-result");
+  const n = 100_005;
+  const digits = "(SELECT 0 AS d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
+  const at = "a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 10000 * f.d + 100000 * g.d";
+  const many = `SELECT ${at} AS i FROM ${digits} a, ${digits} b, ${digits} c, ${digits} e, ${digits} f, ${digits} g WHERE ${at} < ${n}`;
+  const drop = "DROP PROCEDURE IF EXISTS studio_many_rows";
+  await ds.query(drop);
+  try {
+    if (DB === "mssql") await ds.query(`CREATE PROCEDURE studio_many_rows @x int OUTPUT AS BEGIN ${many}; SELECT 7 AS z; SET @x = 8 END`);
+    else await ds.query(`CREATE PROCEDURE studio_many_rows(OUT x int) BEGIN ${many}; SELECT 7 AS z; SET x = 8; END`);
+    const { objects } = await call({ procedure: "db-objects" });
+    const { id, type } = objects.find((o) => /studio_many_rows/.test(o.name));
+    const r = await call({ procedure: "db-object-run", type, id, args: [{ value: "1" }] });
+    assert.deepEqual([r.sets.map((s) => s.length), r.truncated, Number(r.sets[1][0].z)], [[1000, 1], [true, false], 7]);
+    assert.deepEqual(r.out.map((o) => Number(o.value)), [8]);
+    if (DB === "mssql") return;
+    const runner = ds.createQueryRunner();
+    try {
+      assert.deepEqual((await callCapped(runner, "CALL studio_many_rows(@x)", [])).slice(0, 2).map((s) => s.length), [100_000, 1]);
+      assert.equal((await runner.query(many)).length, n, "the application's own queries are left alone");
+    } finally {
+      await runner.release();
+    }
+  } finally {
+    await ds.query(drop);
+  }
+});
