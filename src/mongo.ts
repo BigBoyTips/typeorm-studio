@@ -2,6 +2,7 @@ import type { DataSource, EntityMetadata, ObjectLiteral } from "typeorm";
 import type { ColumnMetadata } from "./adapter";
 import {
   describeKey,
+  enumTexts,
   EditConflict,
   FILTER_OPERATORS,
   parseBoolean,
@@ -240,7 +241,7 @@ export class MongoStudioAdapter {
       isUpdatable: c.isUpdate,
       isMasked: !c.isSelect,
       defaultValue: stringifyDefault(c.default),
-      enumValues: (c.enum ?? []).map(String),
+      enumValues: enumTexts(c),
       length: c.length ? String(c.length) : null,
       comment: c.comment || null,
       fk: null,

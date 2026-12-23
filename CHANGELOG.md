@@ -606,6 +606,8 @@ All notable changes to this project are listed here. The format follows
   What a transformer shows for a number or a date (`usr_12`, `high`) can be searched for.
 - **Booleans, dates and times that a transformer shows as text** (`yes`, `31/01/2024`) are shown and edited as that text. A
   `no` was shown as `true`, and picking `true` for it stored false. An enum offers the names its transformer shows.
+- **An enum that lists `null`** among its values no longer offers the word "null": the database refused it or, on SQLite,
+  stored the word. Set NULL is there for that.
 
 ## [2.2.2] - 2026-12-20
 

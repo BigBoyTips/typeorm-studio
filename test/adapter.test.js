@@ -4809,3 +4809,32 @@ test("the page is told of booleans, dates and times that a transformer shows as 
     await own.destroy();
   }
 });
+
+test("an enum that lists null among its values offers the others", async () => {
+  const type = DB === "sqlite" || DB === "mssql" ? "simple-enum" : "enum";
+  const own = await new DataSource({
+    ...CONNECTIONS[DB],
+    entities: [new EntitySchema({
+      name: "StudioMaybe", tableName: "studio_maybe",
+      columns: { id: { type: Number, primary: true }, r: { type, enum: ["one", "two"], nullable: true }, n: { type, enum: [1, 2], nullable: true } },
+    })],
+    synchronize: true,
+  }).initialize();
+  try {
+    // as an application writes it whose database is made by migrations: `enum: ["one", "two", null]`
+    own.getMetadata("StudioMaybe").columns.find((c) => c.databaseName === "r").enum = ["one", "two", null];
+    const run = createStudioDispatcher(own);
+    const intro = await run({ procedure: "introspect" });
+    assert.deepEqual(intro.result.tables[0].columns.slice(1).map((c) => c.enumValues), [["one", "two"], ["1", "2"]]);
+    const set = (r) => run({ procedure: "update", table: "StudioMaybe", updates: [{ row: { id: 1 }, changes: { r } }] });
+    assert.equal((await run({ procedure: "insert", table: "StudioMaybe", rows: [{ id: 1, r: "one", n: "2" }] })).ok, true);
+    assert.equal((await set("two")).ok, true);
+    assert.equal((await set(null)).ok, true);
+    const [row] = await own.query(`SELECT * FROM ${own.driver.escape("studio_maybe")}`);
+    assert.deepEqual([row.r, String(row.n)], [null, "2"]);
+  } finally {
+    await own.query(`DROP TABLE ${own.driver.escape("studio_maybe")}`);
+    if (DB === "postgres") for (const c of ["r", "n"]) await own.query(`DROP TYPE IF EXISTS studio_maybe_${c}_enum`);
+    await own.destroy();
+  }
+});

@@ -375,6 +375,9 @@ export function typeName(column: ColumnMetadata): string {
 
 const DECIMAL = /^(decimal|numeric|dec|money|smallmoney)$/;
 
+/** The values of an enum or set. Some list a null as well, for a column that may be empty: that is no text to pick. */
+export const enumTexts = (c: ColumnMetadata): string[] => ((c.enum ?? []) as unknown[]).filter((v) => v !== null && v !== undefined).map(String);
+
 /** One element of a PostgreSQL array, from its text to what a column of its type is shown as. */
 function arrayElement(c: ColumnMetadata, text: string): unknown {
   const { name, group } = columnType(c);
@@ -1415,7 +1418,7 @@ export class TypeormStudioAdapter {
 
   /** The values of an enum, as its transformer shows them. */
   private shownEnum(c: ColumnMetadata): string[] {
-    const stored = (c.enum ?? []).map(String);
+    const stored = enumTexts(c);
     if (!c.transformer || c.isArray || columnType(c).group !== "enum") return stored;
     const shown = stored.map((v) => this.sample(c, v));
     return shown.every((v) => typeof v === "string") && new Set(shown).size === stored.length ? (shown as string[]) : stored;
@@ -2024,14 +2027,14 @@ export class TypeormStudioAdapter {
         return Array.isArray(list) ? list.map(String) : v.split(",");
       }
       // MySQL takes a number for the position of a value in the list: 1 for the first
-      if (g === "enum" && /mysql|mariadb/.test(this.dataSource.options.type) && /^\s*\d+\s*$/.test(v) && c.enum?.length && !c.enum.map(String).includes(v)) {
-        throw new StudioError(`"${v}" is not one of ${c.enum.join(", ")} (${c.databaseName})`);
+      if (g === "enum" && /mysql|mariadb/.test(this.dataSource.options.type) && /^\s*\d+\s*$/.test(v) && c.enum?.length && !enumTexts(c).includes(v)) {
+        throw new StudioError(`"${v}" is not one of ${enumTexts(c).join(", ")} (${c.databaseName})`);
       }
       if (t === "set") {
         const list = /^\s*\[/.test(v) ? tryJson(v) : undefined;
         const given = Array.isArray(list) ? list.map(String) : v.split(",").map((x) => x.trim()).filter((x) => x !== "");
         // as MySQL keeps it: each once, in the order of the column's own list
-        const all = (c.enum ?? []).map(String);
+        const all = enumTexts(c);
         const wrong = given.find((x) => !all.includes(x));
         if (all.length && wrong !== undefined) throw new StudioError(`"${wrong}" is not one of ${all.join(", ")} (${c.databaseName})`);
         return all.length ? all.filter((x) => given.includes(x)) : given;
