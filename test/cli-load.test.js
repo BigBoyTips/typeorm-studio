@@ -59,7 +59,7 @@ test("a TypeScript data source of an ES module project loads, with its entity gl
     const script = `process.argv.splice(1, 1, ${JSON.stringify(CLI)}); const log = console.log; console.log = (...a) => { log(...a); process.exit(); }; require(${JSON.stringify(CLI)});`;
     const load = (f) => spawnSync(process.execPath, ["-e", script, "-", "-d", f, "--no-token", "-p", "0"], { cwd: dir, encoding: "utf8", timeout: 30000 }); // tsx reads the tsconfig.json there
     const r = load(file);
-    assert.match(r.stdout, /is up on http.*\(1 entities, better-sqlite3\)/, r.stderr);
+    assert.match(r.stdout, /is up on http.*\(1 entity, better-sqlite3\)/, r.stderr);
     assert.match(load(path.join(dir, "wrong.ts")).stderr, /Could not load .*wrong\.ts: no luck/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -85,7 +85,7 @@ test("a data source that its file initializes itself, a promise of one, and a mo
     ];
     for (const file of files) {
       const r = load(file);
-      assert.match(r.stdout, /is up on http.*\(1 entities, better-sqlite3\)/, `${file}: ${r.stderr}`);
+      assert.match(r.stdout, /is up on http.*\(1 entity, better-sqlite3\)/, `${file}: ${r.stderr}`);
     }
     const failed = load(put("fails.js", `module.exports = Promise.reject(new Error("the vault is closed"));\n`));
     assert.match(failed.stderr, /^Could not load .*fails\.js: the vault is closed$/m);
@@ -125,6 +125,45 @@ test("with ts-node, the paths of tsconfig.json lead to the project's files, and 
 
     fs.rmSync(path.join(dir, "node_modules/tsconfig-paths"), { recursive: true });
     assert.match(load().stderr, /it needs "users\/user\.entity", which is not installed or not found .*install `tsconfig-paths` in the project/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TypeScript 7, which ts-node can't compile with: version 6 is used when it is there, else the message says what to do", { skip }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-ts7-"));
+  try {
+    const put = (name, text) => {
+      fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      fs.writeFileSync(path.join(dir, name), text);
+    };
+    // stand-ins: that TypeScript has its version only, and ts-node fails with it as soon as it starts
+    const compile = (metadata) => `const file = require("fs").readFileSync(f, "utf8"); m._compile(ts.transpileModule(file, { compilerOptions: { module: "commonjs", target: "es2022", experimentalDecorators: true, emitDecoratorMetadata: ${metadata} } }).outputText, f);`;
+    const typescript = `require(${JSON.stringify(require.resolve("typescript"))})`;
+    put("node_modules/typescript/index.js", 'exports.version = "7.1.2";');
+    put("node_modules/ts-node/register.js", `const ts = require(process.env.TS_NODE_COMPILER || "typescript"); if (!ts.sys) throw new TypeError("Cannot read properties of undefined (reading 'fileExists')"); require.extensions[".ts"] = (m, f) => { ${compile(true)} };`);
+    for (const name of ["typeorm", "better-sqlite3"]) fs.symlinkSync(fs.realpathSync(path.join(__dirname, "..", "node_modules", name)), path.join(dir, "node_modules", name), "junction");
+    const reflect = JSON.stringify(require.resolve("reflect-metadata", { paths: [fs.realpathSync(path.join(__dirname, "..", "node_modules", "typeorm"))] }));
+    const source = (type) => put("data-source.ts", `import ${reflect};\nimport { Column, DataSource, Entity, PrimaryColumn } from "typeorm";\n@Entity()\nclass User {\n  @PrimaryColumn("int") id!: number;\n  @Column(${type}) name!: string;\n}\nexport const ds = new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [User] });\n`);
+    source("");
+    const script = `process.argv.splice(1, 1, ${JSON.stringify(CLI)}); const log = console.log; console.log = (...a) => { log(...a); process.exit(); }; require(${JSON.stringify(CLI)});`;
+    const env = { ...process.env };
+    delete env.TS_NODE_COMPILER;
+    const load = () => spawnSync(process.execPath, ["-e", script, "-", "-d", "data-source.ts", "--no-token", "-p", "0"], { cwd: dir, encoding: "utf8", timeout: 30000, env });
+    let r = load();
+    assert.match(r.stderr, /^ts-node can't compile data-source\.ts with TypeScript 7\.1\.2\. Install `@typescript\/typescript6` next to it/m, r.stdout);
+
+    // tsx needs no TypeScript, and passes on no types
+    put("node_modules/tsx/cjs.js", `const ts = ${typescript}; require.extensions[".ts"] = (m, f) => { ${compile(false)} };`);
+    r = load();
+    assert.match(r.stderr, /Column type for User#name is not defined\. Loaded with tsx, columns need their type, .* Or install `ts-node` with `@typescript\/typescript6`/, r.stdout);
+    source('"varchar"');
+    assert.match(load().stdout, /is up on http.*\(1 entity, better-sqlite3\)/);
+
+    source("");
+    put("node_modules/@typescript/typescript6/index.js", `module.exports = ${typescript};`);
+    r = load();
+    assert.match(r.stdout, /is up on http.*\(1 entity, better-sqlite3\)/, r.stderr);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

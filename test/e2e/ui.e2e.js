@@ -33,7 +33,8 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   const colIndex = async (name) => (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.querySelector(".name")?.textContent))).indexOf(name) - 1;
   // rows in the page: the grid holds only those in view (plus a margin), between two spacer rows
   const rowCount = () => page.locator("#grid tbody tr[data-r]").count();
-  const counter = () => page.textContent("#row-count");
+  // a single row is said as "1 row": as the others here, so the steps can read any count in one way
+  const counter = async () => (await page.textContent("#row-count")).replace(/^1 row$/, "1–1 of 1 rows");
   // a table's link in the sidebar, by its exact name (the link also shows the row count)
   const tableLink = (re) => page.locator("#tables a", { has: page.locator(".t-name", { hasText: re }) });
   const openView = async (view) => { await page.click("#more-btn"); await page.click(`#menu [data-view="${view}"]`); };
@@ -282,6 +283,21 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Escape");
     await page.locator(".pill .remove").click();
     await settle(400);
+    // a large table: its distinct values take too long
+    const late = async (route) => {
+      if (route.request().postDataJSON().procedure !== "column-stats") return route.fallback();
+      const json = await (await route.fetch()).json();
+      Object.assign(json.result, { distinct: null, top: [], partial: true });
+      await route.fulfill({ json });
+    };
+    await page.route("**/api", late);
+    await th.hover();
+    await th.locator("button.stats").click();
+    await page.waitForSelector("#popover .cs-facts");
+    const part = await page.innerText("#popover");
+    assert(/Rows\s+56/.test(part) && !/Distinct\s/.test(part) && /took too long/.test(part), part);
+    await page.unroute("**/api", late);
+    await page.keyboard.press("Escape");
   });
 
   await step("sort and pin from the header controls", async () => {
@@ -1336,12 +1352,12 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     const [tab] = await Promise.all([page.context().waitForEvent("page"), fk.click({ modifiers: ["ControlOrMeta"] })]);
     await tab.waitForSelector("#grid tbody tr[data-r]");
     await tab.waitForTimeout(600);
-    assert(/table=user/.test(tab.url()) && /of 1 rows?/.test(await tab.textContent("#row-count")), "new tab: " + tab.url());
+    assert(/table=user/.test(tab.url()) && (await tab.textContent("#row-count")) === "1 row", "new tab: " + tab.url());
     await tab.close();
     assert(/table=post/.test(page.url()), "this tab stays: " + page.url());
     await fk.click();
     await settle(600);
-    assert(/table=user/.test(page.url()) && /of 1 rows/.test(await counter()), page.url());
+    assert(/table=user/.test(page.url()) && (await page.textContent("#row-count")) === "1 row", page.url());
     const postsCol = (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.textContent.trim()))).findIndex((x) => x === "posts") - 1;
     await cell(0, postsCol).locator(".go").click();
     await settle(600);
@@ -1446,7 +1462,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/table=post/.test(page.url()), "the click only focused the cell");
     await page.keyboard.press("ControlOrMeta+Enter");
     await settle(600);
-    assert(/table=user/.test(page.url()) && /of 1 rows/.test(await counter()), "followed the FK: " + page.url());
+    assert(/table=user/.test(page.url()) && (await page.textContent("#row-count")) === "1 row", "followed the FK: " + page.url());
     assert((await cell(0, await colIndex("id")).textContent()).trim() === author, "the referenced user");
     await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     const postsCol = (await page.$$eval("#grid thead th", (ths) => ths.map((th) => th.textContent.trim()))).findIndex((x) => x === "posts") - 1;
@@ -4056,6 +4072,281 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
       assert((await css(at(1), "backgroundColor"))[0] !== (await css(at(4), "backgroundColor"))[0], "selected cells");
     } finally {
       await tab.close();
+    }
+  });
+
+  await step("copying works on a page of http:// that isn't localhost, where the browser has no navigator.clipboard", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+      await tab.goto(`${BASE}#table=post&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const pasted = async () => {
+        await tab.evaluate(() => { const t = document.createElement("textarea"); t.id = "pasted"; document.body.append(t); t.focus(); });
+        await tab.keyboard.press("Control+v");
+        const text = await tab.inputValue("#pasted");
+        await tab.evaluate(() => document.querySelector("#pasted").remove());
+        return text;
+      };
+      const column = (await tab.$$eval("#grid thead th", (all) => all.map((h) => h.querySelector(".name")?.textContent))).indexOf("title") - 1;
+      const cell = tab.locator(`#grid td[data-r="1"][data-c="${column}"]`);
+      const title = await cell.textContent();
+      await cell.click({ button: "right" });
+      await tab.locator("#menu .m-item", { hasText: "Copy value" }).first().click();
+      await tab.waitForFunction(() => /Copied/.test(document.querySelector("#toast").textContent));
+      assert((await pasted()) === title, "a cell's value");
+      await tab.click("#export-btn");
+      await tab.locator("#find-code-item").click();
+      await tab.click("#find-code-copy");
+      await tab.waitForFunction(() => /Copied the find/.test(document.querySelector("#toast").textContent));
+      assert(/find\(/.test(await pasted()), "from a popover");
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("SQL view: Stop appears while a statement takes long, and cancels it", async () => {
+    const tab = await browser.newPage();
+    try {
+      let running, asked;
+      // SQLite can't stop a statement: a database that can is played here
+      await tab.route("**/api", async (route) => {
+        const body = route.request().postDataJSON();
+        const answer = (json) => route.fulfill({ json });
+        if (body.procedure === "introspect") {
+          const json = await (await route.fetch()).json();
+          json.result.capabilities.sqlStop = true;
+          return answer(json);
+        }
+        if (body.procedure === "raw") return new Promise((done) => (running = { id: body.runId, stop: () => done(answer({ ok: false, error: { name: "StudioError", message: "Stopped" } })) }));
+        if (body.procedure !== "raw-cancel") return route.continue();
+        asked = body.runId;
+        await answer({ ok: true, result: { cancelled: true } });
+        running.stop();
+      });
+      await tab.goto(`${BASE}#view=sql`);
+      await tab.waitForSelector("#sql-editor .cm-content");
+      await tab.click("#sql-editor .cm-content");
+      await tab.keyboard.press("ControlOrMeta+a");
+      await tab.keyboard.type("SELECT 1");
+      await tab.keyboard.press("Escape");
+      assert(await tab.isHidden("#sql-stop"), "nothing to stop yet");
+      await tab.click("#sql-run");
+      await tab.click("#sql-stop");
+      await tab.waitForFunction(() => /^Stopped/.test(document.querySelector("#sql-empty").textContent));
+      assert(asked && asked === running.id, "the run that was started");
+      assert(await tab.isHidden("#sql-stop") && await tab.isEnabled("#sql-run"), "ready for the next one");
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("other rows asked for while a query runs: the page lets go of the first one, and says nothing of it", async () => {
+    const tab = await browser.newPage();
+    try {
+      let hold = false, held = 0;
+      await tab.route("**/api", async (route) => {
+        if (hold && route.request().postDataJSON().procedure === "query") {
+          hold = false;
+          held++;
+          return; // never answered
+        }
+        await route.continue();
+      });
+      const gone = [];
+      tab.on("requestfailed", (r) => gone.push(r.postDataJSON()));
+      await tab.goto(`${BASE}#table=post&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const sort = (by) => tab.evaluate((x) => (location.hash = `table=post&view=table&sort=${x}`), by);
+      hold = true;
+      await sort("title:asc");
+      for (let i = 0; i < 100 && !held; i++) await tab.waitForTimeout(20);
+      assert(held === 1 && !gone.length, "the first one waits");
+      await sort("id:desc");
+      await tab.waitForFunction(() => !document.querySelector("#refresh-btn").disabled);
+      assert(gone.length === 1 && gone[0].sortOrder[0].column === "title", `let go: ${JSON.stringify(gone)}`);
+      assert(!(await tab.locator("#toast").textContent()).trim() && !(await tab.locator("#grid-wrap").textContent()).includes("reachable"), "no message");
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("a count that takes long: the rows come first, pages can be turned meanwhile, and then the number is there", async () => {
+    const tab = await browser.newPage();
+    try {
+      let answer, counts = 0, fail = false;
+      // SQLite counts at once: a database that takes its time is played here
+      await tab.route("**/api", async (route) => {
+        const body = route.request().postDataJSON();
+        if (body.procedure !== "introspect" && body.procedure !== "query") return route.continue();
+        const json = await (await route.fetch()).json();
+        if (body.procedure === "introspect") json.result.capabilities.lateCount = true;
+        else if (body.rows === false) {
+          counts++;
+          await new Promise((r) => (answer = r));
+          if (fail) return route.fulfill({ json: { ok: false, error: { name: "Error", message: "no" } } }).catch(() => {});
+        } else if (body.countWithin) Object.assign(json.result, { filteredRowCount: -1, counting: true });
+        await route.fulfill({ json }).catch(() => {}); // the page may have let go of it
+      });
+      await tab.goto(`${BASE}#table=post&view=table&size=25`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const told = () => tab.textContent("#row-count");
+      const says = (re) => tab.waitForFunction((x) => new RegExp(x).test(document.querySelector("#row-count").textContent), re);
+      const size = Number(await tab.textContent("#pg-size-label").then((t) => parseInt(t, 10)));
+      assert((await told()) === `1–${size} of … rows`, await told());
+      assert(await tab.isDisabled("#pg-last") && (await tab.textContent("#pg-total")) === "…", "the last page isn't known");
+      await tab.click("#pg-next");
+      await says(`^${size + 1}–`);
+      assert(counts === 1, "one count for all pages");
+      answer();
+      await says("of [\\d,]+ rows");
+      assert(await tab.isEnabled("#pg-last") && /^\d/.test(await tab.textContent("#pg-total")), "the last page is known");
+      const total = (await told()).split(" of ")[1];
+      // another filter is another count, and a page far past the end waits for it
+      await tab.evaluate((n) => (location.hash = `table=post&view=table&page=9999&size=${n}`), size);
+      await tab.waitForFunction(() => Number(document.querySelector("#pg-input").value) < 9999);
+      assert((await told()).endsWith(total) || counts > 1, await told());
+      // one that fails says so
+      fail = true;
+      await tab.click("#pg-first");
+      await says("^1–");
+      await tab.click("#refresh-btn");
+      await says("of … rows");
+      answer();
+      await tab.waitForFunction(() => /couldn't be counted/.test(document.querySelector("#row-count").title));
+      assert(/ of many rows$/.test(await told()), await told());
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("very long values: the grid holds their start, the preview gives all of it on request, and an editor the whole", async () => {
+    const tab = await browser.newPage();
+    try {
+      const long = "word ".repeat(200_000);
+      await tab.route("**/api", async (route) => {
+        const body = route.request().postDataJSON();
+        if (body.procedure !== "query" || body.table !== "Post") return route.continue();
+        const json = await (await route.fetch()).json();
+        if (json.result.rows.length) json.result.rows[0].title = long;
+        await route.fulfill({ json });
+      });
+      await tab.goto(`${BASE}#table=post&view=table`);
+      const cell = tab.locator('#grid tbody tr[data-r="0"] td', { hasText: "word word" });
+      await cell.waitFor();
+      const text = await cell.innerText();
+      assert(text.length < 1100 && text.endsWith("…"), `${text.length} characters in the cell`);
+      await cell.click();
+      await tab.click("#preview-btn");
+      const field = tab.locator('#rp-body .rp-field[data-col="title"]');
+      const all = field.locator(".rp-all");
+      assert((await all.innerText()) === "Show all 1,000,000 characters", await all.innerText());
+      await all.click();
+      assert((await field.locator(".v").evaluate((n) => n.textContent.length)) === long.length, "the whole text");
+      assert((await tab.locator("#rp-body textarea").count()) === 0 && (await tab.evaluate(() => document.activeElement.tagName)) !== "TEXTAREA", "no editor opened");
+      await cell.dblclick();
+      await tab.waitForFunction((n) => document.activeElement.value?.length === n, long.length);
+      await tab.keyboard.press("Escape");
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("the comparison with the database is asked for once, after the first rows", async () => {
+    for (const [hash, want] of [["table=post&view=table", ["query", "query answered", "schema-diff"]], ["view=visualizer", ["schema-diff"]]]) {
+      const tab = await browser.newPage();
+      try {
+        const seen = [];
+        await tab.route("**/api", async (route) => {
+          const { procedure } = route.request().postDataJSON();
+          if (procedure !== "query" && procedure !== "schema-diff") return route.continue();
+          seen.push(procedure);
+          const response = await route.fetch();
+          if (procedure === "query") {
+            await new Promise((r) => setTimeout(r, 300));
+            seen.push("query answered");
+          }
+          await route.fulfill({ response });
+        });
+        await tab.goto(`${BASE}#${hash}`);
+        await tab.waitForResponse((r) => /"schema-diff"/.test(r.request().postData() || ""));
+        await tab.waitForTimeout(300);
+        assert(seen.join() === want.join(), `${hash}: ${seen}`);
+      } finally {
+        await tab.close();
+      }
+    }
+  });
+
+  await step("a statement with very many rows: the status says that they are the first ones", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.goto(`${BASE}#view=sql`);
+      await tab.click(".cm-content");
+      await tab.keyboard.press("ControlOrMeta+a");
+      await tab.keyboard.insertText("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 100005) SELECT n FROM c");
+      await tab.click("#sql-run");
+      await tab.waitForSelector("#sql-grid tbody tr");
+      const status = await tab.textContent("#sql-status");
+      assert(status.startsWith("the first 100,000 of 100,005 rows (showing 5,000)"), status);
+    } finally {
+      await tab.close();
+    }
+  });
+
+  await step("files: the page has their size, and the content comes when it is needed", async () => {
+    const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+    const tab = await context.newPage();
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAC56t6BAAAAEUlEQVR4nGP4z8DwH4QZMBgAoXkL9U3EmgcAAAAASUVORK5CYII="; // 2×3 red
+    const sizes = [200_000, 9_000_000, 9_000_001, 300_000_000];
+    let asked = 0, saved = null;
+    try {
+      // the example has no files: `body` holds some here
+      await tab.route("**/api", async (route) => {
+        const req = route.request().postDataJSON();
+        if (req.procedure === "save") {
+          saved = req;
+          return route.fulfill({ json: { ok: true, result: { inserted: [], updated: [null], affected: 0 } } });
+        }
+        if (req.procedure !== "query" || req.table !== "Post" || req.rows === false) return route.continue();
+        const json = await (await route.fetch()).json();
+        if (!req.largeOver) asked++;
+        json.result.rows.forEach((row, i) => { if (i < 4) row.body = req.largeOver ? { $studioLarge: sizes[i] } : { $binary: png }; });
+        await route.fulfill({ json });
+      });
+      await tab.goto(`${BASE}#table=post&view=table`);
+      const at = (r) => tab.locator(`#grid tbody tr[data-r="${r}"] td`, { hasText: "<binary" });
+      await at(0).waitFor();
+      assert(/<binary 200,?000 bytes>/.test(await at(0).innerText()) && asked === 0, await at(0).innerText());
+      // a small one is previewed by itself, a large one when asked
+      await at(0).click();
+      await tab.click("#preview-btn");
+      const body = tab.locator('#rp-body .rp-field[data-col="body"]');
+      await body.locator("img.rp-img").waitFor();
+      assert(asked === 1, `${asked} asked`);
+      await at(1).click();
+      const load = body.locator("button", { hasText: "Load 9 MB" });
+      await load.waitFor();
+      await tab.waitForTimeout(400);
+      assert(asked === 1, "not by itself");
+      await load.click();
+      await body.locator("img.rp-img").waitFor();
+      assert(asked === 2 && !(await tab.locator("#popover").isVisible()), "loaded, and no editor");
+      // copying and editing get the content first
+      await at(2).click();
+      await tab.keyboard.press("ControlOrMeta+c");
+      await tab.waitForFunction(async (b64) => (await navigator.clipboard.readText()).includes(b64.slice(0, 40)), png);
+      await at(3).click();
+      await tab.keyboard.press("ControlOrMeta+c");
+      await tab.waitForFunction(() => /300 MB together, too much/.test(document.body.innerText));
+      assert(asked === 3, `${asked} asked`);
+      // clearing one doesn't: the server knows it by its size
+      await tab.keyboard.press("Delete");
+      await tab.click("#save-btn");
+      await tab.waitForFunction(() => document.querySelector("#save-btn").classList.contains("hidden")); // nothing is staged when the page closes
+      assert(asked === 3 && saved.updates[0].original.body.$studioLarge === sizes[3], JSON.stringify(saved));
+    } finally {
+      await context.close();
     }
   });
 
