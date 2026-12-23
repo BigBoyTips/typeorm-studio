@@ -201,6 +201,8 @@ export interface QueryDetails {
   countWithin?: number;
   /** `false`: only the count, and no rows. */
   rows?: false;
+  /** Binary values of more bytes than this come as `{ $studioLarge: <bytes> }`, without their content (SQL databases). */
+  largeOver?: number;
 }
 
 export interface QueryResult {
@@ -370,6 +372,8 @@ export interface ColumnStats {
   max?: unknown;
   /** The most common values, most frequent first (at most 10); left out for JSON and binary columns. */
   top: { value: unknown; count: number }[];
+  /** `distinct` and `top` are left out because they took too long. */
+  partial?: true;
 }
 
 /** What each part means: see the `insert`, `update` and `delete` requests. */
@@ -379,6 +383,8 @@ export interface SaveDetails {
   updates?: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[];
   deletes?: Record<string, unknown>[];
   asLoaded?: boolean;
+  /** As for `query`, in the rows of the reply. */
+  largeOver?: number;
 }
 
 /** `timeZone`: the zone that days (`2026-01-31`, `today`) and times without a zone are in, such as "Asia/Tokyo". Else the server's. */
@@ -508,6 +514,8 @@ export interface RawStatementResult {
   rows: Record<string, unknown>[];
   /** Rows returned, or rows affected for a statement that returns none. */
   rowCount: number;
+  /** There are more than 100,000 rows, or more than fit in memory: `rows` has the first ones, and `rowCount` counts all. */
+  truncated?: true;
   durationMs: number;
   error: string | null;
 }
@@ -517,6 +525,7 @@ export interface RawResult {
   columns: string[];
   rows: Record<string, unknown>[];
   rowCount: number;
+  truncated?: true;
   durationMs: number;
   /** Every statement that ran, in order, up to and including one that failed. */
   results: RawStatementResult[];
