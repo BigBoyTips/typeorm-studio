@@ -4561,18 +4561,19 @@ test("rows whose key is a class of the application are linked, edited, copied an
   class Json { constructor(v) { this.v = v; } get() { return this.v; } toJSON() { return this.v; } }
   const given = (f) => (v) => (v === null || v === undefined ? v : f(v));
   const kinds = [[Method, (x) => x.getValue()], [Text, (x) => x.toString()], [Field, (x) => x.value], [Private, (x) => x.value], [Json, (x) => x.get()]];
-  for (const type of [String, Number]) {
+  // the foreign key made by the relation alone, and as a column with the transformer, which TypeORM needs to save the relation
+  for (const [type, column] of [[String, false], [Number, false], [String, true], [Number, true]]) {
     const [a, b, c] = type === String ? ["u-1", "u-2", "u-3"] : [1, 2, 3];
     for (const [Class, to] of kinds) {
       const own = await new DataSource({
         ...CONNECTIONS[DB],
         entities: [
           new EntitySchema({ name: "StudioOwnId", tableName: "studio_own_id", columns: { id: { type, primary: true, ...(type === String ? { length: 20 } : {}), transformer: { to: given(to), from: given((v) => new Class(v)) } }, n: { type: Number } } }),
-          new EntitySchema({ name: "StudioOwnRef", tableName: "studio_own_ref", columns: { id: { type: Number, primary: true } }, relations: { owner: { type: "many-to-one", target: "StudioOwnId", nullable: true, joinColumn: { name: "ownerId" } } } }),
+          new EntitySchema({ name: "StudioOwnRef", tableName: "studio_own_ref", columns: { id: { type: Number, primary: true }, ...(column ? { ownerId: { type, ...(type === String ? { length: 20 } : {}), nullable: true, transformer: { to: given(to), from: given((v) => new Class(v)) } } } : {}) }, relations: { owner: { type: "many-to-one", target: "StudioOwnId", nullable: true, joinColumn: { name: "ownerId" } } } }),
         ],
         synchronize: true,
       }).initialize();
-      const what = `${type.name} ${Class.name}`;
+      const what = `${type.name} ${Class.name}${column ? " with a column" : ""}`;
       try {
         const run = createStudioDispatcher(own);
         const ok = async (request) => {

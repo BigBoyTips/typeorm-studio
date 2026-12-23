@@ -600,6 +600,8 @@ All notable changes to this project are listed here. The format follows
 - **Numbers, dates and booleans that a transformer shows as text** (`usr_12` for 12, `12.50 EUR` for 1250, `31/01/2024`) can
   be edited, filtered for and used as a key: "is not a number" was all they gave. `01/02/2024` was saved as 2 January
   for a column of days first, and an unchanged `yes` as no.
+- **A foreign key that is a class of the application** (`UserId`, by a transformer) is saved. A new or changed one was
+  stored as NULL, though the save was reported as done.
 
 ## [2.2.2] - 2026-12-20
 

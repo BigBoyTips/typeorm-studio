@@ -1172,6 +1172,12 @@ export class TypeormStudioAdapter {
       if (text) documents.push({ column: c, sql: `:zero${i}`, params: { [`zero${i}`]: text }, near: () => `'${text}'` });
     });
     documents.push(...this.exactMoments(m, values), ...this.placedShapes(m, values, edit));
+    // an update of TypeORM looks for the related entity's key in a UserId, and writes NULL
+    if (edit) m.columns.forEach((c, i) => {
+      if (!c.transformer || !c.referencedColumn || !(c.databaseName in values)) return;
+      const v = this.coerce(c, values[c.databaseName]);
+      if (this.classKey(c, v)) documents.push({ column: c, sql: `:own${i}`, params: { [`own${i}`]: this.persist(c, v) }, near: v });
+    });
     if (this.dataSource.options.type !== "mssql") return [...lists, ...documents];
     return m.columns.flatMap((c, i) => {
       if (!(c.databaseName in values)) return [];
@@ -1739,7 +1745,7 @@ export class TypeormStudioAdapter {
       // of a class that only the application can make, such as an id of its own, what is stored is shown: that can be sent back,
       // and for a key it is what the foreign keys to it hold
       const stored: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), Object.create(c, { transformer: { value: undefined } }) as ColumnMetadata);
-      if (!readsBack(c, value, stored, c.isPrimary)) value = stored;
+      if (!readsBack(c, value, stored, c.isPrimary || !!c.referencedColumn)) value = stored;
     }
     return columnType(c).name === "bit" && columnType(c).group === "boolean" ? bitAsBoolean(value) : value;
   }
@@ -2041,9 +2047,19 @@ export class TypeormStudioAdapter {
     return at;
   }
 
+  /** Whether `v` is a class of the application, a UserId, in the property of a foreign key: TypeORM takes any object there for the related entity. */
+  private classKey(c: ColumnMetadata, v: unknown): boolean {
+    return !c.isVirtual && !!c.relationMetadata && !!c.referencedColumn && typeof v === "object" && v !== null && !(v instanceof Date) && !(v instanceof Uint8Array);
+  }
+
   /** As the column's setEntityValue(), which leaves out that the other entity's key may itself be embedded (`unit.key.code`). */
   private setValue(entity: ObjectLiteral, c: ColumnMetadata, v: unknown): void {
     const rel = c.isVirtual && !c.entityMetadata.isJunction && c.referencedColumn ? c.relationMetadata : undefined;
+    if (!rel && this.classKey(c, v)) {
+      const at = this.holder(entity, c.relationMetadata!);
+      return this.setValue((at[c.relationMetadata!.propertyName] ??= {}), c.referencedColumn!, v);
+    }
+    if (typeof v === "function" && !c.isVirtual && c.relationMetadata) delete this.holder(entity, c.relationMetadata)[c.relationMetadata.propertyName]; // which TypeORM would take first
     if (!rel) return c.setEntityValue(entity, v);
     const at = this.holder(entity, rel);
     this.setValue((at[rel.propertyName] ??= {}), c.referencedColumn!, v);
