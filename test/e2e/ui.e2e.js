@@ -3936,6 +3936,39 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("while a word is being composed, Enter, Escape and Tab are the input method's, not Studio's", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.goto(`${BASE}#table=post&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const keys = await tab.context().newCDPSession(tab);
+      const compose = (text) => keys.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+      const press = async (key) => {
+        for (const type of ["rawKeyDown", "keyUp"]) await keys.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: 229 });
+      };
+      const column = (await tab.$$eval("#grid thead th", (all) => all.map((h) => h.querySelector(".name")?.textContent))).indexOf("title") - 1;
+      await tab.locator(`#grid td[data-r="0"][data-c="${column}"]`).dblclick();
+      const input = tab.locator("#popover textarea, #popover input").first();
+      await input.fill("");
+      for (const key of ["Enter", "Escape", "Tab"]) {
+        await compose("とうきょう");
+        await press(key);
+        assert((await input.inputValue()) === "とうきょう", `${key} leaves the editor open`);
+      }
+      await keys.send("Input.insertText", { text: "東京" });
+      await tab.keyboard.press("Enter");
+      await tab.waitForFunction(() => /Save 1 row/.test(document.querySelector("#save-btn").textContent));
+      assert((await tab.textContent(`#grid td[data-r="0"][data-c="${column}"]`)) === "東京", "Enter after it saves the word");
+      await tab.click("#discard-btn");
+      await tab.click("#search-btn");
+      await compose("とう");
+      await press("Escape");
+      assert((await tab.inputValue("#search")) === "とう", "nor does Escape clear the search");
+    } finally {
+      await tab.close();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

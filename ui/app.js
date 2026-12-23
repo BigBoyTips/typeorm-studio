@@ -6936,6 +6936,11 @@
   /* wiring                                                           */
   /* ================================================================ */
   function wire() {
+    // While a word is being composed (Japanese, Chinese, Korean…), Enter, Escape, Tab and the arrows are the input method's:
+    // they confirm the word or choose another. Safari says so by the key code only. The SQL editor sees to it itself.
+    window.addEventListener("keydown", (e) => {
+      if ((e.isComposing || e.keyCode === 229) && !e.target.closest?.(".cm-editor")) e.stopImmediatePropagation();
+    }, true);
     document.querySelectorAll(".sidebar-toggle").forEach((b) => (b.onclick = toggleSidebar));
     $("#scrim").onclick = closeDrawer;
     $("#side-close").onclick = closeDrawer;
