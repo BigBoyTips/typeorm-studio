@@ -4279,3 +4279,47 @@ test("relations that neither side joins are left out, and don't keep Studio from
     await own.destroy();
   }
 });
+
+test("SQLite's jsonb columns are shown, filtered, sorted and edited as JSON", { skip: DB !== "sqlite" }, async (t) => {
+  const own = new DataSource({
+    ...CONNECTIONS[DB],
+    entities: [new EntitySchema({ name: "StudioDoc", tableName: "studio_doc", columns: { id: { type: Number, primary: true }, a: { type: "json", nullable: true }, b: { type: "json", nullable: true, transformer: { to: (v) => ({ wrap: v }), from: (v) => v?.wrap } } } })],
+    synchronize: true,
+  });
+  if (!own.driver.supportedDataTypes.includes("jsonb")) return t.skip("this TypeORM has no jsonb for SQLite");
+  for (const c of ["a", "b"]) own.options.entities[0].options.columns[c].type = "jsonb";
+  await own.initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const ok = async (request) => {
+      const r = await run(request);
+      assert.equal(r.ok, true, `${request.procedure}: ${r.error?.message}`);
+      return JSON.parse(JSON.stringify(r.result));
+    };
+    await own.getRepository("StudioDoc").save([{ id: 1, a: { x: 2 }, b: [1, 2] }, { id: 2, a: { x: 1 }, b: "t" }, { id: 3, a: null, b: null }]);
+    const query = (more) => ok({ procedure: "query", table: "StudioDoc", pageIndex: 0, pageSize: 9, sortOrder: [{ column: "id", direction: "asc" }], ...more });
+    const { rows } = await query();
+    assert.deepEqual(rows.slice(0, 2), [{ id: 1, a: { x: 2 }, b: [1, 2] }, { id: 2, a: { x: 1 }, b: "t" }]);
+    const ids = async (operator, value) => (await query({ filter: { kind: "FilterGroup", id: "g", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column: "a", operator, value, after: "and" }] } })).rows.map((r) => r.id);
+    assert.deepEqual(await ids("=", '{"x":2}'), [1]);
+    assert.deepEqual(await ids("contains", '"x":1'), [2]);
+    assert.deepEqual((await query({ search: '"x":1' })).rows.map((r) => r.id), [2]);
+    assert.deepEqual((await query({ sortOrder: [{ column: "a", direction: "desc" }] })).rows.map((r) => r.id), [1, 2, 3]);
+
+    const saved = await ok({ procedure: "save", table: "StudioDoc", updates: [{ row: { id: 1 }, changes: { a: '{"x":3}', b: "[5]" }, original: { a: { x: 2 }, b: [1, 2] } }] });
+    assert.deepEqual(saved.updated, [{ id: 1, a: { x: 3 }, b: [5] }]);
+    const stored = () => own.query("SELECT id, typeof(a) AS kind, json(a) AS a, json(b) AS b FROM studio_doc ORDER BY id");
+    const before = await stored();
+    assert.deepEqual(before[0], { id: 1, kind: "blob", a: '{"x":3}', b: '{"wrap":[5]}' });
+    // copied and exported, and put back
+    const copy = (await ok({ procedure: "rows-sql", table: "StudioDoc", rows: [{ id: 1 }, { id: 2 }] })).sql;
+    const file = (await ok({ procedure: "export", table: "StudioDoc", sortOrder: [] })).rows;
+    assert.deepEqual(file[0], { id: 1, a: { x: 3 }, b: [5] });
+    await own.query("DELETE FROM studio_doc WHERE id < 3");
+    for (const statement of copy.split("\n")) await own.query(statement);
+    assert.deepEqual(await stored(), before);
+  } finally {
+    await own.query("DROP TABLE studio_doc");
+    await own.destroy();
+  }
+});

@@ -671,6 +671,7 @@ export class TypeormStudioAdapter {
     // as it is read: a geometry's own bytes also hold its SRID, and SQL Server's can't be compared
     if (this.spatial(col)) return this.spatial(col) === "geojson" ? `CAST(${this.readAs(col, ref)} AS jsonb)` : this.readAs(col, ref);
     if (this.byText(col)) return this.textCast(ref);
+    if (this.sqliteJsonb(col)) return this.readAs(col, ref);
     // PostgreSQL can't compare or sort json, only jsonb
     if (/postgres|cockroach/.test(this.dataSource.options.type) && columnType(col).name === "json" && !col.isArray) return `CAST(${ref} AS jsonb)`;
     if (this.dataSource.options.type === "oracle") {
@@ -1057,6 +1058,11 @@ export class TypeormStudioAdapter {
     return /postgres|cockroach/.test(this.dataSource.options.type) && (/^(xml|point|line|lseg|box|path|polygon|circle)$/.test(name) || (name === "json" && !!c.isArray));
   }
 
+  /** SQLite's jsonb: bytes of its own, not text, which only its functions can read. */
+  private sqliteJsonb(c: ColumnMetadata): boolean {
+    return SQLITE.test(String(this.dataSource.options.type)) && columnType(c).name === "jsonb";
+  }
+
   /** MySQL's FLOAT keeps some 7 digits and shows 6. */
   private singleFloat(c: ColumnMetadata): boolean {
     return /mysql|mariadb/.test(this.dataSource.options.type) && columnType(c).name === "float" && !(Number(c.precision ?? 0) > 24);
@@ -1259,6 +1265,7 @@ export class TypeormStudioAdapter {
     if (columnType(c).name === "hierarchyid" && this.dataSource.options.type === "mssql") return `${ref}.ToString()`;
     if (columnType(c).name === "time" && this.dataSource.options.type === "mssql") return `CONVERT(VARCHAR(16), ${ref}, 114)`; // with every digit
     if (this.mysqlDate(c)) return this.textCast(ref);
+    if (this.sqliteJsonb(c)) return `CASE WHEN typeof(${ref}) = 'blob' THEN json(${ref}) ELSE ${ref} END`;
     const spatial = this.spatial(c);
     if (!spatial) return this.exactInteger(c, ref);
     if (spatial === "wkt") return this.dataSource.options.type === "mssql" ? `${ref}.ToString()` : `ST_AsText(${ref})`;
