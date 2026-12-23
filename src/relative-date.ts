@@ -13,7 +13,7 @@ const UNITS: Record<string, "min" | "h" | "d" | "w" | "mo" | "y"> = {
   mo: "mo", mon: "mo", month: "mo", months: "mo",
   y: "y", yr: "y", yrs: "y", year: "y", years: "y",
 };
-const RELATIVE = /^\s*(now|today|yesterday|tomorrow)\s*(?:([+-])\s*(\d{1,6})\s*([a-z]+))?\s*$/i;
+const RELATIVE = /^\s*(now|today|yesterday|tomorrow)(?:\s*([+-])\s*(\d{1,6})\s*([a-z]+))?\s*$/i;
 
 /** Words a relative date may start with, for hints in the UI and errors. */
 export const RELATIVE_DATE_HINT = "now, today, yesterday, tomorrow, optionally ± an offset such as today-7d or now-2h";

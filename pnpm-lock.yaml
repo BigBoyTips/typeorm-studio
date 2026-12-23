@@ -67,12 +67,15 @@ importers:
       sql-formatter:
         specifier: ^15.10.1
         version: 15.10.1
+      sql.js:
+        specifier: ^1.17.0
+        version: 1.17.0
       tsx:
         specifier: ^4.23.15
         version: 4.23.15
       typeorm:
         specifier: ^1.1.4
-        version: 1.1.4(better-sqlite3@12.11.1)(mongodb@7.10.0)(mssql@12.8.4)(mysql2@3.26.1(@types/node@26.6.11))(pg@8.23.1)
+        version: 1.1.4(better-sqlite3@12.11.1)(mongodb@7.10.0)(mssql@12.8.4)(mysql2@3.26.1(@types/node@26.6.11))(pg@8.23.1)(sql.js@1.17.0)
       typescript:
         specifier: '5.6'
         version: 5.6.3
@@ -863,6 +866,9 @@ packages:
   sql-highlight@6.1.0:
     resolution: {integrity: sha512-ed7OK4e9ywpE7pgRMkMQmZDPKSVdm0oX5IEtZiKnFucSF0zu6c80GZBe38UqHuVhTWJ9xsKgSMjCG2bml86KvA==}
     engines: {node: '>=14'}
+
+  sql.js@1.17.0:
+    resolution: {integrity: sha512-HNdo5+2eSTEm7iLcfXUd2mjZX3Oe+5mJ0uDgIpirS7gSLHhZIw9kWDWxNcDVeFGEIBxJlkgo525g0CZJoH8GgA==}
 
   string-width@7.2.0:
     resolution: {integrity: sha512-tsaTIkKW9b4N+AEj+SVA+WhJzV7/zMhcSu78mLKWSk7cXMOSHsBKFWUs0fWwq8QyK3MgJBQRX6Gbi4kYbdvGkQ==}
@@ -1805,6 +1811,8 @@ snapshots:
 
   sql-highlight@6.1.0: {}
 
+  sql.js@1.17.0: {}
+
   string-width@7.2.0:
     dependencies:
       emoji-regex: 10.6.0
@@ -1879,7 +1887,7 @@ snapshots:
     dependencies:
       safe-buffer: 5.2.1
 
-  typeorm@1.1.4(better-sqlite3@12.11.1)(mongodb@7.10.0)(mssql@12.8.4)(mysql2@3.26.1(@types/node@26.6.11))(pg@8.23.1):
+  typeorm@1.1.4(better-sqlite3@12.11.1)(mongodb@7.10.0)(mssql@12.8.4)(mysql2@3.26.1(@types/node@26.6.11))(pg@8.23.1)(sql.js@1.17.0):
     dependencies:
       '@sqltools/formatter': 1.2.5
       ansis: 4.5.0
@@ -1897,6 +1905,7 @@ snapshots:
       mssql: 12.8.4
       mysql2: 3.26.1(@types/node@26.6.11)
       pg: 8.23.1
+      sql.js: 1.17.0
     transitivePeerDependencies:
       - babel-plugin-macros
       - supports-color
