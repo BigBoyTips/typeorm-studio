@@ -700,6 +700,44 @@ All notable changes to this project are listed here. The format follows
 - **Indexes and constraints** of a table are shown as the database has them: the columns in the order of the index, not of
   the table, and expressions such as `lower(name)`, which were left out or empty. The columns that an index only
   carries along (`INCLUDE`) and the condition of a partial index of SQLite are told as such.
+- **A change that a trigger throws away** without an error, as one of PostgreSQL or SQLite can, was reported as saved. It is
+  reported as not saved now, and the edit stays.
+- **MongoDB: "Document failed validation" names the rules** of the collection that failed, with their fields: "pages: maximum
+  10; title is missing", or the description that the schema has for a field.
+- **MongoDB's indexes:** a text index lists its fields instead of `_fts`, and a TTL index says when it removes documents. A
+  view says that it has no indexes, instead of an error.
+- **Database errors say what helps:** on PostgreSQL also the detail and the hint, such as "Key (email)=(a@b.c) already exists."
+  or "Perhaps you meant to reference the column …". Errors don't start with "Error: " or "SqliteError: " any more, and text
+  too long for a SQL Server column is refused with its length and the column's, instead of a message about the protocol.
+- **A statement that takes too long can be stopped** in the SQL view: **Stop** appears while it runs, on PostgreSQL, MySQL,
+  MariaDB and SQL Server. Before, it went on, with one of the application's connections, even after the page was closed.
+  **Analyze** can be stopped too.
+- **A query that nobody waits for is cancelled** on PostgreSQL, MySQL and MariaDB: when the page is closed, or asks for
+  another table, sort or filter by then. On a large table such queries piled up, and after some the next one was refused.
+- **The rows of a very large table don't wait for their count** on PostgreSQL, MySQL and MariaDB. If counting takes long, the
+  page shows the rows and "1–50 of … rows", and fills the number in when it is there.
+- **The statistics of a column of a large table** show its nulls, minimum and maximum when the distinct values take too long.
+  Before, there was only an error, which spoke of a search.
+- **Very long values don't freeze the page.** The grid and the results of the SQL view hold the first 1,000 characters of a value,
+  the row preview the first 50,000 with a button for the rest. Copying, editing and exporting take the whole value, as before.
+- **The first rows don't wait for the comparison with the database**, which takes seconds with very many entities.
+- **A statement in the SQL view that gives millions of rows no longer ends the process.** `SELECT * FROM` a very large table filled
+  the memory, and an application with Studio in it went down with it. Studio keeps the first 100,000 rows of a statement
+  now, and says how many there were (PostgreSQL, MySQL and MariaDB through `mysql2`, SQL Server, SQLite).
+  The same goes for a procedure that is run in the Objects view on MySQL and SQL Server.
+- **Exports and SQL results with very large rows no longer end the process.** An export of 20,000 rows with some JSON was enough
+  where Node had 512 MB. Studio now holds rows for an eighth of the memory that Node may use, and 250 MB at most, and says how
+  many of them there are.
+- **Large MongoDB collections:** turning a page no longer counts all documents again, the rows don't wait for a slow count, and an
+  export holds only as many documents as fit in memory. `db.x.find()` says when there are more than the 1,000 it shows.
+- **Tables that store files open at once.** Every page came with the content of all its files: 25 rows of 10 MB took 16 seconds, and 50
+  couldn't be shown at all. Binary values of more than 100 KB now come as their size. The preview, copying and editing get the
+  content when they need it. PostgreSQL, MySQL, MariaDB, SQL Server and SQLite, for tables with a primary key.
+- **Saving many rows is much faster when the database is far away.** Each row was a statement of its own, or two. New rows on
+  PostgreSQL and MariaDB, one change to many rows, and deletions go together now: with 20 ms to the database, 300 rows
+  take 0.1 to 0.3 seconds instead of 7 to 13. Different edits take half as long.
+- API: a column that is in `sortOrder` twice counts once, as it is there first. With joined columns, the pages could repeat
+  rows and leave out others.
 
 ## [2.2.2] - 2026-12-20
 
