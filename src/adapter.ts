@@ -925,8 +925,8 @@ export class TypeormStudioAdapter {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         const not = f.operator === "not in";
         if (!list.length) return [not ? "1 = 1" : "1 = 0", {}];
-        if (this.parameter(col, p) !== `:${p}` || this.singleFloat(col) || list.some((v) => this.wide(col, v)) || (this.dataSource.options.type === "oracle" && columnType(col).name === "json")) {
-          // MySQL and Oracle have no IN for JSON
+        if (this.parameter(col, p) !== `:${p}` || this.singleFloat(col) || list.some((v) => this.wide(col, v) || this.zeroDate(col, v)) || (this.dataSource.options.type === "oracle" && columnType(col).name === "json")) {
+          // MySQL and Oracle have no IN for JSON, and MySQL 9's leaves out the 0 that 0000-00-00 is there
           const wide = list.map((v) => this.wide(col, v));
           const params = Object.fromEntries(list.map((v, i) => [`${p}i${i}`, wide[i]?.value ?? this.compared(col, v)]));
           const any = Object.keys(params).map((k, i) => (wide[i] ? `${ref} = CAST(:${k} AS ${wide[i].type})` : this.comparison(cr, "=", k))).join(" OR ");
@@ -3240,7 +3240,7 @@ export class TypeormStudioAdapter {
         if (!/not executable by iterator executor/.test(tree)) return { text: tree, rows: null };
         return {
           text: null,
-          rows: (await runner.query(`EXPLAIN ${text}`)) as Record<string, unknown>[],
+          rows: (await runner.query(`EXPLAIN FORMAT=TRADITIONAL ${text}`)) as Record<string, unknown>[], // from 9 on, a plain EXPLAIN is a tree
           note: analyze ? "MySQL analyzes only SELECT and multi-table UPDATE and DELETE statements, so this is the estimated plan. Nothing ran." : null,
         };
       } finally {

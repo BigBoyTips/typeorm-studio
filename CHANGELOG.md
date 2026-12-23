@@ -665,6 +665,9 @@ All notable changes to this project are listed here. The format follows
   because the browser has no clipboard for pages there. They now copy in another way.
 - SQL Server 2025: a table can be sorted by a `vector` column, and filtered by its value. Both ended in an error of the
   database.
+- MySQL 9: "Explain" of an UPDATE or DELETE said "not executable by iterator executor" instead of the plan, a filter for
+  one of several dates left out `0000-00-00`, and the SQL editor wrote a table named `library`, a reserved word there,
+  without quotes.
 
 ## [2.2.2] - 2026-12-20
 
