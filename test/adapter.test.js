@@ -5166,3 +5166,24 @@ test("PostgreSQL: a script leaves nothing on its connection, which a pooler may 
     Client.prototype.end = end;
   }
 });
+
+test("a user who may read but not see plans gets no false errors in the SQL editor", { skip: DB !== "mssql" }, async () => {
+  const drop = "IF DATABASE_PRINCIPAL_ID('studio_reader') IS NOT NULL DROP USER studio_reader; IF SUSER_ID('studio_reader') IS NOT NULL DROP LOGIN studio_reader;";
+  await ds.query(`${drop} CREATE LOGIN studio_reader WITH PASSWORD = 'Studio_Pass1', CHECK_POLICY = OFF; CREATE USER studio_reader FOR LOGIN studio_reader; GRANT SELECT ON book TO studio_reader`);
+  let own;
+  try {
+    own = await new DataSource({ ...CONNECTIONS[DB], username: "studio_reader", password: "Studio_Pass1", entities: [Author, Book, Agency, Passport, Genre] }).initialize();
+    const run = createStudioDispatcher(own);
+    const lint = async (sql) => (await run({ procedure: "sql-lint", sql })).result.diagnostics.map((d) => d.message);
+    assert.deepEqual(await lint("SELECT * FROM book"), []);
+    assert.match((await lint("SELECT nope FROM book"))[0], /Invalid column name 'nope'/);
+    assert.match((await lint("SELECT * FROM author"))[0], /SELECT permission was denied/);
+    const { plans: [plan] } = (await run({ procedure: "sql-explain", sql: "SELECT * FROM book" })).result;
+    assert.match(plan.error, /SHOWPLAN permission denied/, "Explain, which was asked for, says why");
+    const structure = (await run({ procedure: "table-structure", table: "Author" })).result;
+    assert.match(structure.note, /or its user has no rights on it/);
+  } finally {
+    await own?.destroy();
+    await ds.query(drop);
+  }
+});

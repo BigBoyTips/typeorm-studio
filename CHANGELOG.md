@@ -676,6 +676,8 @@ All notable changes to this project are listed here. The format follows
 - **PostgreSQL behind PgBouncer, Supabase's or Neon's pooler** (in transaction mode): what a script in the SQL editor
   set for its session, such as `SET ROLE` or `SET search_path`, its temporary tables and its advisory locks stayed on
   the pooler's connection, and the application's queries met them there. They are now undone when the script ends.
+- The SQL editor no longer marks every statement as an error ("SHOWPLAN permission denied") for a user of SQL Server
+  without the right to see plans, nor one that reads a view for a user of MySQL or MariaDB without `SHOW VIEW`.
 
 ## [2.2.2] - 2026-12-20
 

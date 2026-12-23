@@ -3068,7 +3068,7 @@ export class TypeormStudioAdapter {
     const runner = this.dataSource.createQueryRunner();
     try {
       const t = await runner.getTable(m.tablePath);
-      if (!t) return empty(`The table ${m.tablePath} wasn't found in the database.`);
+      if (!t) return empty(`The table ${m.tablePath} wasn't found in the database, or its user has no rights on it.`);
       const byName = <T extends { name?: string }>(list: T[]) => [...list].sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")));
       return {
         primaryKey: t.columns.filter((c) => c.isPrimary).map((c) => c.name),
@@ -3150,6 +3150,8 @@ export class TypeormStudioAdapter {
         } catch (e) {
           // Postgres can't type a placeholder with nothing around it (SELECT :a): not the person's mistake
           if (params.length && /could not determine data type of (parameter|placeholder)/i.test((e as Error).message)) continue;
+          // the user may run the statement but not see its plan (SQL Server's SHOWPLAN right; MySQL's SHOW VIEW)
+          if (/^SHOWPLAN permission denied|lacking privileges for underlying table/i.test(mssqlMessage(e))) continue;
           diagnostics.push(lintDiagnostic(sql, stmt, e, t));
         }
       }
