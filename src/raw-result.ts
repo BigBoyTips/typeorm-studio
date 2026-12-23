@@ -1,4 +1,5 @@
-import type { DataSource, QueryRunner } from "typeorm";
+import { getHeapStatistics } from "v8";
+import type { DataSource, ObjectLiteral, QueryRunner, SelectQueryBuilder } from "typeorm";
 import { logStudioOperation } from "./insights";
 
 /** One result: its columns in order, and its rows keyed by them. */
@@ -7,7 +8,7 @@ export interface RawTable {
   rows: Record<string, unknown>[];
   /** Rows returned, or rows changed by a statement that returns none. */
   rowCount: number;
-  /** There were more rows than RAW_MAX_ROWS. */
+  /** There were more rows than are kept, see Budget. */
   truncated?: true;
 }
 
@@ -17,14 +18,137 @@ export interface RawTable {
  */
 export const RAW_MAX_ROWS = 100_000;
 
+/** About how much a value takes, here and in the reply. */
+function sizeOf(v: unknown): number {
+  if (typeof v === "string") return 16 + v.length;
+  if (!v || typeof v !== "object" || v instanceof Date) return 16;
+  if (ArrayBuffer.isView(v)) return 16 + v.byteLength;
+  let n = 16;
+  if (Array.isArray(v)) for (const x of v) n += sizeOf(x);
+  else for (const k in v) n += k.length + sizeOf((v as Record<string, unknown>)[k]);
+  return n;
+}
+
+/** What one request may keep of the rows it reads, in all of its statements. */
+export class Budget {
+  /** About the most bytes: an eighth of the memory that Node may use, and 250 MB at most. */
+  static max = Math.min(250_000_000, Math.floor(getHeapStatistics().heap_size_limit / 8));
+  /** Rows were let go of. */
+  cut = false;
+  left: number;
+  /** `copies`: how often the reply has each row. */
+  constructor(copies = 1) {
+    this.left = Budget.max / copies;
+  }
+  /** Whether there is room for a row beside `held` others of its result. Of each result the first one is kept. */
+  keeps(held: number, row: unknown, size = sizeOf): boolean {
+    if (held >= RAW_MAX_ROWS || (held && this.left <= 0)) {
+      this.cut = true;
+      return false;
+    }
+    this.left -= size(row);
+    return true;
+  }
+}
+
 /** A list for a driver to fill, which lets go of what is more than that. */
-function capped(list: unknown[]): unknown[] {
+function capped(list: unknown[], budget: Budget): unknown[] {
   let more = 0;
   Object.defineProperties(list, {
-    push: { value: (...rows: unknown[]) => { for (const r of rows) list.length < RAW_MAX_ROWS ? (list[list.length] = r) : more++; return list.length; } },
+    push: { value: (...rows: unknown[]) => { for (const r of rows) budget.keeps(list.length, r) ? (list[list.length] = r) : more++; return list.length; } },
     more: { get: () => more },
   });
   return list;
+}
+/** The same for a command of mysql2, which puts the rows of the result that it reads there. */
+function capCommand<T>(command: T, budget: Budget): T {
+  if (command && typeof command === "object" && "_currentRows" in command) {
+    let list = command._currentRows;
+    Object.defineProperty(command, "_currentRows", { get: () => list, set: (to) => (list = Array.isArray(to) ? capped(to, budget) : to) });
+  }
+  return command;
+}
+/** The same for node-postgres: sends a query that asks before it reads a row. Null if this isn't node-postgres, or its native version. */
+function pgHeld(conn: object, original: (...args: unknown[]) => unknown, config: object, rest: unknown[], budget: Budget): { sent: unknown } | null {
+  const Query = (conn.constructor as { Query?: PgQuery }).Query;
+  if (!("connectionParameters" in conn) || !Query?.prototype?.handleDataRow) return null;
+  const send = (answer: (e: unknown, r: unknown) => void) => {
+    const query = new Query({ ...config, ...(Array.isArray(rest[0]) ? { values: rest[0] } : {}) }, undefined, answer);
+    const keep = query.handleDataRow;
+    query.handleDataRow = function (row) {
+      if (budget.keeps(this._result?.rows?.length ?? 0, row, () => row.length ?? 0)) keep.call(this, row);
+    };
+    return original.call(conn, query);
+  };
+  const done = rest[rest.length - 1];
+  if (typeof done === "function") return { sent: send(done as (e: unknown, r: unknown) => void) }; // TypeORM's way with CockroachDB
+  return { sent: new Promise((resolve, reject) => send((e, r) => (e ? reject(e) : resolve(r)))) };
+}
+/** While `work` runs, what this runner's connection reads stays within the budget (PostgreSQL and MySQL). */
+export async function holding<T>(runner: QueryRunner, budget: Budget, work: () => Promise<T>): Promise<T> {
+  const conn = (await runner.connect()) as { query?: (...args: unknown[]) => unknown } | undefined;
+  if (typeof conn?.query !== "function") return work();
+  const own = Object.getOwnPropertyDescriptor(conn, "query");
+  const original = conn.query;
+  conn.query = function (this: unknown, q: unknown, ...rest: unknown[]) {
+    const held = typeof q === "string" ? pgHeld(conn, original, { text: q }, rest, budget) : null;
+    return held ? held.sent : capCommand(original.call(this, q, ...rest), budget);
+  };
+  try {
+    return await work();
+  } finally {
+    if (own) Object.defineProperty(conn, "query", own);
+    else delete conn.query;
+  }
+}
+/** The rows of a query that Studio built, within the budget, in the form that TypeORM gives them. */
+export async function heldRows(ds: DataSource, runner: QueryRunner, qb: SelectQueryBuilder<ObjectLiteral>, budget: Budget): Promise<Record<string, unknown>[]> {
+  const work = () => qb.setQueryRunner(runner).getRawMany();
+  const { type } = ds.options;
+  if (type === "mssql") return streaming(runner, budget, work);
+  if (type !== "better-sqlite3" && type !== "sqljs") return holding(runner, budget, work);
+  // SQLite's query runner is the application's too: read directly
+  const conn = (await runner.connect()) as { prepare: (sql: string) => SqliteStatement };
+  const [text, values] = qb.getQueryAndParameters();
+  return sqliteLogged(ds, runner, text, values, (given) => {
+    const rows = capped([], budget);
+    for (const row of type === "sqljs" ? sqljsRows(conn as unknown as Sqljs, text, given) : conn.prepare(text).iterate(...given)) {
+      rows.push(row);
+      if (budget.cut) break;
+    }
+    return rows as Record<string, unknown>[];
+  });
+}
+
+function* sqljsRows(conn: Sqljs, text: string, values: unknown[]) {
+  const stmt = conn.prepare(text);
+  try {
+    stmt.bind(values);
+    while (stmt.step()) yield stmt.getAsObject();
+  } finally {
+    stmt.free();
+  }
+}
+
+type MssqlClass = new (parent: unknown) => { query(text: string): Promise<object>; on(event: string, listener: (x: never) => void): unknown };
+/** While `work` runs, this runner, which is Studio's own, reads the rows of SQL Server one by one. */
+async function streaming<T>(runner: QueryRunner, budget: Budget, work: () => Promise<T>): Promise<T> {
+  const own = runner as unknown as { driver: { mssql: { Request: MssqlClass } } };
+  const { driver } = own, { mssql } = driver;
+  class Request extends mssql.Request {
+    async query(text: string) {
+      const read = mssqlSets(this, budget);
+      const result = await super.query(text);
+      const recordsets = read();
+      return { ...result, recordsets, recordset: recordsets[0] };
+    }
+  }
+  own.driver = Object.create(driver, { mssql: { value: Object.create(mssql, { Request: { value: Request } }) } }) as typeof driver;
+  try {
+    return await work();
+  } finally {
+    own.driver = driver;
+  }
 }
 /** Says of a table how many rows there were. */
 const outOf = (table: RawTable, total: number): RawTable => (total > table.rows.length ? { ...table, rowCount: total, truncated: true } : table);
@@ -101,7 +225,7 @@ const MYSQL_MOMENT = new Set([7, 12]);
 
 type Field = { name: string; dataTypeID?: number; columnType?: number; type?: number };
 type PgQuery = {
-  new (config: object, values: undefined, done: (e: unknown, r: unknown) => void): { handleDataRow(this: { _result?: { rows?: unknown[] } }, row: unknown): void };
+  new (config: object, values: undefined, done: (e: unknown, r: unknown) => void): { handleDataRow(this: { _result?: { rows?: unknown[] } }, row: { length?: number }): void };
   prototype?: { handleDataRow?: unknown };
 };
 type PgResult = { fields?: Field[]; rows?: unknown[]; rowCount?: number | null; affectedRows?: number };
@@ -125,11 +249,11 @@ function collect(cells: unknown[], conn: object) {
  * which is this runner's alone, asks its driver for arrays. SQLite has one connection for everyone,
  * so there the statement is read directly.
  */
-export async function runReadingColumns(ds: DataSource, runner: QueryRunner, text: string, values: unknown[]): Promise<RawTable[]> {
+export async function runReadingColumns(ds: DataSource, runner: QueryRunner, text: string, values: unknown[], budget: Budget): Promise<RawTable[]> {
   const t = ds.options.type;
   const conn = (await runner.connect()) as { query?: (...args: unknown[]) => unknown; prepare?: (sql: string) => SqliteStatement } | undefined;
-  if (t === "better-sqlite3" && typeof conn?.prepare === "function") return [readSqlite(ds, runner, conn.prepare.bind(conn), text, values)];
-  if (t === "sqljs" && typeof conn?.prepare === "function") return [await readSqljs(runner, conn as unknown as Sqljs, text, values)];
+  if (t === "better-sqlite3" && typeof conn?.prepare === "function") return [readSqlite(ds, runner, conn.prepare.bind(conn), text, values, budget)];
+  if (t === "sqljs" && typeof conn?.prepare === "function") return [await readSqljs(runner, conn as unknown as Sqljs, text, values, budget)];
 
   let rows: unknown;
   let fields: unknown;
@@ -152,31 +276,17 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
       if (mysql && !("execute" in conn)) Object.assign(arrays, { typeCast: collect(cells, conn) });
       const sent = plain ? q : arrays;
       const done = rest[rest.length - 1];
-      const Query = (conn.constructor as { Query?: PgQuery }).Query;
-      if (pg && !plain && Query?.prototype?.handleDataRow) {
-        const send = (answer: (e: unknown, r: unknown) => void) => {
-          const query = new Query({ ...arrays, ...(Array.isArray(rest[0]) ? { values: rest[0] } : {}) }, undefined, (e, r) => answer(e, (rows = r)));
-          const keep = query.handleDataRow;
-          query.handleDataRow = function (row) {
-            if ((this._result?.rows?.length ?? 0) < RAW_MAX_ROWS) keep.call(this, row);
-          };
-          return original.call(this, query);
-        };
-        if (typeof done === "function") return send(done as (e: unknown, r: unknown) => void); // TypeORM's way with CockroachDB
-        return new Promise((resolve, reject) => send((e, r) => (e ? reject(e) : resolve(r))));
+      if (pg) {
+        const note = typeof done === "function" ? [...rest.slice(0, -1), (e: unknown, r: unknown) => (done as (...a: unknown[]) => void)(e, (rows = r))] : rest;
+        const held = pgHeld(conn, original, arrays, note, budget);
+        if (held) return typeof done === "function" ? held.sent : (held.sent as Promise<unknown>).then((r) => (rows = r));
       }
       if (typeof done === "function") {
         rest[rest.length - 1] = (err: unknown, r: unknown, f: unknown) => {
           [rows, fields] = [r, f];
           (done as (...a: unknown[]) => void)(err, r, f);
         };
-        const command = original.call(this, sent, ...rest);
-        // where mysql2 puts the rows of the result that it reads
-        if (command && typeof command === "object" && "_currentRows" in command) {
-          let list = command._currentRows;
-          Object.defineProperty(command, "_currentRows", { get: () => list, set: (to) => (list = Array.isArray(to) ? capped(to) : to) });
-        }
-        return command;
+        return capCommand(original.call(this, sent, ...rest), budget);
       }
       const answer = original.call(this, sent, ...rest);
       if (answer && typeof (answer as Promise<unknown>).then === "function") return (answer as Promise<unknown>).then((r) => (rows = r));
@@ -189,7 +299,7 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
       if (own) Object.defineProperty(conn, "query", own);
       else delete conn.query;
     }
-    if (pg && rows) return (Array.isArray(rows) ? rows : [rows]).map((r: PgResult) => pgTable(r));
+    if (pg && rows) return (Array.isArray(rows) ? rows : [rows]).map((r: PgResult) => pgTable(r, budget));
     // CALL answers with [rows, rows, …, header] and as many lists of fields
     if (mysql && Array.isArray(fields)) {
       const offset = mysqlOffset((ds.options as { timezone?: unknown }).timezone);
@@ -214,18 +324,21 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
   return [objectRows(r.records, r.affected)];
 }
 
-function pgTable(r: PgResult): RawTable {
+function pgTable(r: PgResult, budget: Budget): RawTable {
   const fields = r.fields ?? [];
   const changed = r.rowCount ?? r.affectedRows ?? 0; // PGlite's name for it
   if (!fields.length && r.rows?.length) return objectRows(r.rows, changed);
   // rows as objects, of a driver in the place of node-postgres: of equal names only the last is there
   const rows = (r.rows ?? []).map((row) => (Array.isArray(row) ? row : fields.map((f) => (row as Record<string, unknown>)[f.name])));
   const table = tableOf(fields.map((f) => f.name), rows, fields.map((f) => PG_READS.get(f.dataTypeID)));
-  if (table.rows.length === RAW_MAX_ROWS) return outOf(table, changed);
+  if (budget.cut && fields.length) return outOf(table, changed);
   return fields.length ? { ...table, rowCount: table.rows.length || changed } : { ...table, rows: [], rowCount: changed };
 }
 
 interface SqljsStatement {
+  bind(values: unknown[]): boolean;
+  step(): boolean;
+  free(): boolean;
   getColumnNames(): string[];
   get(params: null, config: { useBigInt: boolean }): unknown[];
   getAsObject(): object;
@@ -236,11 +349,11 @@ interface Sqljs {
 }
 
 /** sql.js gives rows as objects, where equal names overwrite each other: its statement can give lists too. */
-async function readSqljs(runner: QueryRunner, conn: Sqljs, text: string, values: unknown[]): Promise<RawTable> {
+async function readSqljs(runner: QueryRunner, conn: Sqljs, text: string, values: unknown[], budget: Budget): Promise<RawTable> {
   const own = Object.getOwnPropertyDescriptor(conn, "prepare");
   const original = conn.prepare;
   let names: string[] = [];
-  const rows = capped([]) as unknown[][];
+  const rows = capped([], budget) as unknown[][];
   conn.prepare = function (sql: string) {
     const stmt = original.call(this, sql);
     if (sql !== text) return stmt;
@@ -273,23 +386,31 @@ interface SqliteStatement {
   run(...values: unknown[]): { changes: number };
 }
 
-function readSqlite(ds: DataSource, runner: QueryRunner, prepare: (sql: string) => SqliteStatement, text: string, given: unknown[]): RawTable {
-  const values = given.map((v) => (typeof v === "boolean" ? (v ? 1 : 0) : v));
-  const started = performance.now();
-  void ds.logger.logQuery(text, values, runner);
-  try {
+function readSqlite(ds: DataSource, runner: QueryRunner, prepare: (sql: string) => SqliteStatement, text: string, given: unknown[], budget: Budget): RawTable {
+  return sqliteLogged(ds, runner, text, given, (values) => {
     let stmt = prepare(text);
     let table: RawTable;
     if (stmt.reader) {
       const names = stmt.columns().map((c) => c.name);
       stmt = stmt.raw(true);
       if (stmt.safeIntegers) stmt = stmt.safeIntegers(true);
-      const rows = capped([]);
+      const rows = capped([], budget);
       for (const row of stmt.iterate(...values)) rows.push(row);
       table = outOf(tableOf(names, rows as unknown[][], names.map(() => safeInteger)), rows.length + moreOf(rows));
     } else table = { columns: [], rows: [], rowCount: stmt.run(...values).changes };
-    logStudioOperation(text, performance.now() - started, null);
     return table;
+  });
+}
+
+/** Runs a statement on SQLite directly, and logs it as TypeORM would. */
+function sqliteLogged<T>(ds: DataSource, runner: QueryRunner, text: string, given: unknown[], run: (values: unknown[]) => T): T {
+  const values = given.map((v) => (typeof v === "boolean" ? (v ? 1 : 0) : v));
+  const started = performance.now();
+  void ds.logger.logQuery(text, values, runner);
+  try {
+    const out = run(values);
+    logStudioOperation(text, performance.now() - started, null);
+    return out;
   } catch (e) {
     void ds.logger.logQueryError(e as Error, text, values, runner);
     logStudioOperation(text, performance.now() - started, (e as Error).message);
@@ -307,11 +428,11 @@ export function mssqlTable(set: MssqlRecordset, ds: DataSource): RawTable {
 }
 
 /** The results of a request, read row by row, and the error as it comes when it is read at once. */
-export function mssqlSets(given: object) {
+export function mssqlSets(given: object, budget: Budget) {
   const request = given as { stream?: boolean; on(event: string, listener: (x: never) => void): unknown };
   const sets: MssqlRecordset[] = [], errors: Error[] = [];
   request.stream = true;
-  request.on("recordset", (columns: MssqlRecordset["columns"]) => sets.push(Object.assign(capped([]), { columns })));
+  request.on("recordset", (columns: MssqlRecordset["columns"]) => sets.push(Object.assign(capped([], budget), { columns })));
   request.on("row", (row: unknown) => sets[sets.length - 1].push(row));
   request.on("error", (e: Error) => errors.push(e));
   return () => {
