@@ -622,6 +622,8 @@ All notable changes to this project are listed here. The format follows
   and an axis across zero says 0, not -6.61744e-24.
 - **Ctrl+C copies the rows that are ticked.** After Shift+click on a second row the browser copied the text between the
   two, without the last row; with one row ticked nothing was copied.
+- **Phone: the menu of views opens above the sidebar.** It opened behind it, so SQL, the diagram, objects and the console
+  could not be reached.
 
 ## [2.2.2] - 2026-12-20
 

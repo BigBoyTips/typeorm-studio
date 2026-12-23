@@ -3738,6 +3738,42 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("on a phone, the menu of views opens above the sidebar and leads to each view", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [new EntitySchema({ name: "P", columns: { id: { type: Number, primary: true } } })], synchronize: true }).initialize();
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const ctx = await browser.newContext({ viewport: { width: 412, height: 839 }, hasTouch: true });
+    const tab = await ctx.newPage();
+    tab.setDefaultTimeout(5000);
+    tab.on("pageerror", (e) => errors.push(e.message));
+    const open = (id) => tab.evaluate((q) => (q === "drawer" ? document.querySelector("#app").classList.contains("drawer-open") : !document.querySelector("#menu").classList.contains("hidden")), id);
+    try {
+      await tab.goto(`http://127.0.0.1:${studio.address().port}/#table=P&view=table`);
+      await tab.waitForSelector("#grid thead .name");
+      for (const view of ["visualizer", "objects", "console", "sql", "queries", "queries"]) {
+        await tab.locator(".sidebar-toggle:visible").first().tap();
+        await tab.waitForTimeout(250);
+        await tab.tap("#more-btn");
+        await tab.tap(`#menu [data-view="${view}"]`);
+        await tab.waitForSelector(`#view-${view}`, { state: "visible" });
+        assert(!(await open("drawer")) && !(await open("menu")), `${view}: the sidebar and the menu are closed`);
+      }
+      await tab.locator(".sidebar-toggle:visible").first().tap();
+      await tab.waitForTimeout(250);
+      await tab.tap("#more-btn");
+      await tab.keyboard.press("Escape");
+      assert((await open("drawer")) && !(await open("menu")), "Escape closes the menu first");
+      await tab.keyboard.press("Escape");
+      assert(!(await open("drawer")), "and then the sidebar");
+    } finally {
+      await ctx.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

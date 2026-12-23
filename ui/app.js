@@ -864,7 +864,7 @@
   /* views                                                            */
   /* ================================================================ */
   function setView(view) {
-    if (view === S.view && view !== "table") return;
+    if (view === S.view && view !== "table") return closeDrawer();
     if (S.view === "table" && view !== "table" && hasPending() && !confirm("You have unsaved edits. Leave them pending?")) return;
     if (!leaveObjects()) return;
     S.view = view;
