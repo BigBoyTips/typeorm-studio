@@ -654,6 +654,8 @@ All notable changes to this project are listed here. The format follows
   every app there, until one of them answered 400 or 431 because the header was too long. Studio keeps the ten latest.
 - **Typing Japanese, Chinese or Korean:** the Enter that confirms a word no longer saves the cell with half of it and closes
   the editor, nor does Escape throw the edit away. The same goes for the search boxes, filters and dialogs.
+- **Shortcuts on keyboards of other scripts** (Russian, Greek, Arabic, Khmer…): Ctrl/⌘ with S, Z, Y, D, A, K and F did
+  nothing there, or what the browser does with them. Typing a Khmer or Hindi letter of two characters now starts an edit.
 
 ## [2.2.2] - 2026-12-20
 

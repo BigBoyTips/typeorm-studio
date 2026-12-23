@@ -3969,6 +3969,37 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("shortcuts and typing in the grid work on keyboards of other scripts", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.goto(`${BASE}#table=post&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      // a key as the browser reports it: what it types, and where it is on the keyboard
+      const press = (key, code, how = {}) => tab.evaluate(([k, c, h]) => !document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: k, code: c, bubbles: true, cancelable: true, ...h })), [key, code, how]);
+      const column = (await tab.$$eval("#grid thead th", (all) => all.map((h) => h.querySelector(".name")?.textContent))).indexOf("title") - 1;
+      const cell = tab.locator(`#grid td[data-r="0"][data-c="${column}"]`);
+      const before = await cell.textContent();
+      await cell.click();
+      assert(await press("ាំ", "KeyA", { shiftKey: true }), "a key of two characters starts an edit");
+      assert((await tab.locator("#popover textarea, #popover input").first().inputValue()) === "ាំ", "with what it types");
+      await tab.keyboard.press("Enter");
+      await tab.waitForFunction(() => /Save 1 row/.test(document.querySelector("#save-btn").textContent));
+      assert(await press("я", "KeyZ", { ctrlKey: true }), "Ctrl+Z on a Russian keyboard");
+      assert((await cell.textContent()) === before, "undoes the edit");
+      assert(await press("Я", "KeyZ", { ctrlKey: true, shiftKey: true }), "and Ctrl+Shift+Z");
+      assert((await cell.textContent()) === "ាំ", "brings it back");
+      assert(await press("я", "KeyZ", { ctrlKey: true }), "Ctrl+Z again");
+      assert(await press("λ", "KeyK", { ctrlKey: true }), "Ctrl+K");
+      await tab.waitForSelector("#menu.palette:not(.hidden)");
+      await tab.keyboard.press("Escape");
+      // on a keyboard with Latin letters it is the letter that counts, wherever its key is
+      await cell.click();
+      assert(!(await press("w", "KeyZ", { ctrlKey: true })), "Ctrl+W of a French keyboard is not Ctrl+Z");
+    } finally {
+      await tab.close();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

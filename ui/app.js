@@ -37,6 +37,8 @@
   };
   const uid = () => Math.random().toString(36).slice(2, 9);
   const MOD_KEY = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
+  /** The letter of a shortcut. On a keyboard for Russian, Greek or Khmer the key that has the Z types another, so there it goes by the key. */
+  const letter = (e) => (/[^\x00-\x7f]/.test(e.key) && /^Key[A-Z]$/.test(e.code) ? e.code.slice(3) : e.key).toLowerCase();
   const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
   const relText = (t) => t.relations.map((r) => `${r.name} › ${r.target}`).join(" · ");
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -2735,15 +2737,15 @@
   function onGridKey(e) {
     if (S.view !== "table" || !T()) return;
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === "s") { if (hasPending()) { e.preventDefault(); save(); } return; }
-    if (mod && !e.shiftKey && e.key.toLowerCase() === "z" && document.activeElement === $("#grid-wrap") && lastSave?.table === S.table && !hasPending()) { e.preventDefault(); undoLastSave(); return; }
+    if (mod && letter(e) === "s") { if (hasPending()) { e.preventDefault(); save(); } return; }
+    if (mod && !e.shiftKey && letter(e) === "z" && document.activeElement === $("#grid-wrap") && lastSave?.table === S.table && !hasPending()) { e.preventDefault(); undoLastSave(); return; }
     if (document.activeElement !== $("#grid-wrap")) return;
     const k = e.key;
     // undo / redo staged changes; with nothing to undo, Ctrl/Cmd+Z is left to other handlers
-    if (mod && !e.altKey && k.toLowerCase() === "z" && !e.shiftKey && undoStack.length) { e.preventDefault(); undoStaged(); return; }
-    if (mod && !e.altKey && ((k.toLowerCase() === "z" && e.shiftKey) || k.toLowerCase() === "y") && redoStack.length) { e.preventDefault(); redoStaged(); return; }
+    if (mod && !e.altKey && letter(e) === "z" && !e.shiftKey && undoStack.length) { e.preventDefault(); undoStaged(); return; }
+    if (mod && !e.altKey && ((letter(e) === "z" && e.shiftKey) || letter(e) === "y") && redoStack.length) { e.preventDefault(); redoStaged(); return; }
     // Ctrl/Cmd+D: fill down, as in spreadsheets (instead of the browser's bookmark)
-    if (mod && !e.shiftKey && !e.altKey && k.toLowerCase() === "d") { e.preventDefault(); fillDown(); return; }
+    if (mod && !e.shiftKey && !e.altKey && letter(e) === "d") { e.preventDefault(); fillDown(); return; }
     if (k === " " && e.shiftKey && !mod) { e.preventDefault(); togglePanelMode("row"); return; }
     // Ctrl+Space selects the focused column, as in spreadsheets
     if (k === " " && e.ctrlKey && !e.shiftKey && !e.altKey && S.focus) { e.preventDefault(); selectColumn(S.focus.c, false); return; }
@@ -2753,7 +2755,7 @@
     if (k === "End") { e.preventDefault(); moveFocus(mod ? 99999 : 0, 99999, e.shiftKey); return; }
     if (k === "PageDown") { e.preventDefault(); moveFocus(15, 0, e.shiftKey); return; }
     if (k === "PageUp") { e.preventDefault(); moveFocus(-15, 0, e.shiftKey); return; }
-    if (mod && !e.shiftKey && !e.altKey && k.toLowerCase() === "a") { e.preventDefault(); selectAllCells(); return; }
+    if (mod && !e.shiftKey && !e.altKey && letter(e) === "a") { e.preventDefault(); selectAllCells(); return; }
     if (k === "Escape") { S.focus = null; S.anchor = null; paintFocus(); return; }
     if (!S.focus) return;
     const dr = rowAt(S.focus.r);
@@ -2780,7 +2782,8 @@
       render();
       return;
     }
-    if (k.length === 1 && !mod && !e.altKey && gc && gc.col && !["boolean", "enum", "datetime", "json"].includes(gc.col.group)) {
+    // what the key types: a Khmer or Hindi one can be two characters, while names of keys (Enter, F5) are plain ASCII
+    if ((k.length === 1 || /[^\x00-\x7f]/.test(k)) && !mod && !e.altKey && gc && gc.col && !["boolean", "enum", "datetime", "json"].includes(gc.col.group)) {
       e.preventDefault();
       beginEdit(S.focus.r, S.focus.c, k);
     }
@@ -3435,7 +3438,7 @@
     position($("#menu"), anchor);
   }
   function onPaletteKey(e) {
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && letter(e) === "k") {
       e.preventDefault();
       if ($("#menu").classList.contains("palette") && !$("#menu").classList.contains("hidden")) closeFloating();
       else openPalette();
@@ -4784,7 +4787,7 @@
     });
     // Ctrl/Cmd + F finds in the diagram rather than in the page while the Visualizer is open
     document.addEventListener("keydown", (e) => {
-      if (S.view !== "visualizer" || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "f" || e.shiftKey || e.altKey) return;
+      if (S.view !== "visualizer" || !(e.ctrlKey || e.metaKey) || letter(e) !== "f" || e.shiftKey || e.altKey) return;
       e.preventDefault();
       input.focus();
       input.select();
@@ -5551,7 +5554,7 @@
       openSqlFile(e.dataTransfer.files[0]);
     }, true);
     document.addEventListener("keydown", (e) => {
-      if (S.view !== "sql" || !(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== "s") return;
+      if (S.view !== "sql" || !(e.ctrlKey || e.metaKey) || e.altKey || letter(e) !== "s") return;
       e.preventDefault(); // not the browser's "Save page"
       if (e.shiftKey) saveSqlFile();
       else if (editor) saveQuery(editor.getValue().trim());
@@ -7013,7 +7016,7 @@
       const t = e.target instanceof Element ? e.target : null;
       const typing = !!t && !!t.closest("input, textarea, select, [contenteditable], .cm-editor, dialog");
       const mod = e.ctrlKey || e.metaKey;
-      const find = mod && e.key.toLowerCase() === "f" && !typing;
+      const find = mod && letter(e) === "f" && !typing;
       const slash = !mod && e.key === "/" && !typing && t !== $("#grid-wrap") && !floatingAnchor;
       if (!find && !slash) return;
       e.preventDefault();
