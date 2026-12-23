@@ -47,7 +47,11 @@ export function skipToken(sql: string, i: number, driver: string): number {
   const q = driver === "oracle" && /^q'\S$/i.test(sql.slice(i, i + 3)) && !/[\w$]/.test(sql[i - 1] ?? "") ? sql[i + 2] : "";
   if (q) return after(`${{ "[": "]", "(": ")", "{": "}", "<": ">" }[q] ?? q}'`, i + 3);
   // [quoted name]; in PostgreSQL an array
-  if (ch === "[" && /mssql|sqlite|sqljs/.test(driver)) return after("]", i + 1);
+  if (ch === "[" && /mssql|sqlite|sqljs/.test(driver)) {
+    let end = after("]", i + 1);
+    while (driver === "mssql" && sql[end] === "]") end = after("]", end + 1); // ]] is a bracket in the name
+    return end;
+  }
   if (ch === "$" && isPostgres(driver) && !/[\w$]/.test(sql[i - 1] ?? "")) {
     const tag = /^\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$/.exec(sql.slice(i, i + 70));
     if (tag) return after(tag[0], i + tag[0].length);
@@ -118,19 +122,21 @@ export function splitBatches(sql: string): (SqlPiece & { times: number })[] {
   return out.filter((b) => hasCode(b.text, "mssql"));
 }
 
-/** Whether a semicolon after this text belongs to the statement: it is in the body of a routine or trigger. */
-function insideBody(text: string, driver: string): boolean {
-  if (!/^\s*(create|alter|begin|declare|--|\/\*)/i.test(text)) return false;
+/**
+ * Whether a statement has a body that its semicolons belong to, by its text up to the first of them:
+ * "batch" when nothing ends it but the end of the batch or block, "end" when the END after a semicolon does.
+ */
+function bodyOf(text: string, driver: string): "batch" | "end" | null {
+  if (isMysql(driver) || !/^\s*(create|alter|begin|declare|--|\/\*)/i.test(text)) return null;
   const code = codeOnly(text, driver);
   // a block goes on up to a line with a slash
-  if (driver === "oracle") return /^\s*(begin|declare|create\s+(or\s+replace\s+)?((non)?editionable\s+)?(procedure|function|trigger|package|type\s+body))\b/i.test(code);
+  if (driver === "oracle") return /^\s*(begin|declare|create\s+(or\s+replace\s+)?((non)?editionable\s+)?(procedure|function|trigger|package|type\s+body))\b/i.test(code) ? "batch" : null;
   // nothing can follow one in its batch
-  if (driver === "mssql") return /^\s*(create|alter)\s+(or\s+alter\s+)?(proc|procedure|function|trigger)\b/i.test(code);
+  if (driver === "mssql") return /^\s*(create|alter)\s+(or\s+alter\s+)?(proc|procedure|function|trigger)\b/i.test(code) ? "batch" : null;
   const body = /sqlite|sqljs/.test(driver)
     ? /^\s*create\s+(temp(orary)?\s+)?trigger\b/i.test(code) && /\bbegin\b/i.test(code)
     : isPostgres(driver) && /^\s*create\b[\s\S]*\bbegin\s+atomic\b/i.test(code);
-  // the END of the body follows a semicolon, the END of a CASE doesn't
-  return body && !/(;|\batomic|\bbegin)\s*end\s*$/i.test(code);
+  return body ? "end" : null;
 }
 
 /**
@@ -142,10 +148,16 @@ export function splitStatements(sql: string, driver = ""): SqlPiece[] {
   const out: SqlPiece[] = [];
   let start = 0;
   let delimiter = ";";
+  let body: ReturnType<typeof bodyOf> | undefined; // of the statement that starts at `start`, once it had a semicolon
+  let last = 0; // that semicolon, so that no text is read twice: a procedure can have thousands
+  const startAt = (next: number) => {
+    start = last = next;
+    body = undefined;
+  };
   const push = (end: number, next: number) => {
     const p = piece(sql, start, end);
     if (p.text) out.push(p);
-    start = next;
+    startAt(next);
   };
   for (let i = 0; i < sql.length; ) {
     if (lineStart(sql, i)) {
@@ -156,7 +168,7 @@ export function splitStatements(sql: string, driver = ""): SqlPiece[] {
       else if (slash) push(i, i + slash);
       else if (change && !hasCode(sql.slice(start, i), driver)) {
         delimiter = change.delimiter;
-        start = i + change.length;
+        startAt(i + change.length);
       }
       if (start > i) {
         i = start;
@@ -169,7 +181,12 @@ export function splitStatements(sql: string, driver = ""): SqlPiece[] {
       continue;
     }
     const end = skipToken(sql, i, driver);
-    if (end === i && sql[i] === ";" && delimiter === ";" && !insideBody(sql.slice(start, i), driver)) push(i, i + 1);
+    if (end === i && sql[i] === ";" && delimiter === ";") {
+      if (body === undefined) body = bodyOf(sql.slice(start, i), driver);
+      // the END of the body follows a semicolon, the END of a CASE doesn't
+      if (!body || (body === "end" && /(;|\batomic|\bbegin)\s*end\s*$/i.test(codeOnly(sql.slice(last, i), driver)))) push(i, i + 1);
+      else last = i;
+    }
     i = Math.max(end, i + 1);
   }
   push(sql.length, sql.length);
