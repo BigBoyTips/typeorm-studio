@@ -4,14 +4,21 @@
  * document is kept as its text, and goes over the API as {"$json": "<the text>"}.
  */
 
-const LITERALS = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/g;
+/** `s` without the `ch`s it ends with. As a pattern, /0+$/ tries each run of zeros again from each of its zeros. */
+export function trimEndOf(s: string, ch: string): string {
+  let end = s.length;
+  while (end && s[end - 1] === ch) end--;
+  return s.slice(0, end);
+}
+
+const LITERALS = /"(?:[^"\\]|\\.)*(?:"|\\?$)|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/g;
 
 /** Digits and exponent of a number as written, so that 1.50, 1.5 and 15e-1 are the same. */
 function canonical(number: string): string {
   const m = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([-+]?\d+))?$/.exec(number);
   if (!m) return number;
   const digits = (m[2] + (m[3] ?? "")).replace(/^0+/, "");
-  const kept = digits.replace(/0+$/, "");
+  const kept = trimEndOf(digits, "0");
   return kept ? `${m[1]}${kept}e${Number(m[4] ?? 0) - (m[3] ?? "").length + digits.length - kept.length}` : "0";
 }
 
