@@ -582,6 +582,8 @@ All notable changes to this project are listed here. The format follows
   changed by someone else, and one with a transformer had no value at all.
 - **PostgreSQL and SQL Server: tables whose entity has an order of its own, `@Entity({ orderBy })`, can be opened.** The
   order was also put on the query that counts the rows, which these databases refuse.
+- **A `Set` or `Map` that a column's transformer gives** is shown as a list, `["a","b"]`. It was shown as `{}`, and saving
+  that stored `{,}` or the like. A class that refers to itself no longer fails the whole table: its text is shown.
 
 ## [2.2.2] - 2026-12-20
 

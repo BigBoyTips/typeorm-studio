@@ -98,6 +98,7 @@ export function plainNumber(text: string): string | undefined {
 /** JSON-safe encoding for driver values (bigint, Buffer), as replies send them. */
 export function jsonReplacer(_key: string, value: unknown) {
   if (typeof value === "bigint") return value.toString();
+  if (value instanceof Map || value instanceof Set) return [...value]; // what a transformer may give, and JSON has as {}
   // JSON has no Infinity or NaN and would write null, which is shown and copied as NULL
   if (typeof value === "number" && !Number.isFinite(value)) return String(value);
   if (value && typeof value === "object" && (value as { type?: string }).type === "Buffer" && Array.isArray((value as { data?: unknown }).data)) {
@@ -1669,7 +1670,14 @@ export class TypeormStudioAdapter {
     if (this.dataSource.options.type === "oracle" && this.exactDecimal(c) && !c.transformer) return v;
     // SQLite stores the 19.99 of a property of type Number, whose column is an integer. TypeORM reads 19, and rounds what exactInteger() gives as text.
     if (c.type === Number && !c.transformer && SQLITE.test(String(this.dataSource.options.type)) && (typeof v === "number" || (typeof v === "string" && /^-?\d{16,}$/.test(v)))) return v;
-    const value: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
+    let value: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
+    if (c.transformer && value && typeof value === "object") {
+      try {
+        JSON.stringify(value, jsonReplacer);
+      } catch {
+        value = String(value); // a class that refers to itself, which would fail the whole reply
+      }
+    }
     return columnType(c).name === "bit" && columnType(c).group === "boolean" ? bitAsBoolean(value) : value;
   }
 

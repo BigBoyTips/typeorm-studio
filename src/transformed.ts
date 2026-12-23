@@ -14,7 +14,7 @@ const isPlain = (v: unknown): boolean => typeof v === "object" && v !== null && 
 
 /** A value as the UI gets it: a date and a bigint as text, a class by its toJSON. */
 function sent(v: unknown): unknown {
-  const text = JSON.stringify(v, (_k, x: unknown) => (typeof x === "bigint" ? String(x) : x && isPlain(x) && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+  const text = JSON.stringify(v, (_k, x: unknown) => (typeof x === "bigint" ? String(x) : x instanceof Set || x instanceof Map ? [...x] : x && isPlain(x) && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
   return text === undefined ? null : JSON.parse(text);
 }
 const textOf = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
@@ -33,6 +33,7 @@ export function readTransformed(c: ColumnMetadata, text: string, read: (v: unkno
   const fits = (x: unknown): boolean => {
     const stored = to(x);
     if (stored === undefined || stored === null) return false;
+    if (typeof stored === "string" && /\[object \w+\]/.test(stored)) return false; // it takes a class, whose text this isn't
     if (typeof x !== "string" && (stored === x ? typeof x === "object" : isPlain(stored))) return false; // left as it is, so not a value it knows
     const given = sent(x);
     let shown: unknown = null;
@@ -56,10 +57,24 @@ export function readTransformed(c: ColumnMetadata, text: string, read: (v: unkno
     }
   };
 
+  /** The Set or Map that a transformer gives, which is shown as a list. */
+  const collection = (list: unknown[]): { value: unknown } | undefined => {
+    for (const make of [() => new Map(list as [unknown, unknown][]), () => new Set(list)]) {
+      try {
+        const x = make(), stored = to(x), back = from(stored);
+        if (stored === x) return undefined;
+        if (back instanceof Map ? x instanceof Map : back instanceof Set && x instanceof Set) return { value: x };
+      } catch {
+        // not that one
+      }
+    }
+    return undefined;
+  };
+
   const s = text.trim();
   // an object first: a transformer that takes any JSON takes its text as well, and would store that
   const json = /^[[{]/.test(s) ? parsed(s) : undefined;
-  const object = json === undefined ? undefined : tryIt(() => json);
+  const object = json === undefined ? undefined : (Array.isArray(json) && collection(json)) || tryIt(() => json);
   if (object) return object.value;
 
   problem = undefined;

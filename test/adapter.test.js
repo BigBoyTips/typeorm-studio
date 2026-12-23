@@ -4354,3 +4354,64 @@ test("a table whose entity has an order of its own is counted, paged and searche
     await own.destroy();
   }
 });
+
+test("a Set, a Map or a class of the application, given by a transformer, is shown, filtered and saved whole", async () => {
+  class Point {
+    constructor(x, y) { this.x = x; this.y = y; this.self = { point: this }; }
+    toString() { return `${this.x} ${this.y}`; }
+  }
+  class Money {
+    constructor(text) { [this.amount, this.currency] = text.split(" "); }
+    toString() { return `${this.amount} ${this.currency}`; }
+  }
+  const nullable = (f) => (v) => (v === null || v === undefined ? v : f(v));
+  const column = (to, from) => ({ type: String, length: 100, nullable: true, transformer: { to: nullable(to), from: nullable(from) } });
+  const own = await new DataSource({
+    ...CONNECTIONS[DB],
+    entities: [new EntitySchema({
+      name: "StudioClassy", tableName: "studio_classy",
+      columns: {
+        id: { type: Number, primary: true },
+        tags: column((v) => [...v].join(","), (v) => new Set(v.split(","))),
+        sized: column((v) => `${v.size}:${[...v].join(",")}`, (v) => new Set(v.slice(v.indexOf(":") + 1).split(","))), // takes nothing but a Set
+        pairs: column((v) => JSON.stringify([...v.entries()]), (v) => new Map(JSON.parse(v))),
+        point: column((v) => v.toString(), (v) => new Point(...v.split(" ").map(Number))),
+        price: column((v) => v.toString(), (v) => new Money(v)),
+      },
+    })],
+    synchronize: true,
+  }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const send = async (request) => {
+      const r = JSON.parse(JSON.stringify(await run({ table: "StudioClassy", ...request }), jsonReplacer));
+      return r;
+    };
+    const table = own.driver.escape("studio_classy"), stored = async () => (await own.query(`SELECT * FROM ${table}`))[0];
+    const first = { id: 1, tags: "a,b", sized: "2:a,b", pairs: '[["k",1]]', point: "1 2", price: "5 EUR" };
+    await own.query(`INSERT INTO ${table} (id, tags, sized, pairs, point, price) VALUES (1, 'a,b', '2:a,b', '[["k",1]]', '1 2', '5 EUR')`);
+    const [row] = (await send({ procedure: "query", pageIndex: 0, pageSize: 5, sortOrder: [] })).result.rows;
+    assert.deepEqual(row, { id: 1, tags: ["a", "b"], sized: ["a", "b"], pairs: [["k", 1]], point: "1 2", price: { amount: "5", currency: "EUR" } });
+
+    const text = (v) => (typeof v === "string" ? v : JSON.stringify(v));
+    const lists = ["tags", "sized", "pairs", "point"];
+    // saved as they are shown, they stay the same
+    const same = await send({ procedure: "save", updates: [{ row: { id: 1 }, changes: Object.fromEntries(lists.map((k) => [k, text(row[k])])), original: Object.fromEntries(lists.map((k) => [k, row[k]])) }] });
+    assert.equal(same.ok, true, same.error?.message);
+    assert.deepEqual({ ...(await stored()) }, first);
+    const changed = await send({ procedure: "save", updates: [{ row: { id: 1 }, changes: { tags: '["c"]', sized: '["c","d","e"]', pairs: '[["x",2],["y",3]]', point: "3 4", price: "7 USD" }, original: row }] });
+    assert.equal(changed.ok, true, changed.error?.message);
+    assert.deepEqual({ ...(await stored()) }, { id: 1, tags: "c", sized: "3:c,d,e", pairs: '[["x",2],["y",3]]', point: "3 4", price: "7 USD" });
+    for (const [name, value] of [["tags", '["c"]'], ["sized", '["c","d","e"]'], ["pairs", '[["x",2],["y",3]]'], ["point", "3 4"]]) {
+      const found = await send({ procedure: "query", pageIndex: 0, pageSize: 5, sortOrder: [], filter: { kind: "FilterGroup", id: "g", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column: name, operator: "=", value, after: "and" }] } });
+      assert.equal(found.result?.rows.length, 1, `${name} = ${value}: ${found.error?.message}`);
+    }
+    // only the application can make its class of an object: better refused than "[object Object]"
+    const refused = await send({ procedure: "update", updates: [{ row: { id: 1 }, changes: { price: '{"amount":"9","currency":"USD"}' } }] });
+    assert.match(refused.error?.message ?? "", /is not a value of price/);
+    assert.equal((await stored()).price, "7 USD");
+  } finally {
+    await own.query(`DROP TABLE ${own.driver.escape("studio_classy")}`);
+    await own.destroy();
+  }
+});
