@@ -13,7 +13,7 @@ type Transformer = { to(v: unknown): unknown; from(v: unknown): unknown };
 /** What toString() makes of an object that has none of its own. */
 const NO_TEXT = /\[object \w+\]/;
 
-const isPlain = (v: unknown): boolean => typeof v === "object" && v !== null && (Array.isArray(v) || [Object.prototype, null].includes(Object.getPrototypeOf(v)));
+export const isPlain = (v: unknown): boolean => typeof v === "object" && v !== null && (Array.isArray(v) || [Object.prototype, null].includes(Object.getPrototypeOf(v)));
 
 /** A value as the UI gets it: a date and a bigint as text, a class by its toJSON. */
 function sent(v: unknown): unknown {
@@ -120,7 +120,8 @@ export function readTransformed(c: ColumnMetadata, text: string, read: (v: unkno
   });
   if (!refused && problem === undefined && !/array|object|boolean/.test(shownAs)) {
     // nothing says it is wrong, unless nothing at all came of it: a class whose own field is stored
-    return (to(typed) === undefined ? own()?.value : undefined) ?? typed;
+    // or it is a true where the transformer shows, and takes, yes
+    return (to(typed) === undefined || typeof typed === "boolean" ? own()?.value : undefined) ?? typed;
   }
   const why = problem instanceof Error ? ` (its transformer: ${problem.message})` : "";
   const kind = shownAs;
@@ -150,23 +151,32 @@ export function takes(c: ColumnMetadata, n: number): boolean {
   }
 }
 
-/** Whether an object that a transformer gave can be made again from its JSON, which is all that the UI gets of it and sends. */
-export function readsBack(c: ColumnMetadata, value: object, stored: unknown, key: boolean): boolean {
+/**
+ * Whether an object that a transformer gave can be made again from its JSON, which is all that the UI gets of it and sends.
+ * "never" if no other of its class can either: the transformer calls its methods, which JSON hasn't got.
+ */
+export function readsBack(c: ColumnMetadata, value: object, stored: unknown, key: boolean): boolean | "never" {
   if (isPlain(value) || value instanceof Date || value instanceof Uint8Array || value instanceof Set || value instanceof Map) return true;
-  if (key) return false;
+  if (key) return "never";
   try {
     const json = sent(value);
     if (json === null || typeof json !== "object") return true;
     const again = ([] as Transformer[]).concat(c.transformer as unknown as Transformer).reduce((x: unknown, t) => t.to(x), json);
     return textOf(sent(again)) === textOf(sent(stored));
-  } catch {
-    return false; // it needs the methods of its class, or refers to itself
+  } catch (e) {
+    return e instanceof TypeError && /is not a function/.test(e.message) ? "never" : false; // or it refers to itself
   }
 }
 
 /** What a JSON column's transformer takes for the JSON `value`: the value itself, or the class, Set, Map or text that it is shown for. */
 export function jsonFor(c: ColumnMetadata, value: unknown): unknown {
   if (value === null || value === undefined) return value;
+  const made = shownFor(c, value);
+  return made ? made.value : value;
+}
+
+/** What the transformer takes for `value`, if that is something it shows. */
+export function shownFor(c: ColumnMetadata, value: unknown): { value: unknown } | undefined {
   const all = ([] as Transformer[]).concat(c.transformer as unknown as Transformer);
   const to = (v: unknown) => all.reduce((x, t) => t.to(x), v);
   const from = (v: unknown) => [...all].reverse().reduce((x, t) => t.from(x), sent(v)); // as it is read: from JSON
@@ -187,12 +197,12 @@ export function jsonFor(c: ColumnMetadata, value: unknown): unknown {
     ? fits(() => new Set(value), (x, stored) => from(stored) instanceof Set && shown(x, stored)) ??
       fits(() => new Map(value as [unknown, unknown][]), (x, stored) => from(stored) instanceof Map && shown(x, stored))
     : undefined;
-  const made =
+  return (
     listed ??
     fits(() => value, shown) ??
     fits(() => JSON.stringify(value), (x, stored) => typeof from(stored) === "string" && shown(x, stored)) ??
-    fits(() => from(value), kept); // as it is stored
-  return made ? made.value : value;
+    fits(() => from(value), kept) // as it is stored
+  );
 }
 
 function parsed(text: string): unknown {
