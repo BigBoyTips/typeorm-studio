@@ -202,7 +202,7 @@ class Parser {
       case "NumberDecimal": {
         const [v] = this.args();
         const text = String(v ?? "0");
-        if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text)) this.fail(`${name} takes a number`, at, this.i);
+        if (!/^[+-]?(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(text)) this.fail(`${name} takes a number`, at, this.i);
         if (name === "NumberInt") return Number.parseInt(text, 10);
         return name === "NumberLong" ? this.bson.long(text) : this.bson.decimal(text);
       }
@@ -287,7 +287,7 @@ class Parser {
 
   number(): number {
     this.ws();
-    const m = /[+-]?(Infinity|0x[0-9a-fA-F]+|(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?)/y;
+    const m = /[+-]?(Infinity|0x[0-9a-fA-F]+|(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d+)?)/y;
     m.lastIndex = this.i;
     const r = m.exec(this.src);
     if (!r) this.fail("Expected a number");
