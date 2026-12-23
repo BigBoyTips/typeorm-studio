@@ -1,4 +1,5 @@
 import type { DataSource, EntityMetadata, ObjectLiteral } from "typeorm";
+import type { Budget } from "./raw-result";
 import type { ColumnMetadata } from "./adapter";
 import {
   describeKey,
@@ -549,7 +550,7 @@ export class MongoStudioAdapter {
 
   /* ---------- reading ---------- */
 
-  async query(d: QueryDetails, { limit }: { count?: boolean; limit?: number; whole?: boolean } = {}): Promise<QueryResult> {
+  async query(d: QueryDetails, { limit }: { count?: boolean; limit?: number; whole?: boolean; budget?: Budget } = {}): Promise<QueryResult> {
     if (d.joins?.length) throw new StudioError("Joined columns aren't available for MongoDB");
     const m = this.meta(d.table);
     const { pageSize, offset } = pageOf(d, limit);

@@ -725,6 +725,9 @@ All notable changes to this project are listed here. The format follows
   the memory, and an application with Studio in it went down with it. Studio keeps the first 100,000 rows of a statement
   now, and says how many there were (PostgreSQL, MySQL and MariaDB through `mysql2`, SQL Server, SQLite).
   The same goes for a procedure that is run in the Objects view on MySQL and SQL Server.
+- **Exports and SQL results with very large rows no longer end the process.** An export of 20,000 rows with some JSON was enough
+  where Node had 512 MB. Studio now holds rows for an eighth of the memory that Node may use, and 250 MB at most, and says how
+  many of them there are. Sorted exports have this limit on PostgreSQL, MySQL and MariaDB only.
 
 ## [2.2.2] - 2026-12-20
 

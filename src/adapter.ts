@@ -31,7 +31,7 @@ import { type CapturedQuery, logStudioOperation, studioContext } from "./insight
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
 import { EntityIds } from "./entity-id";
 import { endSession, isOnlyConnection, oracleSession, mssqlSession } from "./session";
-import { dateOnly, intervalText, mssqlSets, mssqlTable, mysqlMoment, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
+import { Budget, dateOnly, holding, intervalText, mssqlSets, mssqlTable, mysqlMoment, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
 import { isPlain, jsonFor, shownFor, readTransformed, readsBack, takes } from "./transformed";
@@ -1567,7 +1567,7 @@ export class TypeormStudioAdapter {
     });
   }
 
-  async query(d: QueryDetails, { count = d.count !== false, plan: onPlan, limit, whole }: { count?: boolean; plan?: (qb: SelectQueryBuilder<ObjectLiteral>) => void; limit?: number; whole?: boolean } = {}): Promise<QueryResult> {
+  async query(d: QueryDetails, { count = d.count !== false, plan: onPlan, limit, whole, budget }: { count?: boolean; plan?: (qb: SelectQueryBuilder<ObjectLiteral>) => void; limit?: number; whole?: boolean; budget?: Budget } = {}): Promise<QueryResult> {
     const m = this.meta(d.table);
     const { pageSize, offset } = pageOf(d, limit);
     const joinKeys = [...new Set((d.joins ?? []).map(String))];
@@ -1658,22 +1658,23 @@ export class TypeormStudioAdapter {
     const countWithin = canDrop(this.dataSource) ? Math.min(Number(d.countWithin) || 0, 60_000) : 0;
     const started = Date.now();
     try {
+      const read = (r: QueryRunner) => (budget ? holding(r, budget, () => qb.setQueryRunner(r).getRawMany()) : qb.setQueryRunner(r).getRawMany());
       const run = async (runner?: QueryRunner) => {
         if (runner) {
           qb.setQueryRunner(runner);
           countQb?.setQueryRunner(runner);
           // one connection: run sequentially
-          const rows = await qb.getRawMany();
+          const rows = await read(runner);
           return [rows, await countQb?.getRawOne<{ count: string | number }>()] as const;
         }
         if (countQb && countWithin > 0) {
-          const page = this.primary((r) => qb.setQueryRunner(r).getRawMany()); // first: Studio's share may be one connection
+          const page = this.primary(read); // first: Studio's share may be one connection
           const counted = this.droppable((r) => countQb.setQueryRunner(r).getRawOne<{ count: string | number }>());
           const rows = await page.catch((e) => { counted.drop(); throw e; });
           return [rows, await counted.within(countWithin)] as const;
         }
         return Promise.all([
-          this.primary((r) => qb.setQueryRunner(r).getRawMany()),
+          this.primary(read),
           countQb ? this.primary((r) => countQb.setQueryRunner(r).getRawOne<{ count: string | number }>()) : undefined,
         ]);
       };
@@ -2968,6 +2969,7 @@ export class TypeormStudioAdapter {
     const parts = /mysql|mariadb/.test(t) && !hasDelimiter(sql) && definesRoutine(sql, t) ? [] : splitStatements(sql, t).filter((s) => hasCode(s.text, t));
     const statements = parts.length ? parts : [{ text: sql, from: 0, to: sql.length, leading: 0 }];
     const runner = this.dataSource.createQueryRunner();
+    const budget = new Budget(2); // `rows` and `results`
     const results: RawStatementResult[] = [];
     let note: string | null = null;
     let close: (() => Promise<unknown>) | undefined;
@@ -2982,7 +2984,7 @@ export class TypeormStudioAdapter {
           const [text, values] = params ? bindNamedParameters(s.text, params, t) : [s.text, []];
           if (signal?.aborted) throw signal.reason;
           const done = whenStopped(signal, () => cancel?.(text));
-          const sets = await runReadingColumns(this.dataSource, runner, text, values).finally(done);
+          const sets = await runReadingColumns(this.dataSource, runner, text, values, budget).finally(done);
           const durationMs = Date.now() - t0;
           // a MySQL procedure can answer with several results
           for (const r of sets) results.push({ ...base, ...r, durationMs, error: null });
@@ -3024,6 +3026,7 @@ export class TypeormStudioAdapter {
     if (runs > MAX_BATCH_RUNS) throw new StudioError(`This script runs ${runs} batches, counting GO with a number. Studio runs at most ${MAX_BATCH_RUNS}.`);
     if (!runs) throw new StudioError("Nothing to run: every batch ends with GO 0");
     const session = await mssqlSession<{ recordsets?: MssqlRecordset[]; rowsAffected?: number[] }>(this.dataSource);
+    const budget = new Budget(2); // `rows` and `results`
     const results: RawStatementResult[] = [];
     let note: string | null = null;
     try {
@@ -3037,7 +3040,7 @@ export class TypeormStudioAdapter {
           const [text, values] = params ? bindNamedParameters(b.text, params, "mssql") : [b.text, []];
           values.forEach((v, i) => request.input(String(i), v)); // @0, @1, …
           if (signal?.aborted) throw signal.reason;
-          const read = mssqlSets(request);
+          const read = mssqlSets(request, budget);
           const done = whenStopped(signal, () => request.cancel());
           const r = await (values.length ? request.query(text) : request.batch(text)).finally(done);
           const sets = read();

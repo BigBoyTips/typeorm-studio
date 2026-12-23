@@ -5607,7 +5607,7 @@ test("a statement with very many rows: the first 100,000 are kept, and all are c
 });
 
 test("a procedure that gives very many rows: not all of them are held, and its other results are there", { skip: !["mysql", "mariadb", "mssql"].includes(DB) }, async () => {
-  const { callCapped } = require("../dist/raw-result");
+  const { Budget, holding } = require("../dist/raw-result");
   const n = 100_005;
   const digits = "(SELECT 0 AS d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
   const at = "a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 10000 * f.d + 100000 * g.d";
@@ -5625,12 +5625,54 @@ test("a procedure that gives very many rows: not all of them are held, and its o
     if (DB === "mssql") return;
     const runner = ds.createQueryRunner();
     try {
-      assert.deepEqual((await callCapped(runner, "CALL studio_many_rows(@x)", [])).slice(0, 2).map((s) => s.length), [100_000, 1]);
+      assert.deepEqual((await holding(runner, new Budget(), () => runner.query("CALL studio_many_rows(@x)"))).slice(0, 2).map((s) => s.length), [100_000, 1]);
       assert.equal((await runner.query(many)).length, n, "the application's own queries are left alone");
     } finally {
       await runner.release();
     }
   } finally {
     await ds.query(drop);
+  }
+});
+
+test("rows that are large: as many as fit are kept, in scripts and exports, and the rest is told", async () => {
+  const { Budget } = require("../dist/raw-result");
+  const entity = new EntitySchema({ name: "StudioLarge", tableName: "studio_large", columns: { id: { type: Number, primary: true }, body: { type: String, length: 4000 } } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [entity] }).initialize();
+  const { max } = Budget;
+  const drop = "DROP TABLE IF EXISTS studio_large";
+  try {
+    await own.query(drop);
+    await own.query("CREATE TABLE studio_large (id int PRIMARY KEY, body varchar(4000))");
+    for (let i = 0; i < 6; i++) await own.query(`INSERT INTO studio_large VALUES ${Array.from({ length: 50 }, (_, x) => `(${i * 50 + x}, '${"x".repeat(2000)}')`)}`);
+    const run = createStudioDispatcher(own);
+    const ask = async (req) => {
+      const r = await run(req);
+      assert.ok(r.ok, r.error?.message);
+      return r.result;
+    };
+    const rows = (order) => ({ procedure: "export", table: "StudioLarge", ...(order ? { sortOrder: [{ column: "body", direction: "asc" }] } : {}) });
+    const whole = await ask(rows());
+    assert.deepEqual([whole.rows.length, whole.total, whole.truncated], [300, 300, false]);
+    Budget.max = 300_000; // about 150 rows
+    const kept = await ask(rows());
+    assert.ok(kept.rows.length > 100 && kept.rows.length < 200, `${kept.rows.length} rows`);
+    assert.deepEqual([kept.total, kept.truncated, kept.rows.map((r) => r.id)], [300, true, kept.rows.map((_, i) => i)]);
+    if (["postgres", "mysql", "mariadb"].includes(DB)) {
+      const sorted = await ask(rows(true));
+      assert.ok(sorted.rows.length > 100 && sorted.rows.length < 200, `${sorted.rows.length} rows`);
+      assert.deepEqual([sorted.total, sorted.truncated], [300, true]);
+    }
+    // a script shares it, and each result keeps its first row
+    const sql = "SELECT id, body FROM studio_large ORDER BY id";
+    const { results } = await ask({ procedure: "raw", sql: `${sql};\n${sql};\nSELECT 5 AS five;\nUPDATE studio_large SET body = 'y' WHERE id < 3` });
+    const [first, second, five, update = { rows: [], rowCount: 3 }] = results; // SQL Server lists results, not statements
+    assert.ok(first.rows.length > 50 && first.rows.length < 100, `${first.rows.length} rows`);
+    assert.deepEqual([first.rowCount, first.truncated, second.rows.length, second.rowCount, second.truncated], [300, true, 1, 300, true]);
+    assert.deepEqual([Number(five.rows[0].five), five.truncated, update.rows.length, update.rowCount, update.truncated], [5, undefined, 0, 3, undefined]);
+  } finally {
+    Budget.max = max;
+    await own.query(drop);
+    await own.destroy();
   }
 });

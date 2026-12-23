@@ -9,6 +9,7 @@ import type { DataSource } from "typeorm";
 import { inTurn } from "./turns";
 import { inZone } from "./zone";
 import { jsonReplacer, MAX_PAGE_SIZE, StudioError, TypeormStudioAdapter } from "./adapter";
+import { Budget } from "./raw-result";
 import { checkRequest } from "./check-request";
 import { CapturedQuery, INSIGHT_SORTS, QueryInsights, studioContext } from "./insights";
 import { MongoStudioAdapter } from "./mongo";
@@ -152,6 +153,8 @@ const CONNECT_WAIT = 3000;
 
 /** Most rows one `export` request returns; the result says when it stopped early. */
 export const EXPORT_MAX_ROWS = 100_000;
+/** About the most that one page of an export reads. */
+const PAGE_BYTES = 10_000_000;
 
 /**
  * The "BFF" (backend-for-frontend) procedure dispatcher.
@@ -348,8 +351,11 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       for (const pk of table.primaryKeys) if (!sortOrder.some((s) => s.column === pk)) sortOrder.push({ column: pk, direction: "asc" });
     }
     const rows: Record<string, unknown>[] = [];
+    const budget = new Budget();
     let total = 0;
     let after: unknown = undefined;
+    // the next page is as large as rows of the size of the last ones allow
+    let pageSize = 100;
     for (let pageIndex = 0; rows.length < limit; pageIndex++) {
       const first = pageIndex === 0;
       let filter = req.filter;
@@ -358,18 +364,20 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         filter = { kind: "FilterGroup", id: "export", after: "and", filters: req.filter?.filters.length ? [{ ...req.filter, after: "and" }, next] : [next] };
       }
       const page = await adapter.query(
-        { table: req.table, filter, search: req.search, sortOrder: keyset ? [] : sortOrder, joins: req.joins, withDeleted: req.withDeleted, pageIndex: 0, pageSize: MAX_PAGE_SIZE },
-        { count: first, limit: keyset ? undefined : limit, whole: true },
+        { table: req.table, filter, search: req.search, sortOrder: keyset ? [] : sortOrder, joins: req.joins, withDeleted: req.withDeleted, pageIndex: 0, pageSize },
+        { count: first, limit: keyset ? undefined : limit, whole: true, budget: keyset ? undefined : budget },
       );
       if (first) total = page.filteredRowCount;
-      for (const row of page.rows) rows.push(row);
-      if (!keyset || page.rows.length < MAX_PAGE_SIZE) break;
+      const before = budget.left;
+      for (const row of page.rows) if (!keyset || budget.keeps(rows.length, row)) rows.push(row);
+      if (!keyset || budget.cut || page.rows.length < pageSize) break;
+      pageSize = Math.max(1, Math.min(MAX_PAGE_SIZE, Math.floor(PAGE_BYTES / ((before - budget.left) / pageSize))));
       after = page.rows[page.rows.length - 1][keyset];
     }
     if (rows.length > limit) rows.length = limit;
     const joined = [...new Set(req.joins ?? [])];
     // the count is a query of its own: rows that went or came since don't make the export incomplete
-    if (rows.length < limit) total = rows.length;
+    if (rows.length < limit && !budget.cut) total = rows.length;
     return { columns: [...table.columns.map((c) => c.name), ...joined], rows, total, truncated: total > rows.length };
   }
 
