@@ -1389,6 +1389,17 @@ export class TypeormStudioAdapter {
     return t === "CLOB" || t === "NCLOB" || t === "BLOB" ? t : undefined;
   }
 
+  /** Whether a column with a transformer shows some value as just this text. */
+  private shownAs(c: ColumnMetadata, text: string): boolean {
+    if (!c.transformer || c.isArray || columnType(c).group === "json") return false;
+    try {
+      const stored = this.persist(c, this.coerce(c, text));
+      return stored !== null && stored !== undefined && typeof stored !== "object" && String(this.hydrated(stored, c)) === text;
+    } catch {
+      return false;
+    }
+  }
+
   /** Full-table search: OR of `contains` over text-like columns (cf. Prisma's text-like predicates). */
   private applySearch(m: EntityMetadata, qb: SelectQueryBuilder<ObjectLiteral>, term: string, counter: { n: number }, plan: JoinPlan, joined: ColumnRef[] = []) {
     const needle = term.trim();
@@ -1400,16 +1411,18 @@ export class TypeormStudioAdapter {
     };
     // the table's own columns, then the joined columns on screen
     const cols = [...m.columns.filter(searchable).map((c) => plan.resolve(c.databaseName)), ...joined.filter((j) => searchable(j.col))].slice(0, 64);
-    if (!cols.length) return;
+    // stored as something else than it is shown (usr_12 for a 12), a value is found by the whole of what is shown
+    const shown = [...m.columns.map((c) => (c.transformer && !c.isVirtualProperty ? plan.resolve(c.databaseName) : undefined)), ...joined]
+      .filter((c): c is ColumnRef => !!c && this.shownAs(c.col, needle))
+      .slice(0, 64);
+    if (!cols.length && !shown.length) return void qb.andWhere("1 = 0"); // nothing in it can match: not every row
     qb.andWhere(
       new Brackets((inner) => {
-        for (const c of cols) {
-          const [sql, params] = this.condition(
-            c,
-            { kind: "ColumnFilter", id: "", column: c.col.databaseName, operator: "contains", value: needle, after: "or" },
-            counter,
-          );
-          inner.orWhere(`(${sql})`, params);
+        for (const [list, operator] of [[cols, "contains"], [shown, "="]] as const) {
+          for (const c of list) {
+            const [sql, params] = this.condition(c, { kind: "ColumnFilter", id: "", column: c.col.databaseName, operator, value: needle, after: "or" }, counter);
+            inner.orWhere(`(${sql})`, params);
+          }
         }
       }),
     );

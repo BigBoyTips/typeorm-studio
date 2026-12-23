@@ -4718,3 +4718,46 @@ test("numbers, dates and booleans that a transformer shows as text are edited, f
     }
   }
 });
+
+test("a search shows the rows that match, also where no column holds text", async () => {
+  const levels = ["low", "mid", "high"];
+  const own = await new DataSource({
+    ...CONNECTIONS[DB],
+    entities: [
+      new EntitySchema({ name: "StudioNumbers", tableName: "studio_numbers", columns: { id: { type: Number, primary: true }, n: { type: Number, nullable: true }, at: { type: "date", nullable: true } } }),
+      new EntitySchema({
+        name: "StudioShown", tableName: "studio_shown",
+        columns: {
+          id: { type: Number, primary: true, transformer: { to: (v) => (typeof v === "string" ? Number(v.slice(4)) : v), from: (v) => `usr_${v}` } },
+          level: { type: Number, transformer: { to: (v) => (typeof v === "string" ? levels.indexOf(v) : v), from: (v) => levels[v] } },
+        },
+      }),
+    ],
+    synchronize: true,
+  }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const ok = async (request) => {
+      const r = await run(request);
+      assert.equal(r.ok, true, r.error?.message);
+      return r.result;
+    };
+    const search = async (table, text) => {
+      const r = await ok({ procedure: "query", table, pageIndex: 0, pageSize: 10, sortOrder: [{ column: "id", direction: "asc" }], search: text });
+      assert.equal(r.filteredRowCount, r.rows.length);
+      return r.rows.map((x) => x.id);
+    };
+    await ok({ procedure: "insert", table: "StudioNumbers", rows: [{ id: 1, n: 12 }, { id: 2, n: 120 }, { id: 3, n: 7, at: "2024-01-31" }] });
+    await ok({ procedure: "insert", table: "StudioShown", rows: [{ id: "usr_12", level: "mid" }, { id: "usr_13", level: "high" }, { id: "usr_121", level: "high" }] });
+    assert.deepEqual(await search("StudioNumbers", "twelve"), []);
+    assert.deepEqual(await search("StudioNumbers", "12"), [1, 2]);
+    assert.deepEqual(await search("StudioNumbers", " "), [1, 2, 3], "nothing is searched for");
+    assert.deepEqual(await search("StudioShown", "usr_12"), ["usr_12"]);
+    assert.deepEqual(await search("StudioShown", "high"), ["usr_13", "usr_121"]);
+    assert.deepEqual(await search("StudioShown", "12"), ["usr_12", "usr_121"]);
+    assert.deepEqual(await search("StudioShown", "none"), []);
+  } finally {
+    for (const t of ["studio_numbers", "studio_shown"]) await own.query(`DROP TABLE ${own.driver.escape(t)}`);
+    await own.destroy();
+  }
+});

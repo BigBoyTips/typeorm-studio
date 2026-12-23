@@ -602,6 +602,8 @@ All notable changes to this project are listed here. The format follows
   for a column of days first, and an unchanged `yes` as no.
 - **A foreign key that is a class of the application** (`UserId`, by a transformer) is saved. A new or changed one was
   stored as NULL, though the save was reported as done.
+- **Searching a table without a text column** for a word shows no rows. It showed all of them, as if each one matched.
+  What a transformer shows for a number or a date (`usr_12`, `high`) can be searched for.
 
 ## [2.2.2] - 2026-12-20
 
