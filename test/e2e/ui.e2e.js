@@ -3806,6 +3806,44 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("behind a proxy that hides its path and its name, Studio opens with and without the last slash", async () => {
+    const http = require("http");
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [new EntitySchema({ name: "P", columns: { id: { type: Number, primary: true } } })], synchronize: true }).initialize();
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const { port } = studio.address();
+    let pages = 0;
+    const proxy = http.createServer((q, r) => {
+      if (/^\/(tools\/db|bare)\/?$/.test(q.url)) pages++;
+      if (q.url === "/bare/") return r.writeHead(308, { location: "/bare" }).end(); // takes the slash off, as Next.js does
+      const path = q.url.replace(/^\/(tools\/db|bare)/, "") || "/";
+      if (path === q.url) return r.writeHead(404).end();
+      q.pipe(http.request({ host: "127.0.0.1", port, method: q.method, path, headers: { ...q.headers, host: `127.0.0.1:${port}` } }, (s) => { r.writeHead(s.statusCode, s.headers); s.pipe(r); }));
+    });
+    await new Promise((done) => proxy.listen(0, "127.0.0.1", done));
+    const tab = await browser.newPage();
+    try {
+      const at = `http://127.0.0.1:${proxy.address().port}`;
+      for (const path of ["/tools/db", "/tools/db/", "/tools/db"]) {
+        await tab.goto("about:blank");
+        await tab.goto(`${at}${path}#table=P&view=table`);
+        await tab.waitForSelector("#grid thead .name");
+        assert(tab.url().startsWith(`${at}/tools/db/#`) && /table=P/i.test(tab.url()), "the address has its slash and its table: " + tab.url());
+      }
+      pages = 0;
+      await tab.goto(`${at}/bare`);
+      await tab.waitForTimeout(600);
+      assert(pages === 3, "a proxy that takes the slash off again is asked once: " + pages);
+    } finally {
+      await tab.close();
+      proxy.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

@@ -625,6 +625,9 @@ All notable changes to this project are listed here. The format follows
 - **Phone: the menu of views opens above the sidebar.** It opened behind it, so SQL, the diagram, objects and the console
   could not be reached.
 - **Dark mode: easier to read.** Errors, NULLs in ticked rows and the main buttons under the pointer had too little contrast.
+- **Studio behind a proxy, or in Koa, Hono and other frameworks:** opened without the slash at the end of its address, the
+  page came up bare when the path it is mounted at is hidden from it. And when the proxy put its own name in the `Host`
+  header, as nginx does unless told otherwise, every request was refused.
 
 ## [2.2.2] - 2026-12-20
 

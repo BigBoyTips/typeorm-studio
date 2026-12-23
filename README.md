@@ -549,6 +549,15 @@ Without it, requests for that name get a 403 that names the option. Pass
 `allowedHosts: "all"` to switch the check off, but only behind a proxy that
 already checks the `Host` header.
 
+A proxy in front of Studio should pass on the browser's `Host` header. In nginx:
+
+```nginx
+location /admin/studio/ {
+  proxy_pass http://127.0.0.1:5555/;
+  proxy_set_header Host $http_host;
+}
+```
+
 ### Programmatic
 
 ```ts

@@ -441,7 +441,9 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
       // send a "simple" cross-site request without a CORS preflight.
       const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
       if (type !== "application/json") return fail(415, "Expected Content-Type: application/json");
-      if (!sameOrigin(req)) return fail(403, "Cross-origin requests are not allowed");
+      if (!sameOrigin(req, options.allowedHosts ?? [])) {
+        return fail(403, "Cross-origin requests are not allowed. If a proxy in front of Studio changes the Host header, let it pass the browser's on (nginx: proxy_set_header Host $http_host)");
+      }
       let body: StudioResponse;
       try {
         body = await dispatch((await readRequest(req)) as StudioRequest);
@@ -495,7 +497,7 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
         return;
       }
       const headers: http.OutgoingHttpHeaders = {
-        ...(file === "index.html" ? PAGE_HEADERS : NOSNIFF),
+        ...(file === "index.html" ? pageHeaders(asset.raw) : NOSNIFF),
         "content-type": MIME[path.extname(full)] ?? "application/octet-stream",
         "cache-control": file.startsWith("vendor/") ? "public, max-age=86400" : "no-cache",
         etag: asset.etag,
@@ -555,13 +557,16 @@ async function loadAsset(full: string): Promise<Asset | null> {
   return asset;
 }
 
-function sameOrigin(req: http.IncomingMessage): boolean {
+function sameOrigin(req: http.IncomingMessage, allowed: string[] | "all"): boolean {
   const site = req.headers["sec-fetch-site"];
   if (site && site !== "same-origin" && site !== "none") return false;
   const origin = req.headers.origin;
   if (!origin) return true; // non-browser clients (curl, tests) send no Origin
   try {
-    return new URL(origin).host === req.headers.host;
+    const { host } = new URL(origin);
+    // A proxy may put its own name in Host. Then the browser's word counts, which no page can set, for the names
+    // Studio answers to. Browsers give it on https and localhost only, so not for a name that DNS rebinding made up.
+    return host === req.headers.host || (site === "same-origin" && (allowed === "all" || hostAllowed(host, allowed)));
   } catch {
     return false;
   }
@@ -570,15 +575,16 @@ function sameOrigin(req: http.IncomingMessage): boolean {
 const NOSNIFF = { "x-content-type-options": "nosniff" };
 /**
  * The UI page: no framing by other sites (clickjacking), scripts and connections only from
- * Studio itself. Inline styles stay allowed: the code editor injects its own <style> tags.
+ * Studio itself, and the page's one inline script, by its hash. Inline styles stay allowed: the
+ * code editor injects its own <style> tags.
  */
-const PAGE_HEADERS = {
+const pageHeaders = (page: Buffer) => ({
   ...NOSNIFF,
   "x-frame-options": "SAMEORIGIN",
   "referrer-policy": "no-referrer",
   "content-security-policy": [
     "default-src 'self'",
-    "script-src 'self'",
+    `script-src 'self' 'sha256-${crypto.createHash("sha256").update(/<script>([^]*?)<\/script>/.exec(page.toString("utf8").replace(/\r\n/g, "\n"))?.[1] ?? "").digest("base64")}'`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
     "connect-src 'self'",
@@ -587,7 +593,7 @@ const PAGE_HEADERS = {
     "form-action 'none'",
     "frame-ancestors 'self'",
   ].join("; "),
-};
+});
 
 /**
  * The host in a Host header: its name, lower-cased and without brackets or port, and whether it

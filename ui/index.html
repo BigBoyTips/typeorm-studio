@@ -5,6 +5,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>TypeORM Studio</title>
     <link rel="icon" type="image/svg+xml" href="logo.svg" />
+    <script>
+      // opened at /studio behind something that hides that path from Studio: the page's files are found from /studio/
+      (function (l, key) {
+        try {
+          var asked = sessionStorage.getItem(key) === l.pathname;
+          sessionStorage.removeItem(key);
+          if (asked || /(\/|\.html)$/.test(l.pathname)) return; // asked: something takes the slash off again
+          sessionStorage.setItem(key, l.pathname);
+          l.replace(l.origin + l.pathname + "/" + l.search + l.hash);
+        } catch (e) { /* no storage in this window */ }
+      })(location, "typeorm-studio-slash");
+    </script>
     <script src="theme.js"></script>
     <link rel="stylesheet" href="styles.css" />
   </head>

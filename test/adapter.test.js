@@ -1639,6 +1639,13 @@ test("HTTP: only same-origin JSON requests reach the API; foreign Host headers a
     assert.equal((await req({ headers: { "content-type": "application/json", origin: "https://evil.example" } }, json)).status, 403);
     assert.equal((await req({ headers: { "content-type": "application/json", "sec-fetch-site": "cross-site" } }, json)).status, 403);
     assert.equal((await req({ headers: { "content-type": "application/json", origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin" } }, json)).status, 200);
+    // a proxy that puts its own name in Host: the browser says that the page is Studio's own
+    const proxied = (origin, site) => req({ headers: { "content-type": "application/json", origin, ...(site && { "sec-fetch-site": site }) } }, json).then((r) => r.status);
+    assert.equal(await proxied("http://localhost:3000", "same-origin"), 200);
+    assert.equal(await proxied("http://localhost:3000"), 403, "without the browser's word");
+    assert.equal(await proxied("http://localhost:3000", "same-site"), 403);
+    assert.equal(await proxied("http://localhost:3000", "none"), 403);
+    assert.equal(await proxied("https://evil.example", "same-origin"), 403, "a name that Studio doesn't answer to");
     // DNS rebinding: a foreign hostname resolving to 127.0.0.1
     assert.equal((await req({ headers: { "content-type": "application/json", host: `evil.example:${port}` } }, json)).status, 403);
     assert.equal((await req({ method: "GET", path: "/", headers: { host: `evil.example:${port}` } })).status, 403);
@@ -1920,7 +1927,11 @@ test("HTTP security: Host allowlist by default (DNS rebinding), page headers, 41
     assert.equal(page.status, 200);
     assert.equal(page.headers["x-frame-options"], "SAMEORIGIN");
     assert.match(page.headers["content-security-policy"], /frame-ancestors 'self'/);
-    assert.match(page.headers["content-security-policy"], /script-src 'self'(;|$)/);
+    // and the page's one inline script, by its hash: nothing else that got into the page runs
+    const inline = [...require("fs").readFileSync(`${__dirname}/../ui/index.html`, "utf8").replace(/\r\n/g, "\n").matchAll(/<script>([^]*?)<\/script>/g)];
+    assert.equal(inline.length, 1);
+    const hash = require("crypto").createHash("sha256").update(inline[0][1]).digest("base64");
+    assert.equal(/script-src ([^;]*)/.exec(page.headers["content-security-policy"])[1], `'self' 'sha256-${hash}'`);
     assert.equal(page.headers["x-content-type-options"], "nosniff");
     const apiRes = await send(port(embedded), api("localhost"));
     assert.equal(apiRes.headers["x-content-type-options"], "nosniff");
