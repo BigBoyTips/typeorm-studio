@@ -15,8 +15,11 @@
   /* ================================================================ */
   const API = "api";
   const $ = (s) => document.querySelector(s);
+  /** What is typed is data, a name or SQL: a phone's keyboard shouldn't start it with a capital or put another word in its place. */
+  const AS_TYPED = { autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false" };
   const el = (tag, attrs = {}, ...children) => {
     const n = document.createElement(tag);
+    if (tag === "input" || tag === "textarea") attrs = { ...AS_TYPED, ...attrs };
     for (const [k, v] of Object.entries(attrs)) {
       if (v === undefined || v === null || v === false) continue;
       if (k === "class") n.className = v;
@@ -28,6 +31,19 @@
     for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) n.append(c);
     return n;
   };
+  /** The browser has no `navigator.clipboard` on a page of http:// that isn't localhost, such as http://192.168.1.20:5555. */
+  function copyText(text) {
+    if (navigator.clipboard) return navigator.clipboard.writeText(text);
+    const from = document.activeElement;
+    const box = el("textarea", { readonly: true, "aria-hidden": "true", style: { position: "fixed", top: "0", left: "0", width: "1px", height: "1px", opacity: "0" } });
+    box.value = text;
+    (document.querySelector("dialog[open]") || document.body).append(box); // a dialog keeps the focus inside
+    box.select();
+    const copied = document.execCommand("copy");
+    box.remove();
+    from?.focus({ preventScroll: true });
+    return copied ? Promise.resolve() : Promise.reject(new Error("Not copied"));
+  }
   const ico = (name, extra = "") => el("span", { class: `ico ico-${name} ${extra}`.trim(), "aria-hidden": "true" });
   const store = {
     get(k, d) { try { const v = localStorage.getItem("typeorm-studio:" + k); return (v && JSON.parse(v)) ?? d; } catch { return d; } },
@@ -37,6 +53,8 @@
   };
   const uid = () => Math.random().toString(36).slice(2, 9);
   const MOD_KEY = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
+  /** The letter of a shortcut. On a keyboard for Russian, Greek or Khmer the key that has the Z types another, so there it goes by the key. */
+  const letter = (e) => (/[^\x00-\x7f]/.test(e.key) && /^Key[A-Z]$/.test(e.code) ? e.code.slice(3) : e.key).toLowerCase();
   const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
   const relText = (t) => t.relations.map((r) => `${r.name} › ${r.target}`).join(" · ");
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
@@ -90,18 +108,20 @@
     edits: new Map(), // row index -> { col: value }
     newRows: [],
     selected: new Set(),
-    pinned: store.get("pinned", {}),
-    widths: store.get("widths", {}),
-    hidden: store.get("hidden", {}), // entity id -> hidden grid column keys
-    colOrder: store.get("col-order", {}), // entity id -> "entity" (declared order) or column names in a custom order
-    views: store.get("views", {}), // entity id -> saved views [{ name, filter, sort, search, hidden, joins }]
-    joins: store.get("joins", {}), // entity id -> joined related columns, as "relation.column" paths
+    // what is kept for each table, per database (see loadTableSettings)
+    pinned: {},
+    widths: {},
+    hidden: {}, // entity id -> hidden grid column keys
+    colOrder: {}, // entity id -> "entity" (declared order) or column names in a custom order
+    views: {}, // entity id -> saved views [{ name, filter, sort, search, hidden, joins }]
+    joins: {}, // entity id -> joined related columns, as "relation.column" paths
     focus: null, // { r, c } display-row / visible-column indexes
     anchor: null,
     reqId: 0,
     loadingMore: false,
     loadError: null, // message of the last failed page load, shown in the grid
     countKey: null, // table, filter and search that S.total was counted for
+    counting: null, // { key, abort } of a count that is on its way: S.total is only what is known to be there until then
     log: [],
   };
   function emptyGroup() { return { kind: "FilterGroup", id: "root", after: "and", filters: [] }; }
@@ -122,14 +142,15 @@
     return { name: "NotFromStudio", message };
   }
   /** `quiet`: a lookup Studio makes on its own (a foreign key's label, a count), left out of the Console. */
-  async function call(procedure, payload = {}, { quiet = false } = {}) {
+  async function call(procedure, payload = {}, { quiet = false, signal } = {}) {
     let body;
     try {
-      const res = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure, timeZone: zoneName(), ...payload }) });
+      const res = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure, timeZone: zoneName(), ...payload }), signal });
       const text = await res.text();
       try { body = JSON.parse(text); } catch { /* not from Studio */ }
       if (typeof body?.ok !== "boolean" || (!body.ok && typeof body.error?.message !== "string")) body = { ok: false, error: notFromStudio(res, procedure) };
     } catch (e) {
+      if (signal?.aborted) throw e; // not waited for any more
       body = { ok: false, error: { name: "NetworkError", message: "Studio server is not reachable: " + e.message + (WRITES.has(procedure) ? ". It may have done this before the connection was lost: refresh to see, before you try again" : "") } };
     }
     if (LOGGED.has(procedure) && !quiet) logOp(procedure, body);
@@ -137,6 +158,7 @@
       const err = new Error(body.error.message);
       err.name = body.error.name || "Error";
       err.query = body.error.query;
+      err.at = body.error.at;
       throw err;
     }
     return body.result;
@@ -186,10 +208,36 @@
       return f && f.kind === "FilterGroup" && ok(f) ? f : null;
     } catch { return null; }
   }
-  /** The table last opened in the table view, per database: where a bare link opens next time. */
-  const lastTableKey = () => `last-table:${S.meta.driver}:${S.meta.database || ""}`;
+  /**
+   * Where a setting of this one database is kept: not of another that has the same name on another server.
+   * Before, that was by its name only, or by no name at all if it came from a url: `oldGet`.
+   */
+  const connKey = (k) => `${k}:${S.meta.driver}:${S.meta.connection}`;
+  const oldGet = (k, d) => store.get(`${k}:${S.meta.driver}:${S.meta.database || ""}`, store.get(`${k}:${S.meta.driver}:`, d));
+  const connGet = (k, d) => store.get(connKey(k), oldGet(k, d));
+  /**
+   * The settings of the tables go by the database's name: the same app's copy on another server has the same tables.
+   * SQLite files have names like database.sqlite in many projects.
+   */
+  const tablesKey = (k) => (/sqlite|sqljs/.test(S.meta.driver) ? connKey(k) : `${k}:${S.meta.driver}:${S.meta.database || ""}`);
+  function loadTableSettings() {
+    // The first time, those that were kept for all databases together, but not another project's table that has the same name
+    const known = (id, names) => {
+      const t = S.tables.get(id);
+      return t && names.every((n) => n.includes(".") || t.columns.some((c) => c.name === n) || t.relations.some((r) => n === `→${r.name}`));
+    };
+    const load = (k) => {
+      if (store.get(tablesKey(k), null) === null) {
+        const fits = ([id, v]) => known(id, k === "widths" ? Object.keys(v || {}) : Array.isArray(v) && k !== "views" ? v : []);
+        store.set(tablesKey(k), Object.fromEntries(Object.entries(store.get(k, {})).filter(fits)));
+      }
+      return store.get(tablesKey(k), {});
+    };
+    Object.assign(S, { pinned: load("pinned"), widths: load("widths"), hidden: load("hidden"), colOrder: load("col-order"), views: load("views"), joins: load("joins") });
+    vz.positions = load("viz");
+  }
   function writeHash(push = false) {
-    if (S.view === "table" && S.table) store.set(lastTableKey(), S.table);
+    if (S.view === "table" && S.table) store.set(connKey("last-table"), S.table); // where a link without a table opens next time
     const p = new URLSearchParams();
     if (S.schema) p.set("schema", S.schema);
     if (S.table && S.view === "table") setTable(p, T());
@@ -240,8 +288,7 @@
   /* ================================================================ */
   const T = () => S.tables.get(S.table);
   /** "Lock edits": the table view turns read-only in this browser, per database, until unlocked. */
-  const lockKey = () => `locked:${S.meta.driver}:${S.meta.database || ""}`;
-  const isLocked = () => !S.meta.readOnly && !!store.get(lockKey(), false);
+  const isLocked = () => !S.meta.readOnly && !!connGet("locked", false);
   const isReadOnly = () => !T() || T().readOnly || S.meta.readOnly || isLocked();
   function syncConn() {
     $("#conn").textContent = `${S.meta.driver}${S.meta.database ? " · " + S.meta.database : ""}${S.meta.readOnly ? " · read-only" : isLocked() ? " · edits locked" : ""}`;
@@ -249,7 +296,7 @@
   }
   function setLocked(on) {
     if (on && hasPending()) { toast("Save or discard your changes first", true); return; }
-    store.set(lockKey(), on);
+    store.set(connKey("locked"), on);
     syncConn();
     if (S.view === "table" && T()) render();
     toast(on ? "Edits locked: the tables are read-only in this browser" : "Edits unlocked");
@@ -290,7 +337,7 @@
   function setColumnOrder(order) {
     if (order === null) delete S.colOrder[S.table];
     else S.colOrder[S.table] = order;
-    store.setEntry("col-order", S.colOrder, S.table);
+    store.setEntry(tablesKey("col-order"), S.colOrder, S.table);
     S.focus = null;
     S.anchor = null;
     render();
@@ -344,7 +391,7 @@
     const valid = [...new Set(keys)].filter((k) => t && joinedColumn(t, k)).slice(0, MAX_JOINED);
     if (valid.length) S.joins[id] = valid;
     else delete S.joins[id];
-    store.setEntry("joins", S.joins, id);
+    store.setEntry(tablesKey("joins"), S.joins, id);
   }
   /** Change the joined columns of the open table and reload its rows. */
   function setJoins(keys) {
@@ -354,7 +401,7 @@
     if (removed.length) {
       const hidden = hiddenKeys().filter((k) => !removed.includes(k));
       if (hidden.length) S.hidden[S.table] = hidden; else delete S.hidden[S.table];
-      store.setEntry("hidden", S.hidden, S.table);
+      store.setEntry(tablesKey("hidden"), S.hidden, S.table);
       S.sort = S.sort.filter((x) => !removed.includes(x.column));
     }
     S.focus = null;
@@ -407,7 +454,7 @@
   const deletedColumn = (t = T()) => (t && t.columns.find((c) => c.isDeleteDate)) || null;
   /** Whether the open table leaves its soft-deleted rows out, as TypeORM's `find` does. MongoDB returns them always. */
   const canHideDeleted = () => !isMongo() && !!deletedColumn();
-  const deletedKey = (id) => `show-deleted:${S.meta.driver}:${S.meta.database || ""}:${id}`;
+  const deletedKey = (id) => `${tablesKey("show-deleted")}:${id}`;
   const showsDeleted = () => canHideDeleted() && store.get(deletedKey(S.table), false) === true;
   const isSoftDeleted = (dr) => { const c = dr && dr.kind === "row" && deletedColumn(); return !!c && (cellValue(dr, c.name) ?? null) !== null; };
   function setShowDeleted(on) {
@@ -436,7 +483,7 @@
   /** Why a column can't be written, or not always: the entity's `insert: false` and `update: false`, or a computed value. */
   const writeNote = (c) => (c.isUpdatable !== false && c.isInsertable !== false ? "" : c.isUpdatable !== false ? "can't be set in a new row" : c.isInsertable !== false ? "can't be changed once saved" : "can't be edited");
   /** What a draft row stores in a column that was left alone. */
-  const unsetText = (c) => (c.isGenerated || c.isManaged || c.defaultValue !== null ? "(default value)" : c.nullable ? "NULL" : c.group === "string" ? "(empty string)" : "(required)");
+  const unsetText = (c) => (c.isGenerated || c.isManaged || c.defaultValue !== null || c.isInsertable === false ? "(default value)" : c.nullable ? "NULL" : c.group === "string" ? "(empty string)" : "(required)");
   const hasDefault = (c) => c.defaultValue !== null || c.isGenerated || c.isManaged;
   const isRequired = (c) => !c.nullable && !hasDefault(c) && c.isInsertable !== false;
 
@@ -449,7 +496,13 @@
     if (bytes.length > 64 || v.subType) return JSON.stringify(v);
     return "0x" + [...bytes].map((ch) => ch.charCodeAt(0).toString(16).padStart(2, "0")).join("");
   }
+  /** A file that came without its content, as { $studioLarge: bytes }: see wholeCells(). */
+  const isLarge = (v) => !!v && typeof v === "object" && typeof v.$studioLarge === "number";
+  /** A file whose former content is too much to send along with a change: its size has to do. */
+  const isHeavy = (v) => !isMongo() && isBinary(v) && binarySize(v.$binary) > 5e6;
+  const largeText = (v) => `<binary ${plural(v.$studioLarge, "byte")}>`;
   function asText(v, c) {
+    if (isLarge(v)) return largeText(v);
     if (v === null || v === undefined) return "";
     if (isBinary(v) && !(c && c.group === "json")) return binaryText(v);
     if (typeof v === "object") return JSON.stringify(v, null, c && c.group === "json" ? 2 : 0);
@@ -509,6 +562,8 @@
   const revealed = new Set();
   const maskKey = (c) => `${S.table}.${c.name}`;
   const masked = (c, v) => !!c?.isMasked && v !== null && v !== undefined && !revealed.has(maskKey(c));
+  /** How many rows a statement gave. Of very many, the server sends the first ones only. */
+  const rowsOf = (r) => (r.truncated ? `the first ${r.rows.length.toLocaleString()} of ${r.rowCount.toLocaleString()} rows` : plural(r.rows.length, "row"));
   /** `text`, or dots when the value is masked: for menus, dialogs and lists that name a value. */
   const maskedText = (c, v, text) => (masked(c, v) ? MASK : text);
   function toggleReveal(c) {
@@ -523,17 +578,22 @@
     return el("button", { class: on ? "on" : "", title: on ? label : `${label} (select: false in the entity)`, "aria-label": label, "aria-pressed": String(on), "data-act": "reveal", onclick: (e) => { e.stopPropagation(); toggleReveal(c); } }, ico("eye"));
   }
   const maskNote = () => el("span", { class: "null", title: "Hidden: select: false in the entity", "aria-label": "hidden value", role: "img", text: MASK });
-  function format(c, v) {
+  /** The start of a long text. A cell shows one line: some megabytes in each would keep the browser busy for seconds. */
+  const clip = (text, max = 1000) => (text.length > max ? text.slice(0, max) + "…" : text);
+  /** The size of the binary data that base64 text stands for. */
+  const binarySize = (b64) => (b64.length / 4) * 3 - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+  function format(c, v, max) {
     if (v === null || v === undefined) return el("span", { class: "null", text: "NULL" });
     const d = asDate(c, v);
     if (d) return el("span", {}, highlight(localStamp(d)));
+    if (isLarge(v)) return el("span", { class: "null", text: largeText(v) });
     if (isBinary(v)) {
-      const size = atob(v.$binary).length;
+      const size = binarySize(v.$binary);
       return size && size <= 32 && !v.subType ? el("span", {}, highlight(binaryText(v))) : el("span", { class: "null", text: `<binary ${plural(size, "byte")}>` });
     }
     if ((c && c.group === "boolean") || typeof v === "boolean") return String(isTrue(v));
     const text = typeof v === "object" ? JSON.stringify(v) : String(v);
-    return el("span", {}, highlight(text));
+    return el("span", {}, highlight(clip(text, max)));
   }
   /*
    * In a JSON column, a string is JSON text everywhere in this file, as typed in the editor or found in a
@@ -580,7 +640,7 @@
   const tsvEscape = (s) => (/[\t\r\n"]/.test(s) ? quoteCell(s) : s);
   const tsvCell = (v, text = cellText(v)) => (needsQuotes(v) ? quoteCell(v) : tsvEscape(text));
   /** One value as spreadsheet text: NULL is empty, objects are JSON. */
-  const cellText = (v) => (v === null || v === undefined ? "" : isBinary(v) ? binaryText(v) : typeof v === "object" ? JSON.stringify(v) : String(v));
+  const cellText = (v) => (v === null || v === undefined ? "" : isLarge(v) ? largeText(v) : isBinary(v) ? binaryText(v) : typeof v === "object" ? JSON.stringify(v) : String(v));
   const csvEscape = (s) => (/[",\r\n]/.test(s) ? quoteCell(s) : s);
   /**
    * Spreadsheets run a cell that starts with = + - @ (or a tab / carriage return) as a formula,
@@ -714,8 +774,8 @@
     });
   }
   /** Tables pinned to the top of the sidebar, per database (the same table name means different things elsewhere). */
-  const pinsKey = () => `pinned-tables:${S.meta.driver}:${S.meta.database || ""}`;
-  const pinnedTables = () => new Set(store.get(pinsKey(), []));
+  const pinsKey = () => tablesKey("pinned-tables");
+  const pinnedTables = () => new Set(store.get(pinsKey(), oldGet("pinned-tables", [])));
   function togglePinTable(id) {
     const pins = pinnedTables();
     if (pins.has(id)) pins.delete(id); else pins.add(id);
@@ -815,7 +875,7 @@
         requestAnimationFrame(() => requestAnimationFrame(() => selectErd(t.id, true)));
       }),
       el("div", { class: "m-sep" }),
-      item("copy", "Copy name", "copy-name", () => navigator.clipboard.writeText(t.tableName).then(() => toast(`Copied “${t.tableName}”`), () => toast("Clipboard is not available here", true))),
+      item("copy", "Copy name", "copy-name", () => copyText(t.tableName).then(() => toast(`Copied “${t.tableName}”`), () => toast("Clipboard is not available here", true))),
     ];
     const list = el("div", { class: "m-items", role: "menu", "aria-label": `Table ${titleOf(t)}` }, items);
     list.addEventListener("keydown", (e) => {
@@ -863,7 +923,7 @@
   /* views                                                            */
   /* ================================================================ */
   function setView(view) {
-    if (view === S.view && view !== "table") return;
+    if (view === S.view && view !== "table") return closeDrawer();
     if (S.view === "table" && view !== "table" && hasPending() && !confirm("You have unsaved edits. Leave them pending?")) return;
     if (!leaveObjects()) return;
     S.view = view;
@@ -879,14 +939,15 @@
     closeObjectEditor();
     return true;
   }
-  function showView() {
+  /** Resolves once the rows are there, for the table view. */
+  async function showView() {
     for (const v of VIEWS) $("#view-" + v).classList.toggle("hidden", v !== S.view);
     closeFloating();
     clearErrors();
     stopInsightsPolling();
     renderSidebar();
     syncRowPanel();
-    if (S.view === "table") { if (T()) { renderFilterBar(); load(); } else renderEmptyTable(); }
+    if (S.view === "table") { if (T()) { renderFilterBar(); return load(); } renderEmptyTable(); }
     if (S.view === "visualizer") enterVisualizer();
     if (S.view === "console") renderConsole();
     if (S.view === "sql") enterSql();
@@ -1014,13 +1075,16 @@
    * `keep`: with infinite scroll, load as many rows as there are now ("more": and the next page),
    * so that you stay where you are.
    */
-  async function load({ append = false, keepCount = false, keep = false } = {}) {
+  async function load({ append = false, keepCount = false, keep = false, waitForCount = false } = {}) {
     const t = T();
     if (!t) return renderEmptyTable();
     if (!append) relCounts.clear(); // rows may have been added or removed since
     const id = ++S.reqId;
+    S.loading?.abort(); // the rows it asked for won't be shown: the server can drop that query
+    const { signal } = (S.loading = new AbortController());
     const countKey = JSON.stringify([S.table, S.filter, S.search, showsDeleted()]);
-    const reuseCount = (append || keepCount) && S.countKey === countKey;
+    if (S.counting && (S.counting.key !== countKey || S.counting.failed || !(append || keepCount))) stopCounting();
+    const reuseCount = (append || keepCount) && (S.countKey === countKey || !!S.counting);
     let appendFrom = -1;
     const page = append ? Math.floor(S.rows.length / S.size) : S.infinite ? 0 : S.page;
     // the next page starts with the last row there is, to see that nothing moved in between
@@ -1046,10 +1110,12 @@
         joins: joinKeys().length ? joinKeys() : undefined,
         withDeleted: showsDeleted() || undefined,
         count: reuseCount ? false : undefined,
+        countWithin: S.caps.lateCount && !reuseCount && !waitForCount ? 800 : undefined,
+        largeOver: largeOver(T()),
       };
-      const r = await call("query", query);
+      const r = await call("query", query, { signal });
       for (let full = r.rows.length === PAGE_MAX; full && r.rows.length < want && id === S.reqId; ) {
-        const more = (await call("query", { ...query, offset: r.rows.length, count: false })).rows;
+        const more = (await call("query", { ...query, offset: r.rows.length, count: false }, { signal })).rows;
         const have = new Set(r.rows.map(placeKey));
         r.rows.push(...more.filter((row) => !have.has(placeKey(row))));
         full = more.length === PAGE_MAX;
@@ -1075,8 +1141,17 @@
         S.countKey = countKey;
         if (!S.search && !S.filter.filters.length) noteExactRows(S.table, S.total);
       }
+      if (r.counting) countLater(countKey, query);
+      if (S.counting) {
+        // until then there is a next page if this one is full
+        const upTo = (S.infinite ? 0 : S.page * S.size) + S.rows.length;
+        const more = append ? !ended : r.rows.length >= query.pageSize;
+        if (more) S.total = upTo + 1;
+        else if (!S.rows.length && upTo) return load({ waitForCount: true }); // past the end, which only the count tells
+        else endCounting(countKey, upTo);
+      }
       if (ended) S.total = S.rows.length; // whatever was counted before
-      miscounted = reuseCount && (S.infinite ? 0 : S.page * S.size) + S.rows.length > S.total;
+      miscounted = reuseCount && !S.counting && (S.infinite ? 0 : S.page * S.size) + S.rows.length > S.total;
       if (S.loadError) { S.loadError = null; renderFilterBar(); }
       if (!S.infinite && S.page > 0 && !r.rows.length && S.total > 0) {
         S.page = Math.max(0, Math.ceil(S.total / S.size) - 1);
@@ -1086,6 +1161,7 @@
     } catch (e) {
       if (id !== S.reqId) return;
       S.countKey = null;
+      stopCounting();
       if (append) toast(e.message, true);
       else {
         // shown in place of the rows, so a failed query never reads as "no rows"
@@ -1184,21 +1260,53 @@
     $("#import-btn").classList.toggle("hidden", ro);
     $("#table-note").textContent = T().readOnly ? (T().kind === "view" ? "read-only view" : "read-only (no primary key)") : S.meta.readOnly ? "read-only" : "";
   }
+  /** Ask for the count that a page of rows didn't wait for. It goes on while other pages of the same rows are looked at. */
+  function countLater(key, query) {
+    const ctl = new AbortController();
+    S.counting = { key, abort: () => ctl.abort() };
+    call("query", { ...query, pageIndex: 0, offset: undefined, joins: undefined, sortOrder: [], countWithin: undefined, rows: false }, { signal: ctl.signal }).then(
+      (r) => { if (!ctl.signal.aborted) { endCounting(key, r.filteredRowCount); shownCount(); } },
+      () => { if (!ctl.signal.aborted) { S.counting = { key, abort() {}, failed: true }; shownCount(); } },
+    );
+  }
+  function stopCounting() {
+    S.counting?.abort();
+    S.counting = null;
+  }
+  function endCounting(key, total) {
+    stopCounting();
+    S.total = total;
+    S.countKey = key;
+    if (!S.search && !S.filter.filters.length) noteExactRows(S.table, total);
+  }
+  /** The count came after the rows: write it where they are told. */
+  function shownCount() {
+    if (S.view !== "table") return;
+    renderPager();
+    $("#grid").setAttribute("aria-rowcount", String(S.counting ? -1 : S.total + S.newRows.length + 1));
+  }
   function renderPager() {
     const pages = Math.max(1, Math.ceil(S.total / S.size));
     $("#pg-input").value = String(S.infinite ? 1 : S.page + 1);
-    $("#pg-total").textContent = S.infinite ? "1" : pages.toLocaleString();
+    $("#pg-total").textContent = S.infinite ? "1" : S.counting ? "…" : pages.toLocaleString();
     const inf = S.infinite;
     $("#pg-first").disabled = inf || S.page <= 0;
     $("#pg-prev").disabled = inf || S.page <= 0;
     $("#pg-next").disabled = inf || S.page >= pages - 1;
-    $("#pg-last").disabled = inf || S.page >= pages - 1;
+    $("#pg-last").disabled = inf || S.page >= pages - 1 || !!S.counting;
     $("#pg-input").disabled = inf;
-    $("#pg-size-label").textContent = `${S.size} rows per page`;
+    $("#pg-size-label").replaceChildren(String(S.size), el("span", { class: "pg-size-words", text: " rows per page" }));
     $("#infinite").checked = inf;
     const shown = S.rows.length;
     syncDeletedButton();
-    $("#row-count").textContent = S.total ? (inf ? `${shown.toLocaleString()} of ${S.total.toLocaleString()} rows` : `${(S.page * S.size + 1).toLocaleString()}–${(S.page * S.size + shown).toLocaleString()} of ${S.total.toLocaleString()} rows`) : "";
+    if (S.counting && shown) {
+      const first = inf ? 1 : S.page * S.size + 1;
+      $("#row-count").textContent = `${inf ? shown.toLocaleString() : `${first.toLocaleString()}–${(first + shown - 1).toLocaleString()}`} of ${S.counting.failed ? "many" : "…"} rows`;
+      $("#row-count").title = S.counting.failed ? "They couldn't be counted" : "The database is still counting the rows";
+      return;
+    }
+    $("#row-count").title = "";
+    $("#row-count").textContent = S.total === 1 && shown === 1 ? "1 row" : S.total ? (inf ? `${shown.toLocaleString()} of ${S.total.toLocaleString()} rows` : `${(S.page * S.size + 1).toLocaleString()}–${(S.page * S.size + shown).toLocaleString()} of ${S.total.toLocaleString()} rows`) : "";
   }
 
   function colWidth(gc) {
@@ -1294,7 +1402,7 @@
     grid.setAttribute("role", "grid");
     grid.setAttribute("aria-multiselectable", "true");
     grid.setAttribute("aria-label", T() ? titleOf(T()) : "Rows");
-    grid.setAttribute("aria-rowcount", String(S.total >= 0 ? S.total + S.newRows.length + 1 : -1));
+    grid.setAttribute("aria-rowcount", String(S.total >= 0 && !S.counting ? S.total + S.newRows.length + 1 : -1));
     grid.setAttribute("aria-colcount", String(cols.length + 1));
     syncHeadCheck();
     renderWindow(...visibleRange(view), true);
@@ -1503,7 +1611,7 @@
       body.firstChild,
       el("dl", { class: "cs-facts" }, facts.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v, title: v })])),
       r.top.length ? el("div", { class: "cs-head", text: r.distinct > r.top.length ? `Top ${r.top.length} of ${r.distinct.toLocaleString()} values` : "Values" }) : null,
-      r.top.length ? el("ul", { class: "cs-list" }, topRows) : el("p", { class: "note", text: r.distinct === null ? "Values of this type aren't grouped." : "No values." }),
+      r.top.length ? el("ul", { class: "cs-list" }, topRows) : el("p", { class: "note", text: r.partial ? "The table is large: finding its distinct and most common values took too long. A filter helps." : r.distinct === null ? "Values of this type aren't grouped." : "No values." }),
       r.nulls ? el("button", { class: "btn cs-nulls", onclick: () => filterOn("is null") }, `Only the ${plural(r.nulls, "null row")}`) : null,
     ].filter(Boolean));
     pop.querySelector(".cs-top.pick")?.focus();
@@ -1700,10 +1808,15 @@
     const cellOf = (e) => e.target.closest("td[data-r]");
     const at = (td) => ({ r: +td.dataset.r, c: +td.dataset.c, dr: gridLayout.drs[+td.dataset.r], gc: gridLayout.cols[+td.dataset.c] });
     grid.addEventListener("mousedown", (e) => {
+      if (e.target.closest(".rowsel")) {
+        S.tickedAt = S.focus ?? null; // Ctrl+C is for the ticked rows until a cell is picked: see onCopy
+        if (e.shiftKey) { e.preventDefault(); $("#grid-wrap").focus({ preventScroll: true }); } // rows, not their text
+        return;
+      }
       const td = cellOf(e);
       if (!td || !gridLayout || e.target.closest("button, a")) return;
       const { r, c } = at(td);
-      if (e.shiftKey && S.focus) { S.anchor ||= { ...S.focus }; S.focus = { r, c }; }
+      if (e.shiftKey && S.focus) { e.preventDefault(); S.anchor ||= { ...S.focus }; S.focus = { r, c }; } // cells, not their text
       else { S.focus = { r, c }; S.anchor = null; }
       paintFocus();
       $("#grid-wrap").focus({ preventScroll: true });
@@ -1807,9 +1920,9 @@
       }
     }
     if (items.length) items.push(el("div", { class: "m-sep" }));
-    const copy = (text, what) => navigator.clipboard.writeText(text).then(() => toast(`Copied ${what}`), () => toast("Clipboard is not available here", true));
-    items.push(item("copy", "Copy value", () => copy(asText(v, c), "value"), { "data-act": "copy-value", disabled: v === undefined }));
-    if (selectionRange()) items.push(item("copy", "Copy selected cells", () => { const t = rangeAsTsv(); if (t !== null) copy(t, "cells"); }));
+    const copy = (text, what) => copyText(text).then(() => toast(`Copied ${what}`), () => toast("Clipboard is not available here", true));
+    items.push(item("copy", "Copy value", () => wholeCells([[dr.data, c.name]], () => copy(asText(cellValue(dr, c.name), c), "value")), { "data-act": "copy-value", disabled: v === undefined }));
+    if (selectionRange()) items.push(item("copy", "Copy selected cells", () => wholeCells(rangeCells(), () => { const t = rangeAsTsv(); if (t !== null) copy(t, "cells"); })));
     items.push(item("copy", "Copy row as JSON", () => copyPreviewed(dr)));
     if (cellEditable(dr, gc)) {
       items.push(el("div", { class: "m-sep" }));
@@ -1928,7 +2041,7 @@
     $(`#grid tbody tr[data-r="${r}"]`)?.classList.add("previewed");
 
     const at = S.newRows.length ? r - S.newRows.length : r;
-    const where = dr.kind === "new" ? "New row, not saved yet" : `Row ${((S.infinite ? 0 : S.page * S.size) + at + 1).toLocaleString()} of ${S.total.toLocaleString()}${isSoftDeleted(dr) ? " · soft-deleted" : ""}`;
+    const where = dr.kind === "new" ? "New row, not saved yet" : `Row ${((S.infinite ? 0 : S.page * S.size) + at + 1).toLocaleString()}${S.counting ? "" : ` of ${S.total.toLocaleString()}`}${isSoftDeleted(dr) ? " · soft-deleted" : ""}`;
     // buttons keep the focus when the panel is redrawn for the next row
     const held = document.activeElement && document.activeElement.closest("#rp-head") ? document.activeElement.getAttribute("aria-label") : null;
     $("#rp-head").replaceChildren(
@@ -1990,10 +2103,11 @@
   function renderTableInfo() {
     const t = T();
     // the grid redraws the panel on every focus move: rebuild only when what it shows changed
-    const key = `${t.id}|${S.total}`;
+    const count = S.counting ? 0 : S.total;
+    const key = `${t.id}|${count}`;
     if (panel.info === key) return;
     panel.info = key;
-    const d = tableDetails(t, (id) => openTable(id), [S.total ? plural(S.total, "row") : null]);
+    const d = tableDetails(t, (id) => openTable(id), [count ? plural(count, "row") : null]);
     $("#rp-head").replaceChildren(
       el("div", { class: "rp-title" }, el("h2", { class: "rp-name", text: titleOf(t) }), el("span", { class: "muted small", text: d.subtitle })),
       el("button", { class: "icon-btn sm", title: "Preview rows instead", "aria-label": "Preview rows", onclick: () => togglePanelMode("row") }, ico("panel")),
@@ -2045,11 +2159,21 @@
     img.addEventListener("load", () => { label.textContent = `<binary ${size}, ${kind.toUpperCase()} ${img.naturalWidth}×${img.naturalHeight}>`; }, { once: true });
     return el("span", { class: "v rp-binary" }, img, label, save);
   }
+  /** A file that isn't loaded yet: one of up to 5 MB comes by itself if the row stays in view, a larger one when asked. */
+  function largeValue(dr, c, v) {
+    const load = () => wholeCells([[dr.data, c.name]], () => box.isConnected && box.replaceWith(panelValue(dr, { col: c }, cellValue(dr, c.name))));
+    const size = v.$studioLarge;
+    const box = el("span", { class: "v rp-binary" }, format(c, v),
+      size > 5e6 ? el("button", { type: "button", class: "btn sm rp-download", onclick: (e) => { e.stopPropagation(); e.currentTarget.disabled = true; load(); } }, ico("download"), `Load ${mega(size)}`) : null);
+    if (size <= 5e6) setTimeout(() => box.isConnected && load(), 300);
+    return box;
+  }
   /** A value in full: text keeps its line breaks, JSON is indented, timestamps also show UTC. */
   function panelValue(dr, gc, v) {
     const c = gc.col;
     const note = (text) => el("span", { class: "v null", text });
     if (dr.kind === "new" && !(c.name in dr.data)) return note(gc.joined ? "(after saving)" : unsetText(c));
+    if (isLarge(v)) return largeValue(dr, c, v);
     if (isBinary(v)) return binaryValue(c, v.$binary, format(c, v));
     if (masked(c, v)) return maskNote();
     if (v === "") return note("(empty string)");
@@ -2061,13 +2185,22 @@
       return el("span", { class: "v" }, highlight(v), el("span", { class: "null rp-utc", title: "The time in the ObjectId: when it was made", text: `made ${localStamp(made)} (${made.toISOString()})` }));
     }
     const isJson = v !== null && v !== undefined && !isBinary(v) && (typeof v === "object" || c.group === "json");
-    if (isJson) return el("pre", { class: "v json" }, highlight(typeof v === "string" ? prettyJson(v) : JSON.stringify(v, null, 2)));
+    if (isJson) return longText(el("pre", { class: "v json" }), typeof v === "string" ? prettyJson(v) : JSON.stringify(v, null, 2));
     if (c.fk && dr.kind === "row" && v !== null && v !== undefined) {
       const line = el("span", { class: "null rp-utc rp-fk" });
       fkLabel(c, v, dr).then((label) => { if (label) line.textContent = `→ ${label}`; });
       return el("span", { class: "v" }, format(c, v), line);
     }
-    return el("span", { class: "v" }, format(c, v));
+    if (typeof v === "string" && v.length > PANEL_TEXT) return longText(el("span", { class: "v" }), v);
+    return el("span", { class: "v" }, format(c, v, Infinity));
+  }
+  const PANEL_TEXT = 50_000;
+  /** `text` in `box`; of a very long one the start, and a button for the rest. */
+  function longText(box, text) {
+    if (text.length <= PANEL_TEXT) { box.append(...[highlight(text)].flat()); return box; }
+    const all = el("button", { type: "button", class: "btn sm rp-all", onclick: (e) => { e.stopPropagation(); box.replaceChildren(...[highlight(text)].flat()); } }, `Show all ${text.length.toLocaleString()} characters`);
+    box.append(...[highlight(clip(text, PANEL_TEXT))].flat(), all);
+    return box;
   }
   const panelFieldEl = (key) => $(`#rp-body .rp-field[data-col="${CSS.escape(key)}"] .rp-edit`);
   function editPanelField(key) {
@@ -2107,8 +2240,9 @@
     body.addEventListener("scroll", followAnchor);
   }
   function copyPreviewed(dr) {
+    if (cellsOf([dr.data]).some(([row, k]) => isLarge(row[k]))) return wholeCells(cellsOf([dr.data]), () => copyPreviewed(dr));
     const row = Object.fromEntries(allGridColumns().filter((gc) => gc.col).map((gc) => [gc.key, cellValue(dr, gc.key)]).filter(([, v]) => v !== undefined));
-    navigator.clipboard.writeText(JSON.stringify(row, null, 2)).then(() => toast("Copied row as JSON"), () => toast("Clipboard is not available here", true));
+    copyText(JSON.stringify(row, null, 2)).then(() => toast("Copied row as JSON"), () => toast("Clipboard is not available here", true));
   }
   function wireRowPanel() {
     const app = $("#app");
@@ -2170,13 +2304,13 @@
     grid.classList.remove("measuring");
     const widths = (S.widths[S.table] ||= {});
     cols.forEach((gc, i) => { if (!only || gc.key === only) widths[gc.key] = Math.min(FIT_MAX, Math.max(FIT_MIN, Math.ceil(natural[i]) + 1)); });
-    store.setEntry("widths", S.widths, S.table);
+    store.setEntry(tablesKey("widths"), S.widths, S.table);
     wrap.scrollTo(...at);
     layoutColumns(); // also takes the rows out of view back out of the page
   }
   function resetWidths() {
     delete S.widths[S.table];
-    store.setEntry("widths", S.widths, S.table);
+    store.setEntry(tablesKey("widths"), S.widths, S.table);
     layoutColumns();
   }
   let resizedAt = 0;
@@ -2210,7 +2344,7 @@
           window.removeEventListener("mouseup", up);
           if (!moved) return; // a plain click: redrawing here would swallow a double-click
           resizedAt = Date.now(); // the click that ends a drag is not a click on the header
-          store.setEntry("widths", S.widths, S.table);
+          store.setEntry(tablesKey("widths"), S.widths, S.table);
           if ((S.pinned[S.table] || []).length) layoutColumns();
         };
         window.addEventListener("mousemove", move);
@@ -2221,7 +2355,7 @@
   function togglePin(key) {
     const pins = S.pinned[S.table] || [];
     S.pinned[S.table] = pins.includes(key) ? pins.filter((k) => k !== key) : [...pins, key];
-    store.setEntry("pinned", S.pinned, S.table);
+    store.setEntry(tablesKey("pinned"), S.pinned, S.table);
     S.focus = null;
     S.anchor = null;
     renderGrid();
@@ -2304,6 +2438,34 @@
     } else position(node, anchor);
   }
 
+  /**
+   * Files of more than 100 KB come without their content, so that a page of them opens at once. Whatever needs it goes
+   * through here: `then` runs at once if all of `cells` ([row, column name]…) are whole, and otherwise once they are.
+   */
+  function wholeCells(cells, then) {
+    const missing = new Map();
+    for (const [row, key] of cells) if (row && isLarge(row[key])) missing.set(row, [...(missing.get(row) || []), key]);
+    if (!missing.size) return then();
+    const table = S.table;
+    const bytes = [...missing].reduce((n, [row, keys]) => n + keys.reduce((m, k) => m + row[k].$studioLarge, 0), 0);
+    if (bytes > LARGE_MAX) { toast(`These files have ${mega(bytes)} together, too much to load at once`, true); return; }
+    if (bytes > 2e6) toast(`Loading ${mega(bytes)}…`);
+    return loadCells(missing).then(() => { if (S.table === table) return then(); }, (e) => toast(e.message, true));
+  }
+  /** Without a key they couldn't be asked for later. */
+  const largeOver = (t) => (t.primaryKeys.length ? 100_000 : undefined);
+  const LARGE_MAX = 100e6;
+  const mega = (bytes) => `${(bytes / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 })} MB`;
+  async function loadCells(missing) {
+    for (const [row, keys] of missing) {
+      const { rows: [now] } = await call("query", { table: S.table, pageIndex: 0, pageSize: 1, filter: eqFilter(T().primaryKeys.map((k) => [k, row[k]])), withDeleted: true, count: false }, { quiet: true });
+      if (!now) throw new Error("This row is no longer in the table");
+      for (const k of keys) row[k] = now[k];
+    }
+  }
+  /** Loaded cells of all columns of these rows, for wholeCells(). */
+  const cellsOf = (rows) => rows.flatMap((row) => Object.keys(row || {}).map((k) => [row, k]));
+  const rangeCells = () => { const out = []; forEachCellInSelection((d, g) => out.push([d.data, g.col.name])); return out; };
   function setCell(dr, key, value) {
     // the rows may have been loaded again, or the draft saved, since the editor was opened
     const draft = dr.kind === "new" && !savedDrafts.has(dr.data);
@@ -2404,7 +2566,9 @@
    * `refocus` puts the keyboard back where editing started, `onTab` moves on to the next value.
    */
   /** `onCommit(value)` replaces staging the value on `dr` (the bulk edit stages it on every selected row). */
-  function editValue(dr, gc, anchor, { initialText, width, refocus, onTab, onCommit }) {
+  function editValue(dr, gc, anchor, options) {
+    if (isLarge(cellValue(dr, gc.col.name))) return wholeCells([[dr.data, gc.col.name]], () => { if (anchor.isConnected) editValue(dr, gc, anchor, options); });
+    const { initialText, width, refocus, onTab, onCommit } = options;
     const c = gc.col;
     const current = cellValue(dr, c.name);
     const pop = $("#popover");
@@ -2703,15 +2867,15 @@
   function onGridKey(e) {
     if (S.view !== "table" || !T()) return;
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === "s") { if (hasPending()) { e.preventDefault(); save(); } return; }
-    if (mod && !e.shiftKey && e.key.toLowerCase() === "z" && document.activeElement === $("#grid-wrap") && lastSave?.table === S.table && !hasPending()) { e.preventDefault(); undoLastSave(); return; }
+    if (mod && letter(e) === "s") { if (hasPending()) { e.preventDefault(); save(); } return; }
+    if (mod && !e.shiftKey && letter(e) === "z" && document.activeElement === $("#grid-wrap") && lastSave?.table === S.table && !hasPending()) { e.preventDefault(); undoLastSave(); return; }
     if (document.activeElement !== $("#grid-wrap")) return;
     const k = e.key;
     // undo / redo staged changes; with nothing to undo, Ctrl/Cmd+Z is left to other handlers
-    if (mod && !e.altKey && k.toLowerCase() === "z" && !e.shiftKey && undoStack.length) { e.preventDefault(); undoStaged(); return; }
-    if (mod && !e.altKey && ((k.toLowerCase() === "z" && e.shiftKey) || k.toLowerCase() === "y") && redoStack.length) { e.preventDefault(); redoStaged(); return; }
+    if (mod && !e.altKey && letter(e) === "z" && !e.shiftKey && undoStack.length) { e.preventDefault(); undoStaged(); return; }
+    if (mod && !e.altKey && ((letter(e) === "z" && e.shiftKey) || letter(e) === "y") && redoStack.length) { e.preventDefault(); redoStaged(); return; }
     // Ctrl/Cmd+D: fill down, as in spreadsheets (instead of the browser's bookmark)
-    if (mod && !e.shiftKey && !e.altKey && k.toLowerCase() === "d") { e.preventDefault(); fillDown(); return; }
+    if (mod && !e.shiftKey && !e.altKey && letter(e) === "d") { e.preventDefault(); fillDown(); return; }
     if (k === " " && e.shiftKey && !mod) { e.preventDefault(); togglePanelMode("row"); return; }
     // Ctrl+Space selects the focused column, as in spreadsheets
     if (k === " " && e.ctrlKey && !e.shiftKey && !e.altKey && S.focus) { e.preventDefault(); selectColumn(S.focus.c, false); return; }
@@ -2721,7 +2885,7 @@
     if (k === "End") { e.preventDefault(); moveFocus(mod ? 99999 : 0, 99999, e.shiftKey); return; }
     if (k === "PageDown") { e.preventDefault(); moveFocus(15, 0, e.shiftKey); return; }
     if (k === "PageUp") { e.preventDefault(); moveFocus(-15, 0, e.shiftKey); return; }
-    if (mod && !e.shiftKey && !e.altKey && k.toLowerCase() === "a") { e.preventDefault(); selectAllCells(); return; }
+    if (mod && !e.shiftKey && !e.altKey && letter(e) === "a") { e.preventDefault(); selectAllCells(); return; }
     if (k === "Escape") { S.focus = null; S.anchor = null; paintFocus(); return; }
     if (!S.focus) return;
     const dr = rowAt(S.focus.r);
@@ -2748,7 +2912,8 @@
       render();
       return;
     }
-    if (k.length === 1 && !mod && !e.altKey && gc && gc.col && !["boolean", "enum", "datetime", "json"].includes(gc.col.group)) {
+    // what the key types: a Khmer or Hindi one can be two characters, while names of keys (Enter, F5) are plain ASCII
+    if ((k.length === 1 || /[^\x00-\x7f]/.test(k)) && !mod && !e.altKey && gc && gc.col && !["boolean", "enum", "datetime", "json"].includes(gc.col.group)) {
       e.preventDefault();
       beginEdit(S.focus.r, S.focus.c, k);
     }
@@ -2775,13 +2940,20 @@
     }
     return lines.join("\n");
   }
+  const rowsAsTsv = (objs) => objs.map((o) => dataColumns().map((c) => tsvCell(o[c.name])).join("\t")).join("\n");
   function onCopy(e) {
     if (S.view !== "table" || document.activeElement !== $("#grid-wrap")) return;
-    const text = rangeAsTsv();
+    const ticked = S.selected.size && !selectionRange() && (!S.focus || S.focus === S.tickedAt) ? selectedRowObjects() : [];
+    const cells = ticked.length ? cellsOf([...S.selected].map((ri) => S.rows[ri])) : rangeCells();
+    if (cells.some(([row, k]) => isLarge(row[k]))) {
+      e.preventDefault();
+      return wholeCells(cells, () => copyText(ticked.length ? rowsAsTsv(selectedRowObjects()) : rangeAsTsv()).then(() => toast("Copied"), () => toast("Clipboard is not available here", true)));
+    }
+    const text = ticked.length ? rowsAsTsv(ticked) : rangeAsTsv();
     if (text === null) return;
     e.preventDefault();
     e.clipboardData.setData("text/plain", text);
-    toast("Copied");
+    toast(ticked.length ? `Copied ${plural(ticked.length, "row")}` : "Copied");
   }
   /** Copies the top cell of each selected column into the selected cells below it, as staged edits. */
   function fillDown() {
@@ -2790,6 +2962,8 @@
     if (!range || range.r2 === range.r1) { toast("Select the value and the cells below it (Shift+↓), then fill down"); return; }
     const rows = displayRows();
     const cols = gridColumns();
+    const above = cols.slice(range.c1, range.c2 + 1).filter((g) => g.col && rows[range.r1]).map((g) => [rows[range.r1].data, g.col.name]);
+    if (above.some(([row, k]) => isLarge(row[k]))) return wholeCells(above, fillDown);
     let n = 0;
     for (let c = range.c1; c <= range.c2; c++) {
       const gc = cols[c];
@@ -2873,10 +3047,12 @@
       toast(e.message, true);
       return;
     }
-    navigator.clipboard.writeText(r.sql).then(() => toast(`Copied ${plural(r.rows, "row")} as SQL INSERT`), () => toast("Clipboard is not available here", true));
+    copyText(r.sql).then(() => toast(`Copied ${plural(r.rows, "row")} as SQL INSERT`), () => toast("Clipboard is not available here", true));
   }
   function copyAs(format) {
     if (format === "sql") return copyAsSql();
+    const cells = cellsOf([...S.selected].map((ri) => S.rows[ri]));
+    if (cells.some(([row, k]) => isLarge(row[k]))) { closeFloating(); return wholeCells(cells, () => copyAs(format)); }
     const objs = selectedRowObjects();
     const cols = dataColumns().map((c) => c.name);
     let text;
@@ -2888,7 +3064,7 @@
     else if (format === "tsv") text = [cols.join("\t"), ...objs.map((o) => cols.map((c) => tsvCell(o[c])).join("\t"))].join("\n");
     else text = [`| ${cols.join(" | ")} |`, `| ${cols.map(() => "---").join(" | ")} |`, ...objs.map((o) => `| ${cols.map((c) => cellText(o[c]).replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`)].join("\n");
     closeFloating();
-    navigator.clipboard.writeText(text).then(() => toast(`Copied ${plural(objs.length, "row")} as ${format.toUpperCase()}`), () => toast("Clipboard is not available here", true));
+    copyText(text).then(() => toast(`Copied ${plural(objs.length, "row")} as ${format.toUpperCase()}`), () => toast("Clipboard is not available here", true));
   }
   function openCopyMenu() {
     const m = $("#menu");
@@ -2911,7 +3087,7 @@
       hint: gc.col.dbType || gc.col.type,
       icon: gc.col.fk ? "link" : "db",
       onSelect: () => {
-        const values = new Set(rows.map((ri) => asText(cellValue({ kind: "row", ri, data: S.rows[ri] }, gc.col.name), gc.col)));
+        const values = new Set(rows.map((ri) => { const v = cellValue({ kind: "row", ri, data: S.rows[ri] }, gc.col.name); return isLarge(v) ? ri : asText(v, gc.col); }));
         // one shared value is the starting point; mixed values start from the first row's
         editValue(sample, gc, btn, {
           width: 320,
@@ -2934,6 +3110,8 @@
     const t = T();
     const [a, b] = [...S.selected].sort((x, y) => x - y);
     if (b === undefined) return;
+    const cells = cellsOf([S.rows[a], S.rows[b]]);
+    if (cells.some(([row, k]) => isLarge(row[k]))) return wholeCells(cells, () => openCompare(onlyDiff));
     const pop = $("#popover");
     const cols = dataColumns();
     const val = (ri, c) => cellValue({ kind: "row", ri, data: S.rows[ri] }, c.name);
@@ -2944,7 +3122,7 @@
     const show = (v, c) => (v === null || v === undefined ? el("span", { class: "cmp-null", text: "NULL" }) : masked(c, v) ? maskNote() : el("span", { class: "cmp-val", text: c.group === "datetime" && c.type !== "date" && !Number.isNaN(new Date(v).getTime()) ? localStamp(new Date(v)) : asText(v, c) }));
     const toggle = el("input", { type: "checkbox", id: "compare-only", checked: onlyDiff, onchange: (e) => { store.set("compare-only-diff", e.target.checked); openCompare(e.target.checked); } });
     pop.replaceChildren(el("div", { class: "pv-body compare", role: "dialog", "aria-label": "Compare two rows" },
-      el("div", { class: "imp-head" }, `${titleOf(t)}: `, el("span", { class: "muted", id: "compare-summary", text: diffs.length ? `${plural(diffs.length, "column")} differ` : "the rows are the same" })),
+      el("div", { class: "imp-head" }, `${titleOf(t)}: `, el("span", { class: "muted", id: "compare-summary", text: diffs.length ? `${plural(diffs.length, "column")} ${diffs.length === 1 ? "differs" : "differ"}` : "the rows are the same" })),
       el("label", { class: "check" }, toggle, " Only the columns that differ"),
       el("div", { class: "cmp-wrap" }, el("table", { class: "cmp", id: "compare-table" },
         el("thead", {}, el("tr", {}, el("th", { text: "column" }), el("th", { title: label(a), text: label(a) }), el("th", { title: label(b), text: label(b) }))),
@@ -2962,6 +3140,8 @@
     if (isReadOnly() || !S.selected.size) return;
     const skip = (c) => c.isPrimary || c.isGenerated || c.isManaged || c.isInsertable === false;
     const cols = T().columns.filter((c) => !skip(c));
+    const cells = [...S.selected].flatMap((ri) => cols.map((c) => [S.rows[ri], c.name]));
+    if (cells.some(([row, k]) => isLarge(row[k]))) return wholeCells(cells, duplicateSelected);
     const drafts = [...S.selected].sort((a, b) => a - b).map((ri) => {
       const dr = { kind: "row", ri, data: S.rows[ri] };
       const out = {};
@@ -2986,7 +3166,7 @@
   function setHidden(keys) {
     if (keys.length) S.hidden[S.table] = keys;
     else delete S.hidden[S.table];
-    store.setEntry("hidden", S.hidden, S.table);
+    store.setEntry(tablesKey("hidden"), S.hidden, S.table);
     S.focus = null;
     S.anchor = null;
     renderToolbar();
@@ -3118,7 +3298,7 @@
   /* ---------- saved views (filter, sort, search and hidden columns, per table) ---------- */
   const clone = (v) => JSON.parse(JSON.stringify(v));
   /** As stored now: another tab may have saved one. */
-  const savedViews = () => (S.views = store.get("views", S.views))[S.table] || [];
+  const savedViews = () => (S.views = store.get(tablesKey("views"), S.views))[S.table] || [];
   const viewKey = (v) => JSON.stringify([v.filter || emptyGroup(), v.sort || [], v.search || "", [...(v.hidden || [])].sort(), [...(v.joins || [])].sort()]);
   const currentView = () => ({ filter: S.filter, sort: S.sort, search: S.search, hidden: hiddenKeys(), joins: joinKeys() });
   const activeView = () => { const k = viewKey(currentView()); return savedViews().find((v) => viewKey(v) === k) || null; };
@@ -3136,7 +3316,7 @@
   function storeViews(list) {
     if (list.length) S.views[S.table] = list;
     else delete S.views[S.table];
-    store.setEntry("views", S.views, S.table);
+    store.setEntry(tablesKey("views"), S.views, S.table);
     renderToolbar();
   }
   /** Name the current view in a popover anchored to the Views button (Enter saves, Esc cancels). */
@@ -3186,7 +3366,7 @@
     const hidden = (v.hidden || []).filter((k) => keys.has(k));
     if (hidden.length) S.hidden[S.table] = hidden;
     else delete S.hidden[S.table];
-    store.setEntry("hidden", S.hidden, S.table);
+    store.setEntry(tablesKey("hidden"), S.hidden, S.table);
     S.filter = clone(v.filter || emptyGroup());
     S.sort = clone(v.sort || []);
     S.search = v.search || "";
@@ -3402,7 +3582,7 @@
     position($("#menu"), anchor);
   }
   function onPaletteKey(e) {
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && letter(e) === "k") {
       e.preventDefault();
       if ($("#menu").classList.contains("palette") && !$("#menu").classList.contains("hidden")) closeFloating();
       else openPalette();
@@ -3415,7 +3595,8 @@
   const visibleDataColumns = () => gridColumns().filter((g) => g.col).map((g) => g.col.name);
   function openExportMenu() {
     const m = $("#menu");
-    const what = S.filter.filters.length || S.search ? `${plural(S.total, "matching row")}` : `all ${plural(S.total, "row")}`;
+    const some = S.filter.filters.length || S.search;
+    const what = S.counting ? (some ? "the matching rows" : "all rows") : some ? plural(S.total, "matching row") : `all ${plural(S.total, "row")}`;
     const shown = visibleDataColumns().length;
     const hidden = dataColumns().length - shown;
     // offered only while columns are hidden; the choice is remembered
@@ -3515,15 +3696,15 @@
         const each = (x) => (Array.isArray(x) ? `[${x.map(each).join(", ")}]` : kind === "datetime" && c.type !== "date" && typeof x === "string" ? `new Date(${JSON.stringify(x)})` : JSON.stringify(x));
         if (Array.isArray(list)) return each(list);
       }
-      if (c.group === "numeric" && /^-?\d+(\.\d+)?$/.test(s) && !/bigint|int8|decimal|numeric|money/.test(`${c.type} ${c.dbType || ""}`)) return String(Number(s));
+      if (c.group === "numeric" && /^-?\d+(\.\d+)?$/.test(s) && !/bigint|int8|decimal|numeric|money/.test(`${c.type} ${c.dbType || ""}`) && (s.includes(".") || Number.isSafeInteger(Number(s)))) return String(Number(s));
       if (c.group === "boolean") return String(v === true || s === "true" || s === "1");
       if (c.group === "datetime") return moment(c, s).at;
       if (/^(simple-array|set)$/.test(c.type)) {
         const list = s.startsWith("[") ? jsonValue(s) : null;
         return JSON.stringify(Array.isArray(list) ? list.join(",") : s); // as it is stored
       }
-      const clock = c.group === "time" && /mssql/.test(drv) && /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(s);
-      if (clock) return `new Date(1970, 0, 1, ${clock.slice(1).map((x) => Number(x || 0)).join(", ")})`; // SQL Server's driver refuses text
+      const clock = c.group === "time" && /mssql/.test(drv) && /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?$/.exec(s);
+      if (clock) return `new Date(1970, 0, 1, ${clock.slice(1, clock[4] ? 5 : 4).map((x, i) => Number(i === 3 ? x.padEnd(3, "0") : x || 0)).join(", ")})`; // SQL Server's driver refuses text
       return JSON.stringify(String(v));
     };
     const use = (op, inner) => { ops.add(op); return `${op}(${inner})`; };
@@ -3659,7 +3840,10 @@
         ? (/contains|with$|^like$/.test(f.operator) && !isText(p.col)) || (!/empty$/.test(f.operator) && /^(json|xml|point|line|lseg|box|path|polygon|circle)$/.test(p.col.type))
         : /mssql/.test(drv) ? /^(text|ntext|xml|simple-array|simple-json)$/.test(p.col.type)
         : /mysql|mariadb/.test(drv) && /^(float|json)$/.test(p.col.type) && /=|in$|^between$/.test(f.operator));
-      const expr = p && !uncast ? operand(f, p.col) : null;
+      // PostgreSQL refuses 1.5 for an integer, and SQL Server rounds what has more digits than its column
+      const more = p && /postgres|cockroach|mssql/.test(drv) && (INT_TYPE.test(p.col.type) || INT_TYPE.test(p.col.dbType || "") || (drv === "mssql" && p.col.scale != null))
+        && [f.value].flat().some((v) => (/^-?\d*\.(\d*[1-9])0*$/.exec(String(v ?? "").trim())?.[1].length ?? 0) > (p.col.scale ?? 0));
+      const expr = p && !uncast && !more ? operand(f, p.col) : null;
       if (expr === null) { notes.push(`Filter on ${f.column} not included`); return null; }
       return [p.path, expr];
     }).filter(Boolean)).filter((l) => l.length);
@@ -3687,7 +3871,7 @@
     const code = findCode();
     const pop = $("#popover");
     closeFloating();
-    const copy = el("button", { type: "button", class: "btn primary", id: "find-code-copy", onclick: () => navigator.clipboard.writeText(code).then(() => { toast("Copied the find() call"); closeFloating(); }, () => toast("Clipboard is not available here", true)) }, ico("copy"), "Copy");
+    const copy = el("button", { type: "button", class: "btn primary", id: "find-code-copy", onclick: () => copyText(code).then(() => { toast("Copied the find() call"); closeFloating(); }, () => toast("Clipboard is not available here", true)) }, ico("copy"), "Copy");
     pop.replaceChildren(el("div", { class: "pv-body find-code" },
       el("div", { class: "imp-head" }, "TypeORM ", el("code", { text: "find()" }), " for this view"),
       el("pre", { class: "code", id: "find-code", text: code }),
@@ -4031,7 +4215,7 @@
       if (c.fk) return refKeys[c.name].length ? pick(refKeys[c.name]) : null;
       if (c.type === "set") return c.enumValues.length ? JSON.stringify(c.enumValues.filter((v, n) => n === i % c.enumValues.length || Math.random() < 0.3)) : undefined;
       if (c.isArray && c.type !== "array") {
-        const items = [i, i + 1].map((n) => value({ ...c, group: c.itemGroup || c.group, isArray: false }, n));
+        const items = [i, i + 1].map((n) => value({ ...c, type: c.type === "simple-array" ? "text" : c.type, group: c.itemGroup || c.group, isArray: false }, n));
         if (items.some((v) => v === null || v === undefined)) return undefined;
         return JSON.stringify(c.group === "json" ? items.map((v) => JSON.parse(v)) : items);
       }
@@ -4062,7 +4246,7 @@
       if (c.group === "json") return c.isArray || c.type === "array" ? JSON.stringify([words(1), words(1)]) : JSON.stringify({ sample: true, n: i + 1 });
       // MongoDB references carry no relation metadata, and a made-up id would point nowhere: leave them unset
       if (c.type === "objectid") return undefined;
-      if (c.isArray || c.type === "simple-array") return [words(1), words(1)].join(",");
+      if (c.isArray) return [words(1), words(1)].join(",");
       if (/uuid|uniqueidentifier/.test(`${c.type} ${c.dbType || ""}`)) return uuid();
       if (c.group === "raw" && c.type !== "tsvector" && !isMongo()) return undefined; // a type of its own, which words don't fit
       const name = c.name.toLowerCase();
@@ -4122,15 +4306,19 @@
   async function save() {
     if (saving || !hasPending()) return; // Ctrl+S once more: what was typed since stays for the next save
     saving = true;
+    let saved;
     try {
-      await saveStaged();
+      saved = await saveStaged();
     } finally {
       saving = false;
     }
+    // counting a big table takes a while: nothing has to wait for that
+    if (saved && S.table === saved && S.view === "table") await load({ keep: true });
   }
   /**
    * Send what is staged now. What is typed while the server works is not part of it, and stays
    * staged: a new row by itself, a change to a row that is being saved as an edit of the saved row.
+   * Gives the table whose rows changed, or nothing when they were not saved.
    */
   async function saveStaged() {
     const t = T();
@@ -4158,7 +4346,7 @@
         row: Object.fromEntries(t.primaryKeys.map((k) => [k, before.get(ri)[k]])),
         changes,
         // JSON by its text, so that every digit counts
-        original: Object.fromEntries(Object.keys(changes).map((k) => { const v = before.get(ri)[k]; return [k, (json.has(k) && typeof v === "string" ? { $json: v } : v) ?? null]; })),
+        original: Object.fromEntries(Object.keys(changes).map((k) => { const v = before.get(ri)[k]; return [k, (json.has(k) && typeof v === "string" ? { $json: v } : isHeavy(v) ? { $studioLarge: binarySize(v.$binary) } : v) ?? null]; })),
       }));
       for (const [ri, changes] of sent.edits) {
         const old = before.get(ri);
@@ -4166,9 +4354,10 @@
           row: Object.fromEntries(t.primaryKeys.map((k) => [k, k in changes ? changes[k] : old[k]])),
           changes: Object.fromEntries(Object.keys(changes).map((k) => [k, old[k] ?? null])),
         });
+        if (Object.keys(changes).some((k) => isLarge(old[k]) || isHeavy(old[k]))) undoable = false; // its content was never here, or is more than a request takes
       }
       // new rows and edits go together: if one of them can't be saved, none is, and all stay staged
-      const request = { table: t.id, rows, updates };
+      const request = { table: t.id, rows, updates, largeOver: largeOver(t) };
       let r;
       while (!r) {
         try {
@@ -4185,7 +4374,10 @@
         }
       }
       undo.inserted = r.inserted;
-      if (undo.inserted.length !== rows.length) undoable = false;
+      // a moment with the digits after its milliseconds, which the grid doesn't show
+      r.former?.forEach((x, i) => Object.assign(undo.revert[i].changes, x));
+      // a trigger may have given the row another key, or on SQL Server an answer of its own that hides it
+      if (undo.inserted.length !== rows.length || undo.inserted.some((x) => !x)) undoable = false;
       if (here()) {
         S.newRows = S.newRows.filter((d) => !drafts.includes(d));
         drafts.forEach((d, i) => {
@@ -4216,9 +4408,18 @@
       else toast(`Saved ${plural(n, "row")}`);
       if (later) toast("What you changed while it was saving is not saved yet");
       refreshRowSizes();
-      if (S.table === t.id && S.view === "table") await load({ keep: true });
+      return t.id;
     } catch (e) {
-      toast(e.message, true);
+      const isNew = e.at?.in === "rows", at = e.at?.index;
+      const draft = isNew ? S.newRows.indexOf(drafts[at]) : -1, edited = isNew ? -1 : [...sent.edits.keys()][at] ?? -1;
+      // of one row there is nothing to say; it may also have gone while the server worked
+      if (sent.newRows.length + sent.edits.size < 2 || !here() || (draft < 0 && edited < 0)) { toast(e.message, true); return; }
+      toast(`${isNew ? `New row ${(draft + 1).toLocaleString()} of ${S.newRows.length.toLocaleString()}` : t.primaryKeys.map((k) => `${k} ${asText(before.get(edited)[k])}`).join(", ") || `Row ${edited + 1}`}: ${e.message}\nNothing was saved.`, true);
+      if (S.view !== "table") return;
+      const c = gridColumns().findIndex(({ key }) => ["()", "''", '""', "``", "[]"].some(([a, b]) => e.message.includes(a + key + b)));
+      S.focus = { r: isNew ? draft : S.newRows.length + edited, c: Math.max(0, c) };
+      S.anchor = null;
+      paintFocus();
     } finally {
       btn.disabled = false;
     }
@@ -4233,7 +4434,7 @@
     $("#toast").querySelectorAll(".toast.with-action").forEach((x) => x.remove());
     try {
       // all of it in one transaction; changes made since the save are not undone with it, unless you say so
-      const request = { table: u.table, updates: u.revert, deletes: u.inserted, asLoaded: true };
+      const request = { table: u.table, updates: u.revert, deletes: u.inserted, asLoaded: true, largeOver: largeOver(T()) };
       for (let done = false; !done; ) {
         try {
           await call("save", request);
@@ -4272,12 +4473,12 @@
       for (const ri of [...S.selected]) if (gone.has(placeKey(S.rows[ri]))) S.selected.delete(ri);
       undoStack.length = redoStack.length = 0;
       S.focus = S.anchor = null;
-      await load({ keep: true });
     } catch (e) {
-      toast(e.message, true);
+      return toast(e.message, true);
     } finally {
       saving = false;
     }
+    await load({ keep: true });
   }
 
   /* ---------- sort / relations ---------- */
@@ -4319,7 +4520,7 @@
       gc.joined
         ? item("x", "Remove joined column", () => setJoins(joinKeys().filter((k) => k !== c.name)), { "data-act": "unjoin" })
         : item("eye", "Hide column", () => setHidden([...hiddenKeys(), gc.key]), { "data-act": "hide" }),
-      item("copy", "Copy name", () => navigator.clipboard.writeText(gc.joined ? c.name : name).then(() => toast(`Copied “${gc.joined ? c.name : name}”`), () => toast("Clipboard is not available here", true)), { "data-act": "copy-name" }));
+      item("copy", "Copy name", () => copyText(gc.joined ? c.name : name).then(() => toast(`Copied “${gc.joined ? c.name : name}”`), () => toast("Clipboard is not available here", true)), { "data-act": "copy-name" }));
     const m = $("#menu");
     const list = el("div", { class: "m-items", role: "menu", "aria-label": `Column ${name}` }, items);
     list.addEventListener("keydown", (e) => {
@@ -4362,7 +4563,7 @@
     return url.toString();
   }
   function copyRowLink(dr) {
-    navigator.clipboard.writeText(rowLink(dr)).then(() => toast("Copied a link to this row"), () => toast("Clipboard is not available here", true));
+    copyText(rowLink(dr)).then(() => toast("Copied a link to this row"), () => toast("Clipboard is not available here", true));
   }
   const eqFilter = (pairs) => ({ kind: "FilterGroup", id: "root", after: "and", filters: pairs.map(([column, value]) => ({ kind: "ColumnFilter", id: uid(), column, operator: "=", value: isBinary(value) ? binaryText(value) : value, after: "and" })) });
   /** The referenced columns and the values that a foreign-key cell looks for: all of a key of several columns, from its row. */
@@ -4537,7 +4738,7 @@
       if (p.kind === "SqlFilter") {
         const failed = !!S.loadError && !p.dirty && S.filter.filters.some((f) => f.id === p.id);
         nodes.push(el("div", { class: "pill" + (p.dirty ? " dirty" : "") + (failed ? " error" : ""), "data-id": p.id, title: failed ? S.loadError : null },
-          el("span", { class: "col" }, ico(failed ? "err" : "code"), isMongo() ? "QUERY" : "WHERE"),
+          el("span", { class: "col" }, ico(failed ? "err" : "code"), el("span", { text: isMongo() ? "QUERY" : "WHERE" })),
           el("input", { class: "val sqlv", type: "text", value: p.sql, placeholder: isMongo() ? "{ views: { $gt: 100 } }" : `"views" > 100`, "aria-label": isMongo() ? "Mongo query document" : "SQL WHERE clause", spellcheck: "false",
             oninput: (e) => { p.sql = e.target.value; p.dirty = true; e.target.closest(".pill").classList.add("dirty"); },
             onkeydown: (e) => { if (e.key === "Enter") applyPills(); } }),
@@ -4548,7 +4749,7 @@
         const choices = !c || c.isArray ? [] : c.group === "boolean" ? ["true", "false"] : c.enumValues?.length ? c.enumValues.map(String) : [];
         if (choices.length && p.operator !== "in" && !(p.operator && NO_VALUE.has(p.operator))) nodes.push(el("datalist", { id: `vals-${p.id}` }, choices.map((v) => el("option", { value: v }))));
         nodes.push(el("div", { class: "pill" + (p.dirty ? " dirty" : ""), "data-id": p.id },
-          el("span", { class: "col" }, ico(T().columns.some((x) => x.name === p.column) ? "db" : "link"), p.column),
+          el("span", { class: "col", title: p.column }, ico(T().columns.some((x) => x.name === p.column) ? "db" : "link"), el("span", { text: p.column })),
           el("button", { class: "op" + (p.operator ? "" : " unset"), onclick: () => openOperatorMenu(p) }, p.operator ? opLabel(p.operator) : "Select operator…"),
           p.operator && NO_VALUE.has(p.operator) ? null : el("input", {
             class: "val" + (c && c.group === "datetime" ? " date" : ""), type: "text", value: p.value ?? "",
@@ -4613,23 +4814,23 @@
   /* ================================================================ */
   /* VISUALIZER                                                       */
   /* ================================================================ */
-  const vz = { x: 40, y: 30, k: 1, positions: store.get("viz", {}), fitted: false, sel: null, dragged: false };
+  const vz = { x: 40, y: 30, k: 1, positions: {}, fitted: false, sel: null, dragged: false };
   function enterVisualizer() {
     renderErd();
     loadDrift(false);
   }
   const ERD_GAP = 70; // space between rows of cards; relation lines turn in the middle of it
   function autoLayout(tables) {
-    // rank = depth along foreign keys (referenced tables on top), like a top-down hierarchy
+    // rank = depth along foreign keys (referenced tables on top), like a top-down hierarchy.
+    // In a circle (a user's team, a team's owner) the key that leads back is left out.
     const byId = new Map(tables.map((t) => [t.id, t]));
     const rank = new Map();
     const visiting = new Set();
     const rankOf = (id) => {
       if (rank.has(id)) return rank.get(id);
-      if (visiting.has(id)) return 0;
       visiting.add(id);
       const refs = [...new Set(byId.get(id).columns.filter((c) => c.fk && c.fk.entity !== id && byId.has(c.fk.entity)).map((c) => c.fk.entity))];
-      const r = refs.length ? 1 + Math.max(...refs.map(rankOf)) : 0;
+      const r = Math.max(-1, ...refs.filter((ref) => !visiting.has(ref)).map(rankOf)) + 1;
       visiting.delete(id);
       rank.set(id, r);
       return r;
@@ -4640,12 +4841,17 @@
     const W = 200, GX = 60, GY = ERD_GAP;
     // Matches .erd in styles.css. The relations line wraps at about 28 characters.
     const height = (t) => 42 + t.columns.length * 20 + (t.relations.length ? 12 + 16 * Math.ceil(relText(t).length / 28) : 0);
-    const maxPerRow = Math.max(...rows.map((r) => (r ? r.length : 0)));
+    // a rank of many tables takes several rows, so that the whole is about as wide as a screen
+    const wide = Math.max(8, Math.ceil(Math.sqrt((1.6 * tables.reduce((n, t) => n + height(t) + GY, 0)) / (W + GX))));
+    const lines = rows.flatMap((rank) => {
+      rank.sort((a, b) => a.tableName.localeCompare(b.tableName));
+      const each = Math.ceil(rank.length / Math.ceil(rank.length / wide));
+      return Array.from({ length: Math.ceil(rank.length / each) }, (_, i) => rank.slice(i * each, (i + 1) * each));
+    });
+    const maxPerRow = Math.max(...lines.map((r) => r.length));
     const pos = {};
     let y = 0;
-    rows.forEach((row) => {
-      if (!row) return;
-      row.sort((a, b) => a.tableName.localeCompare(b.tableName));
+    lines.forEach((row) => {
       const offset = ((maxPerRow - row.length) * (W + GX)) / 2;
       row.forEach((t, i) => (pos[t.id] = { x: offset + i * (W + GX), y }));
       y += Math.max(...row.map(height)) + GY;
@@ -4661,11 +4867,11 @@
       const p = vz.positions[t.id] || auto[t.id];
       const cols = [...t.columns].sort((a, b) => (b.isPrimary - a.isPrimary));
       const card = el("div", { class: "erd", "data-id": t.id, style: { left: p.x + "px", top: p.y + "px" } },
-        el("header", {}, el("span", { text: titleOf(t) }), el("button", { class: "open", title: `Open ${titleOf(t)}`, "aria-label": `Open ${titleOf(t)}`, onclick: () => openTable(t.id) }, ico("open"))),
-        cols.map((c) => el("div", { class: "row" + (c.isPrimary ? " pk" : "") + (c.fk ? " fk" : ""), "data-col": c.name, title: c.fk ? `→ ${c.fk.entity}.${c.fk.column}` : c.dbType || c.type },
+        el("header", {}, el("span", { text: titleOf(t), title: titleOf(t) }), el("button", { class: "open", title: `Open ${titleOf(t)}`, "aria-label": `Open ${titleOf(t)}`, onclick: () => openTable(t.id) }, ico("open"))),
+        cols.map((c) => el("div", { class: "row" + (c.isPrimary ? " pk" : "") + (c.fk ? " fk" : ""), "data-col": c.name, title: `${c.name} ${c.dbType || c.type}${c.fk ? `\n→ ${c.fk.entity}.${c.fk.column}` : ""}` },
           el("span", { class: "marks" }, c.nullable ? el("span", { class: "key nul", text: "?" }) : null, c.isPrimary ? el("span", { class: "key pk" }) : null, c.fk ? el("span", { class: "key fk" }) : null),
           el("span", { class: "n", text: c.name }),
-          el("span", { class: "t", text: c.dbType || c.type }))),
+          el("span", { class: "t" + ((c.dbType || c.type).length > 11 ? " long" : ""), text: c.dbType || c.type }))),
         t.relations.length ? el("div", { class: "rels", text: relText(t) }) : null);
       card.addEventListener("mouseenter", () => hl(t.id, true));
       card.addEventListener("mouseleave", () => hl(t.id, false));
@@ -4728,7 +4934,7 @@
     });
     // Ctrl/Cmd + F finds in the diagram rather than in the page while the Visualizer is open
     document.addEventListener("keydown", (e) => {
-      if (S.view !== "visualizer" || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "f" || e.shiftKey || e.altKey) return;
+      if (S.view !== "visualizer" || !(e.ctrlKey || e.metaKey) || letter(e) !== "f" || e.shiftKey || e.altKey) return;
       e.preventDefault();
       input.focus();
       input.select();
@@ -4764,15 +4970,19 @@
     if (S.view !== "visualizer") return;
     const svg = $("#viz-lines");
     const NS = "http://www.w3.org/2000/svg";
-    svg.replaceChildren();
+    // measured first and drawn at the end: measuring after each line would lay out the page as often
+    const cards = new Map([...document.querySelectorAll("#viz-stage .erd")].map((n) => {
+      const l = n.offsetLeft, t = n.offsetTop, w = n.offsetWidth;
+      return [n.dataset.id, { l, r: l + w, t, b: t + n.offsetHeight, cx: l + w / 2, rows: new Map([...n.querySelectorAll(".row")].map((r) => [r.dataset.col, r])), head: n.querySelector("header") }];
+    }));
     const anchor = (id, col) => {
-      const card = document.querySelector(`#viz-stage .erd[data-id="${CSS.escape(id)}"]`);
+      const card = cards.get(id);
       if (!card) return null;
-      const row = card.querySelector(`.row[data-col="${CSS.escape(col)}"]`) || card.querySelector("header");
-      return { l: card.offsetLeft, r: card.offsetLeft + card.offsetWidth, t: card.offsetTop, b: card.offsetTop + card.offsetHeight, cx: card.offsetLeft + card.offsetWidth / 2, y: card.offsetTop + row.offsetTop + row.offsetHeight / 2 };
+      const row = card.rows.get(col) || card.head;
+      return { ...card, y: card.t + row.offsetTop + row.offsetHeight / 2 };
     };
     // Labels must not cover a card or each other: take the first free spot along the line, starting from its middle.
-    const taken = [...document.querySelectorAll("#viz-stage .erd")].map((n) => ({ l: n.offsetLeft, r: n.offsetLeft + n.offsetWidth, t: n.offsetTop, b: n.offsetTop + n.offsetHeight }));
+    const taken = [...cards.values()];
     const labelSpot = (points, first) => {
       const spots = [first];
       for (const f of [0.5, 0.35, 0.65, 0.2, 0.8]) {
@@ -4787,7 +4997,7 @@
       taken.push(boxOf(spot));
       return spot;
     };
-    const labels = [];
+    const lines = [], labels = [];
     for (const t of S.meta.tables) {
       for (const c of t.columns) {
         if (!c.fk || (c.fk.key && c.fk.key[0].column !== c.name)) continue; // one line for a key of several columns
@@ -4821,7 +5031,7 @@
         const title = document.createElementNS(NS, "title");
         title.textContent = (c.fk.key || [{ column: c.name, references: c.fk.column }]).map((p) => `${titleOf(t)}.${p.column} → ${c.fk.entity}.${p.references}`).join("\n");
         path.append(title);
-        svg.append(path);
+        lines.push(path);
         const rel = t.relations.find((r) => r.name === c.fk.relation);
         const label = rel && rel.kind === "one-to-one" ? "1:1" : rel && rel.kind === "many-to-many" ? "n:m" : "1:n";
         const g = document.createElementNS(NS, "g");
@@ -4837,7 +5047,7 @@
         labels.push(g);
       }
     }
-    svg.append(...labels); // above every line
+    svg.replaceChildren(...lines, ...labels); // the labels above every line
     if (vzFind.q.trim()) markFound(); // the lines were redrawn: dim them again
   }
   function dragCard(card, id) {
@@ -4854,7 +5064,7 @@
         header.removeEventListener("pointermove", move);
         header.removeEventListener("pointerup", up);
         vz.positions[id] = { x: card.offsetLeft, y: card.offsetTop };
-        store.setEntry("viz", vz.positions, id);
+        store.setEntry(tablesKey("viz"), vz.positions, id);
       };
       header.addEventListener("pointermove", move);
       header.addEventListener("pointerup", up);
@@ -4862,10 +5072,23 @@
   }
   /* ---------- export the diagram (SVG or PNG) ---------- */
   const xmlEsc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  /** Measures text written in `font`. */
+  function textMeter(font) {
+    const ctx = (textMeter.ctx ||= document.createElement("canvas").getContext("2d"));
+    ctx.font = font;
+    return ctx;
+  }
+  /** `text`, cut with an ellipsis if it is wider than `max` pixels in `font`. */
+  function cutText(text, font, max) {
+    const ctx = textMeter(font);
+    if (ctx.measureText(text).width <= max) return text;
+    const chars = [...text.slice(0, 500)]; // whole characters: half an emoji is none
+    while (chars.length > 1 && ctx.measureText(chars.join("") + "…").width > max) chars.pop();
+    return chars.join("") + "…";
+  }
   /** Words of `text` in lines no wider than `max` pixels, measured in `font`. */
   function wrapText(text, font, max) {
-    const ctx = (wrapText.ctx ||= document.createElement("canvas").getContext("2d"));
-    ctx.font = font;
+    const ctx = textMeter(font);
     const lines = [];
     let line = "";
     for (const word of text.split(/\s+/).filter(Boolean)) {
@@ -4891,6 +5114,11 @@
     const text = (str, x, y, node, extra = "") => {
       const c = css(node);
       return `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" fill="${c.color}" font-size="${c.fontSize}" font-weight="${c.fontWeight}" dominant-baseline="central"${extra}>${xmlEsc(str)}</text>`;
+    };
+    // cut where the card cuts it
+    const cut = (node) => {
+      const c = css(node);
+      return cutText(node.textContent, `${c.fontWeight} ${c.fontSize} ${c.fontFamily}`, node.getBoundingClientRect().width / k + 1);
     };
     // relation lines and their labels, already in the stage's coordinates
     const lines = $("#viz-lines");
@@ -4922,7 +5150,7 @@
       const head = card.querySelector("header");
       const hb = at(head);
       const hc = css(head);
-      g.push(text(head.querySelector("span").textContent, 12, hb.y + hb.h / 2, head.querySelector("span")));
+      g.push(text(cut(head.querySelector("span")), 12, hb.y + hb.h / 2, head.querySelector("span")));
       g.push(`<line x1="0" x2="${w}" y1="${(hb.y + hb.h).toFixed(1)}" y2="${(hb.y + hb.h).toFixed(1)}" stroke="${hc.borderBottomColor}" stroke-dasharray="3 3"/>`);
       for (const row of card.querySelectorAll(".row")) {
         const rb = at(row);
@@ -4935,8 +5163,8 @@
           g.push(`<text x="${(kb.x + kb.w / 2).toFixed(1)}" y="${cy.toFixed(1)}" fill="${kc.color}" font-size="9" font-weight="700" text-anchor="middle" dominant-baseline="central">${mark}</text>`);
         }
         const n = row.querySelector(".n"), t = row.querySelector(".t");
-        g.push(text(n.textContent, at(n).x, cy, n));
-        g.push(text(t.textContent, w - 10, cy, t, ' text-anchor="end"'));
+        g.push(text(cut(n), at(n).x, cy, n));
+        g.push(text(cut(t), w - 10, cy, t, ' text-anchor="end"'));
       }
       const rels = card.querySelector(".rels");
       if (rels) {
@@ -5149,9 +5377,10 @@
           tags.map((x) => el("span", { class: "ep-tag", text: x }))),
         detail ? el("code", { class: "ep-meta", text: detail, title: detail }) : null,
         note ? el("span", { class: "ep-meta", text: note, title: note }) : null);
+      const age = (n) => { const [unit, name] = [[86400, "day"], [3600, "hour"], [60, "minute"]].find(([x]) => n && n % x === 0) ?? [1, "second"]; return plural(n / unit, name); };
       const idx = [];
       if (s.primaryKey.length) idx.push(li("Primary key", s.primaryKey.join(", "), ["primary"]));
-      for (const i of s.indexes) idx.push(li(i.name || "(unnamed)", i.columns.join(", "), [i.unique ? "unique" : null, i.kind].filter(Boolean), i.where ? `where ${i.where}` : null));
+      for (const i of s.indexes) idx.push(li(i.name || "(unnamed)", i.columns.join(", ") + (i.include ? ` include (${i.include.join(", ")})` : ""), [i.unique ? "unique" : null, i.kind].filter(Boolean), [i.where ? `where ${i.where}` : null, i.expireAfterSeconds === undefined ? null : `removes documents ${age(i.expireAfterSeconds)} after that time`].filter(Boolean).join("; ") || null));
       const cons = [
         ...s.uniques.map((u) => li(u.name || "(unnamed)", u.columns.join(", "), ["unique"])),
         ...s.checks.map((c) => li(c.name || "(unnamed)", c.expression, ["check"])),
@@ -5187,7 +5416,7 @@
           sql ? el("pre", { class: "ddl code", text: sql }) : null,
           r.note ? el("p", { class: "note", text: r.note }) : null,
           sql ? el("div", { class: "ep-ddl-actions" },
-            el("button", { class: "btn", onclick: () => navigator.clipboard.writeText(sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"), "Copy"),
+            el("button", { class: "btn", onclick: () => copyText(sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"), "Copy"),
             S.caps.sqlEditor ? el("button", { class: "btn", onclick: () => openSqlWith(sql) }, ico("code"), "Open in SQL") : null) : null,
         ].filter(Boolean));
       } catch (e) {
@@ -5235,7 +5464,7 @@
         const sql = d.up.map((q) => q.query.trim() + ";").join("\n");
         parts.push(...d.up.map((q) => el("pre", { class: "ddl", text: q.query.trim() + ";" })));
         parts.push(el("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
-          el("button", { class: "btn", onclick: () => navigator.clipboard.writeText(sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"), "Copy SQL"),
+          el("button", { class: "btn", onclick: () => copyText(sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"), "Copy SQL"),
           S.caps.sqlEditor ? el("button", { class: "btn", onclick: () => openSqlWith(sql) }, "Open in SQL") : null));
         parts.push(el("p", { class: "note", text: "`npx typeorm migration:generate -d <data-source> <Name>` turns this into a migration." }));
       }
@@ -5272,7 +5501,7 @@
       return el("div", { class: "op-q" },
         el("div", { class: "op-qhead" }, toggle,
           canOpen ? el("button", { class: "icon-btn bare op-open", title: isMongo() ? "Open in the Query view" : "Open in the SQL view", "aria-label": "Open in the editor", onclick: () => openSqlWith(q.sql) }, ico("code")) : null,
-          el("button", { class: "icon-btn bare", title: "Copy SQL", "aria-label": "Copy SQL", onclick: () => navigator.clipboard.writeText(q.sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"))),
+          el("button", { class: "icon-btn bare", title: "Copy SQL", "aria-label": "Copy SQL", onclick: () => copyText(q.sql).then(() => toast("Copied SQL"), () => toast("Clipboard unavailable", true)) }, ico("copy"))),
         sqlBox,
         el("div", { class: "lbl", text: "Parameters" }),
         el("div", { class: "box", text: JSON.stringify(q.parameters) }),
@@ -5362,7 +5591,7 @@
     const initial = store.get(draftKey(), isMongo() ? "db.getCollectionNames()" : "SELECT 1;");
     if (window.StudioCM) {
       editor = window.StudioCM.createSqlEditor(host, {
-        doc: initial, dialect: "standard", onRun: runSql, onFormatError: formatFailed,
+        doc: initial, dialect: "standard", onRun: runSql, onFormatError: formatFailed, sections: isMongo() ? null : sqlSections,
         lint: S.caps.sqlLint ? (sql) => call("sql-lint", { sql }).then((r) => r.diagnostics) : null,
       });
       labelEditor(editor, isMongo() ? "MongoDB command" : "SQL query");
@@ -5473,7 +5702,7 @@
       openSqlFile(e.dataTransfer.files[0]);
     }, true);
     document.addEventListener("keydown", (e) => {
-      if (S.view !== "sql" || !(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== "s") return;
+      if (S.view !== "sql" || !(e.ctrlKey || e.metaKey) || e.altKey || letter(e) !== "s") return;
       e.preventDefault(); // not the browser's "Save page"
       if (e.shiftKey) saveSqlFile();
       else if (editor) saveQuery(editor.getValue().trim());
@@ -5630,7 +5859,11 @@
     }
     const q = S.meta.driver === "oracle" && /^q'\S$/i.test(sql.slice(i, i + 3)) && !/[\w$]/.test(sql[i - 1] ?? "") ? sql[i + 2] : "";
     if (q) return after(`${{ "[": "]", "(": ")", "{": "}", "<": ">" }[q] ?? q}'`, i + 3);
-    if (c === "[" && /mssql|sqlite|sqljs/.test(S.meta.driver)) return after("]", i + 1);
+    if (c === "[" && /mssql|sqlite|sqljs/.test(S.meta.driver)) {
+      let end = after("]", i + 1);
+      while (ms && sql[end] === "]") end = after("]", end + 1); // ]] is a bracket in the name
+      return end;
+    }
     if (c === "$" && pg && !/[\w$]/.test(sql[i - 1] ?? "")) {
       const tag = /^\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$/.exec(sql.slice(i, i + 70));
       if (tag) return after(tag[0], i + tag[0].length);
@@ -5692,39 +5925,68 @@
     }
     return out;
   }
-  /** Whether a semicolon after this text belongs to the statement: it is in the body of a routine or trigger. */
-  function insideSqlBody(text) {
-    if (!/^\s*(create|alter|begin|declare|--|\/\*)/i.test(text)) return false;
-    const code = sqlCode(text), driver = S.meta.driver;
-    if (driver === "oracle") return /^\s*(begin|declare|create\s+(or\s+replace\s+)?((non)?editionable\s+)?(procedure|function|trigger|package|type\s+body))\b/i.test(code);
-    if (driver === "mssql") return /^\s*(create|alter)\s+(or\s+alter\s+)?(proc|procedure|function|trigger)\b/i.test(code);
+  /** The kind of body the semicolons of a statement belong to, by its text up to the first of them, as on the server (bodyOf). */
+  function sqlBodyOf(text) {
+    const driver = S.meta.driver;
+    if (/mysql|mariadb/.test(driver) || !/^\s*(create|alter|begin|declare|--|\/\*)/i.test(text)) return null;
+    const code = sqlCode(text);
+    if (driver === "oracle") return /^\s*(begin|declare|create\s+(or\s+replace\s+)?((non)?editionable\s+)?(procedure|function|trigger|package|type\s+body))\b/i.test(code) ? "batch" : null;
+    if (driver === "mssql") return /^\s*(create|alter)\s+(or\s+alter\s+)?(proc|procedure|function|trigger)\b/i.test(code) ? "batch" : null;
     const body = /sqlite|sqljs/.test(driver) ? /^\s*create\s+(temp(orary)?\s+)?trigger\b/i.test(code) && /\bbegin\b/i.test(code)
       : /postgres|cockroach/.test(driver) && /^\s*create\b[\s\S]*\bbegin\s+atomic\b/i.test(code);
-    return body && !/(;|\batomic|\bbegin)\s*end\s*$/i.test(code);
+    return body ? "end" : null;
+  }
+  /**
+   * The line at `i` that a database's own tools read, and that is no SQL: GO on SQL Server, a slash on Oracle,
+   * DELIMITER on MySQL. As { length, delimiter }, or null.
+   */
+  function sqlToolLine(sql, i) {
+    if (i !== 0 && sql[i - 1] !== "\n") return null;
+    const line = sql.slice(i, i + 200), driver = S.meta.driver;
+    const m = driver === "mssql" ? /^[ \t]*go(?:[ \t]+(\d+))?[ \t]*;?[ \t]*(?:--[^\n]*)?(?:\r?\n|$)/i.exec(line)
+      : driver === "oracle" ? /^[ \t]*\/[ \t]*(?:\r?\n|$)/.exec(line)
+      : /mysql|mariadb/.test(driver) ? /^[ \t]*delimiter[ \t]+(\S+)[^\n]*(?:\n|$)/i.exec(line) : null;
+    return m && { length: m[0].length, delimiter: driver === "mssql" ? undefined : m[1] };
+  }
+  /** A script cut at those lines, for the formatter: { text, keep }, where `keep` is not to be laid out. */
+  function sqlSections(sql) {
+    const out = [];
+    let start = 0, delimiter = ";";
+    // the formatter ends statements at semicolons: what ends at $$ stays as it was typed
+    const push = (end) => out.push(delimiter === ";" ? { text: sql.slice(start, end) } : { text: sql.slice(start, end).replace(/^\s*\n|\s+$/g, ""), keep: true });
+    for (let i = 0; i < sql.length;) {
+      const line = sqlToolLine(sql, i);
+      if (!line) { i = Math.max(skipSqlToken(sql, i), i + 1); continue; }
+      push(i);
+      out.push({ text: sql.slice(i, i + line.length).trim(), keep: true });
+      start = i += line.length;
+      delimiter = line.delimiter || delimiter;
+    }
+    push(sql.length);
+    return out;
   }
   /**
    * The statements of a script as { from, to }, split like the server does (splitStatements): at
    * semicolons, GO lines on SQL Server and / lines on Oracle, and what a DELIMITER line says on MySQL.
    */
   function sqlPieces(sql) {
-    const ms = S.meta.driver === "mssql", my = /mysql|mariadb/.test(S.meta.driver);
     const out = [];
     let start = 0, delimiter = ";";
-    const push = (end, next) => { out.push({ from: start, to: end }); start = next; };
+    let body, last = 0; // the statement's body, and the last semicolon in it
+    const startAt = (next) => { start = last = next; body = undefined; };
+    const push = (end, next) => { out.push({ from: start, to: end }); startAt(next); };
     for (let i = 0; i < sql.length;) {
-      if (i === 0 || sql[i - 1] === "\n") {
-        const line = sql.slice(i, i + 200);
-        const go = ms && /^[ \t]*go(?:[ \t]+(\d+))?[ \t]*;?[ \t]*(?:--[^\n]*)?(?:\r?\n|$)/i.exec(line);
-        const change = my && /^[ \t]*delimiter[ \t]+(\S+)[^\n]*(?:\n|$)/i.exec(line);
-        const slash = S.meta.driver === "oracle" && /^[ \t]*\/[ \t]*(?:\r?\n|$)/.exec(line);
-        if (go) push(i, i + go[0].length);
-        else if (slash) push(i, i + slash[0].length);
-        else if (change && !sqlCode(sql.slice(start, i)).trim()) { delimiter = change[1]; start = i + change[0].length; }
-        if (start > i) { i = start; continue; }
-      }
+      const line = sqlToolLine(sql, i);
+      if (line && !line.delimiter) push(i, i + line.length);
+      else if (line && !sqlCode(sql.slice(start, i)).trim()) { delimiter = line.delimiter; startAt(i + line.length); }
+      if (start > i) { i = start; continue; }
       if (delimiter !== ";" && sql.startsWith(delimiter, i)) { push(i, i + delimiter.length); i = start; continue; }
       const end = skipSqlToken(sql, i);
-      if (end === i && sql[i] === ";" && delimiter === ";" && !insideSqlBody(sql.slice(start, i))) push(i, i + 1);
+      if (end === i && sql[i] === ";" && delimiter === ";") {
+        if (body === undefined) body = sqlBodyOf(sql.slice(start, i));
+        if (!body || (body === "end" && /(;|\batomic|\bbegin)\s*end\s*$/i.test(sqlCode(sql.slice(last, i))))) push(i, i + 1);
+        else last = i;
+      }
       i = Math.max(end, i + 1);
     }
     push(sql.length, sql.length);
@@ -5748,6 +6010,19 @@
     while (from < to && /\s/.test(text[from])) from++;
     while (to > from && /\s/.test(text[to - 1])) to--;
     return { from, to };
+  }
+  /** Show the Stop button while something runs that is named `runId`, until `over()`. */
+  function offerStop() {
+    const runId = uid(), stop = $("#sql-stop");
+    // most are done before a button could be clicked
+    const slow = S.caps.sqlStop ? setTimeout(() => stop.classList.remove("hidden"), 400) : null;
+    stop.disabled = false;
+    stop.onclick = async () => {
+      stop.disabled = true;
+      $("#sql-status").textContent = "Stopping…";
+      await call("raw-cancel", { runId }).catch(() => undefined);
+    };
+    return { runId, over: () => { clearTimeout(slow); stop.classList.add("hidden"); } };
   }
   async function runSql({ atCursor = false, params = null } = {}) {
     if (!editor) return; // still loading
@@ -5776,8 +6051,9 @@
     $("#sql-results").classList.add("hidden");
     $("#sql-plan").classList.add("hidden");
     $("#sql-grid").classList.remove("hidden");
+    const { runId, over } = offerStop();
     try {
-      const r = await call("raw", params ? { sql, params } : { sql });
+      const r = await call("raw", { sql, runId, ...(params ? { params } : {}) });
       const remember = () => {
         const h = store.get(historyKey(), []).filter((q) => q !== sql);
         h.unshift(sql);
@@ -5795,7 +6071,7 @@
       lastCols = r.columns || null;
       sqlSort = null;
       renderSqlGrid();
-      $("#sql-status").textContent = `${r.rows.length ? plural(r.rows.length, "row") + (r.rows.length > 5000 ? " (showing 5,000)" : "") : "Done" + (r.rowCount ? ` · ${r.rowCount} affected` : "")} · ${r.durationMs} ms${scope}${params ? ` · ${plural(Object.keys(params).length, "parameter")}` : ""}`;
+      $("#sql-status").textContent = `${r.rows.length ? rowsOf(r) + (r.rows.length > 5000 ? " (showing 5,000)" : "") : "Done" + (r.rowCount ? ` · ${r.rowCount} affected` : "")} · ${r.durationMs} ms${scope}${params ? ` · ${plural(Object.keys(params).length, "parameter")}` : ""}`;
       $("#sql-export").disabled = !r.rows.length;
       $("#sql-export").title = r.rows.length ? "" : "The last statement returned no rows";
       const empty = $("#sql-empty");
@@ -5816,8 +6092,10 @@
       const empty = $("#sql-empty");
       empty.classList.remove("hidden");
       empty.classList.add("error");
-      empty.replaceChildren(el("div", { class: "err-title" }, ico("err"), isMongo() ? "The command failed" : "The query failed"), el("pre", { class: "err-msg", text: e.message }));
+      if (e.message === "Stopped") empty.replaceChildren("Stopped. The statement didn't finish.");
+      else empty.replaceChildren(el("div", { class: "err-title" }, ico("err"), isMongo() ? "The command failed" : "The query failed"), el("pre", { class: "err-msg", text: e.message }));
     } finally {
+      over();
       $("#sql-run").disabled = false;
     }
   }
@@ -5849,11 +6127,12 @@
     const raw = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(raw)), f = raw / mag;
     const step = (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * mag;
     const out = [];
-    for (let v = Math.floor(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(+v.toPrecision(12));
+    // each by itself: added up, the steps from -0.3 to 0.3 miss the 0
+    for (let i = Math.floor(lo / step); i * step <= hi + step * 1e-9; i++) out.push(+(i * step).toPrecision(12));
     if (out[out.length - 1] < hi) out.push(+(out[out.length - 1] + step).toPrecision(12));
     return out;
   }
-  const shortNum = (v) => Math.abs(v) >= 1e9 ? +(v / 1e9).toPrecision(3) + "B" : Math.abs(v) >= 1e6 ? +(v / 1e6).toPrecision(3) + "M" : Math.abs(v) >= 1e4 ? +(v / 1e3).toPrecision(3) + "k" : String(+v.toPrecision(6));
+  const shortNum = (v) => Math.abs(v) >= 1e13 ? v.toExponential(1).replace("e+", "e") : Math.abs(v) >= 1e9 ? +(v / 1e9).toPrecision(3) + "B" : Math.abs(v) >= 1e6 ? +(v / 1e6).toPrecision(3) + "M" : Math.abs(v) >= 1e4 ? +(v / 1e3).toPrecision(3) + "k" : String(+v.toPrecision(6));
   function renderSqlChart() {
     const box = $("#sql-chart");
     const plan = chartPlan(lastResult);
@@ -5880,11 +6159,22 @@
     const Y = (v) => M.t + ih - ((v - y0) / (y1 - y0)) * ih;
     const g = [s("g", { class: "grid" }, ticks.map((t) => s("line", { x1: M.l, x2: M.l + iw, y1: Y(t), y2: Y(t) })))];
     const axis = s("g", { class: "axis" }, ticks.map((t) => s("text", { x: M.l - 8, y: Y(t) + 4, "text-anchor": "end" }, shortNum(t))), s("line", { class: "base", x1: M.l, x2: M.l + iw, y1: Y(0), y2: Y(0) }));
+    const font = `11px ${getComputedStyle(box).fontFamily}`; // that of .sql-chart .axis text
+    const wide = (text) => textMeter(font).measureText(text).width;
+    let end = -Infinity;
+    /** A label under the chart: inside its edges, and left out if it would touch the one before it. */
+    const under = (x, text) => {
+      const half = wide(text) / 2, at = Math.max(half + 1, Math.min(W - half - 1, x));
+      if (at - half < end + 6) return;
+      end = at + half;
+      axis.append(s("text", { class: "under", x: at, y: H - 12, "text-anchor": "middle" }, text));
+    };
     const marks = [];
     if (plan.kind === "bar") {
       const band = iw / rows.length, n = plan.series.length;
       const bw = Math.max(2, Math.min(40, (band * 0.72 - (n - 1) * 2) / n));
-      const every = Math.ceil(rows.length / Math.max(1, Math.floor(iw / 70)));
+      const names = rows.map((r) => xLabel(r[plan.x]).slice(0, 200));
+      const every = Math.max(1, Math.ceil((Math.min(110, Math.max(...names.map(wide))) + 8) / band)); // up to 110 pixels for a name, or its band
       rows.forEach((r, i) => {
         const left = M.l + i * band + (band - (bw * n + (n - 1) * 2)) / 2;
         plan.series.forEach((c, k) => {
@@ -5897,15 +6187,18 @@
             : `M${x},${top}V${bot - rad}Q${x},${bot} ${x + rad},${bot}H${x + bw - rad}Q${x + bw},${bot} ${x + bw},${bot - rad}V${top}Z`;
           marks.push(s("path", { class: "c-bar", d, fill: color(k) }, tip(`${xLabel(r[plan.x])}\n${c}: ${asText(r[c])}`)));
         });
-        if (i % every === 0) axis.append(s("text", { x: M.l + i * band + band / 2, y: H - 12, "text-anchor": "middle" }, xLabel(r[plan.x]).slice(0, 14)));
+        if (i % every === 0) under(M.l + i * band + band / 2, cutText(names[i], font, every * band - 8));
       });
     } else {
       const xs = rows.map(xv);
       const [a, b] = [Math.min(...xs), Math.max(...xs)];
       const X = (v) => M.l + (b === a ? iw / 2 : ((v - a) / (b - a)) * iw);
-      const xt = plan.time ? [0, 1, 2, 3, 4].map((k) => a + ((b - a) * k) / 4) : niceTicks(a, b, 5).filter((t) => t >= a && t <= b);
       const day = 864e5;
-      for (const t of xt) axis.append(s("text", { x: X(t), y: H - 12, "text-anchor": "middle" }, plan.time ? (b - a < 2 * day ? localStamp(new Date(t)).slice(11, 16) : localStamp(new Date(t)).slice(0, 10)) : shortNum(t)));
+      const when = (t) => (b - a < 2 * day ? localStamp(new Date(t)).slice(11, 16) : localStamp(new Date(t)).slice(0, 10));
+      if (plan.time) {
+        const gaps = Math.max(1, Math.min(4, Math.floor(iw / (wide(when(a)) + 24)))); // the last one is moved in from the edge
+        for (let k = 0; k <= gaps; k++) under(X(a + ((b - a) * k) / gaps), when(a + ((b - a) * k) / gaps));
+      } else for (const t of niceTicks(a, b, 5)) if (t >= a && t <= b) under(X(t), shortNum(t));
       plan.series.forEach((c, k) => {
         const pts = rows.map((r) => [X(xv(r)), numOf(r[c]), r]).filter((p) => p[1] !== null);
         if (plan.kind === "line") marks.push(s("path", { d: pts.map((p, i) => `${i ? "L" : "M"}${p[0]},${Y(p[1])}`).join(""), fill: "none", stroke: color(k), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
@@ -5948,7 +6241,7 @@
     $("#sql-empty").classList.add("hidden");
     box.replaceChildren(...r.results.map((x, i) => {
       const cols = columnsOf(x.rows, x.columns);
-      const count = x.error ? "failed" : x.rows.length ? plural(x.rows.length, "row") + (x.rows.length > shown ? ` (showing ${shown.toLocaleString()})` : "") : x.rowCount ? `${plural(x.rowCount, "row")} affected` : "done";
+      const count = x.error ? "failed" : x.rows.length ? rowsOf(x) + (x.rows.length > shown ? ` (showing ${shown.toLocaleString()})` : "") : x.rowCount ? `${plural(x.rowCount, "row")} affected` : "done";
       return el("section", { class: "sql-result-item" + (x.error ? " failed" : "") },
         el("div", { class: "sql-plan-head" },
           el("span", { class: "muted", text: `${i + 1}.` }),
@@ -5957,7 +6250,7 @@
         x.error ? el("pre", { class: "err-msg", text: x.error }) : null,
         cols.length ? el("div", { class: "sql-plan-rows" }, el("table", { class: "plain-grid" },
           el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c })))),
-          el("tbody", {}, x.rows.slice(0, shown).map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c])))))))) : null);
+          el("tbody", {}, x.rows.slice(0, shown).map((row) => el("tr", {}, cols.map((c) => el("td", { title: clip(asText(row[c]), 400) }, format(null, row[c])))))))) : null);
     }));
     box.classList.remove("hidden");
     const failedAt = r.results.findIndex((x) => x.error);
@@ -5977,8 +6270,9 @@
     buttons.forEach((b) => (b.disabled = true));
     $("#sql-status").textContent = analyze ? "Analyzing…" : "Explaining…";
     const box = $("#sql-plan");
+    const { runId, over } = analyze ? offerStop() : {}; // a plan alone takes no time
     try {
-      const { plans } = await call("sql-explain", { sql, analyze });
+      const { plans } = await call("sql-explain", { sql, analyze, runId });
       lastResult = null;
       $("#sql-export").disabled = true;
       $("#sql-export").title = "Explain has no rows to export";
@@ -5993,9 +6287,9 @@
         p.text !== null ? el("pre", { class: "sql-plan-text", text: p.text }) : null,
         p.rows ? (() => {
           const cols = [...new Set(p.rows.flatMap((x) => Object.keys(x)))];
-          return el("div", { class: "sql-plan-rows" }, el("table", { class: "plain-grid" },
+          return el("div", { class: "sql-plan-rows" }, el("table", { class: "plain-grid sql-plan-table" },
             el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c })))),
-            el("tbody", {}, p.rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c]))))))));
+            el("tbody", {}, p.rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: clip(asText(row[c]), 400) }, format(null, row[c]))))))));
         })() : null)));
       box.classList.remove("hidden");
       const failed = plans.filter((p) => p.error).length;
@@ -6009,6 +6303,7 @@
       empty.classList.add("error");
       empty.replaceChildren(el("div", { class: "err-title" }, ico("err"), "Explain failed"), el("pre", { class: "err-msg", text: e.message }));
     } finally {
+      over?.();
       buttons.forEach((b) => (b.disabled = false));
     }
   }
@@ -6043,7 +6338,7 @@
           onclick: () => sortSqlBy(c), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); sortSqlBy(c); } } },
           el("span", { text: c }), dir ? ico(dir === "asc" ? "up" : "down", "sorted") : null);
       }))),
-      el("tbody", {}, rows.slice(0, 5000).map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c])))))));
+      el("tbody", {}, rows.slice(0, 5000).map((row) => el("tr", {}, cols.map((c) => el("td", { title: clip(asText(row[c]), 400) }, format(null, row[c])))))));
   }
   function sortSqlBy(col) {
     const dir = !sqlSort || sqlSort.col !== col ? "asc" : sqlSort.dir === "asc" ? "desc" : null;
@@ -6062,7 +6357,7 @@
     const text = format === "tsv"
       ? [cols.join("\t"), ...rows.map((o) => cols.map((c) => tsvCell(o[c])).join("\t"))].join("\n")
       : [`| ${cols.join(" | ")} |`, `| ${cols.map(() => "---").join(" | ")} |`, ...rows.map((o) => `| ${cols.map((c) => cellText(o[c]).replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`)].join("\n");
-    navigator.clipboard.writeText(text).then(() => toast(`Copied ${plural(rows.length, "row")} as ${format === "tsv" ? "TSV" : "Markdown"}`), () => toast("Clipboard is not available here", true));
+    copyText(text).then(() => toast(`Copied ${plural(rows.length, "row")} as ${format === "tsv" ? "TSV" : "Markdown"}`), () => toast("Clipboard is not available here", true));
   }
   function openSqlExportMenu() {
     if (!lastResult || !lastResult.length) return;
@@ -6286,7 +6581,7 @@
     const canEdit = !!S.caps.dbObjectsEdit;
     const entity = entityOf(d);
     const source = d.definition;
-    const copy = () => navigator.clipboard.writeText(source).then(() => toast("Copied definition"), () => toast("Clipboard unavailable", true));
+    const copy = () => copyText(source).then(() => toast("Copied definition"), () => toast("Clipboard unavailable", true));
     const host = el("div", { class: "ob-code", id: "ob-code" });
     const section = (title, ...body) => el("section", { class: "ep-sec" }, el("h3", {}, title), body);
     box.replaceChildren(
@@ -6337,6 +6632,11 @@
     const t = type.replace(/^VARIADIC /, "").trim().toLowerCase();
     const v = raw.trim();
     if (/\[\]$/.test(t)) return "";
+    // words that PostgreSQL takes, its dates outside the years 1 to 9999, and MySQL's 0000-00-00
+    const pg = /postgres|cockroach/.test(S.meta.driver);
+    if (pg && /^(numeric|decimal|real|float|double)/.test(t) && /^([-+]?infinity|nan)$/i.test(v)) return "";
+    if (pg && /^(date|timestamp)/.test(t) && (/^([-+]?infinity|now|today|yesterday|tomorrow|epoch)$/i.test(v) || /^\d{4,7}-\d\d-\d\d.*(\bBC)$|^\d{5,7}-\d\d-\d\d/i.test(v))) return "";
+    if (/mysql|mariadb/.test(S.meta.driver) && /^(date|timestamp)/.test(t) && /^\d{4}-(00-\d\d|\d\d-00)( \d\d:\d\d(:\d\d(\.\d+)?)?)?$/.test(v)) return "";
     if (/^(tinyint|smallint|mediumint|int|integer|bigint|int2|int4|int8)\b/.test(t)) return /^[-+]?\d+$/.test(v) ? "" : "Enter a whole number";
     if (/^(numeric|decimal|dec|real|float|float4|float8|double|money|smallmoney)\b/.test(t)) return /^[-+]?(\d+(?:\.\d*)?|\.\d+)([eE][-+]?\d+)?$/.test(v) ? "" : `“${raw}” is not a number`;
     if (/^(boolean|bool)$/.test(t)) return /^(true|false|t|f|yes|no|y|n|on|off|1|0)$/i.test(v) ? "" : "Enter true or false";
@@ -6457,7 +6757,7 @@
       const cols = [...new Set(rows.flatMap((x) => Object.keys(x)))];
       return el("div", { class: "ob-result" }, el("table", { class: "plain-grid" },
         el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c || "(no name)" })))),
-        el("tbody", {}, rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c]))))))));
+        el("tbody", {}, rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: clip(asText(row[c]), 400) }, format(null, row[c]))))))));
     };
     const count = (set, i) => r.truncated?.[i] ? `first ${plural(set.length, "row")} (more not shown)` : plural(set.length, "row");
     const summary = [r.rolledBack ? "Done, then rolled back" : "Done", r.sets.length === 1 ? count(r.sets[0], 0) : null, r.affected ? `${plural(r.affected, "row")} ${r.rolledBack ? "changed" : "affected"}` : null, `${r.durationMs} ms`];
@@ -6482,12 +6782,12 @@
     "current_date current_role current_schema current_time current_timestamp current_user cursor database databases day_hour day_microsecond day_minute " +
     "day_second dbcc deallocate dec decimal declare default deferrable delayed delete delete_domain_id dense_rank deny desc describe deterministic distinct " +
     "distinctrow distributed div do do_domain_ids double drop dual each else elseif empty enclosed end errlvl escape escaped except exec execute exists " +
-    "exit explain external false fetch file fillfactor first_value float float4 float8 for force foreign freetext freetexttable freeze from full fulltext " +
+    "exit explain external false family fetch file fillfactor first_value float float4 float8 for force foreign freetext freetexttable freeze from full fulltext " +
     "function generated get goto grant group grouping groups having high_priority holdlock hour_microsecond hour_minute hour_second identity " +
     "identity_insert identitycol if ignore ignore_domain_ids ilike in index infile initially inner inout insensitive insert int int1 int2 int3 int4 int8 " +
     "integer intersect interval into io_after_gtids io_before_gtids is isnull iterate join json_table key keys kill lag last_value lateral lead leading " +
-    "leave left like limit linear lineno lines load localtime localtimestamp lock long longblob longtext loop low_priority match maxvalue mediumblob " +
-    "mediumint mediumtext merge middleint minute_microsecond minute_second mod modifies national natural no_write_to_binlog nocheck nonclustered not " +
+    "leave left library like limit linear lineno lines load localtime localtimestamp lock long longblob longtext loop low_priority master_bind master_ssl_verify_server_cert match maxvalue mediumblob " +
+    "mediumint mediumtext merge middleint minute_microsecond minute_second mod modifies national natural no_write_to_binlog nocheck nonclustered none not " +
     "nothing notnull nth_value ntile null nullif numeric of off offset offsets on only open opendatasource openquery openrowset openxml optimize " +
     "optimizer_costs option optionally or order out outer outfile over overlaps page_checksum partition percent percent_rank pivot placing plan precision " +
     "primary print proc procedure public purge qualify raise raiserror range rank read read_write reads readtext real reconfigure recursive ref_system_id " +
@@ -6805,6 +7105,11 @@
   /* wiring                                                           */
   /* ================================================================ */
   function wire() {
+    // While a word is being composed (Japanese, Chinese, Korean…), Enter, Escape, Tab and the arrows are the input method's:
+    // they confirm the word or choose another. Safari says so by the key code only. The SQL editor sees to it itself.
+    window.addEventListener("keydown", (e) => {
+      if ((e.isComposing || e.keyCode === 229) && !e.target.closest?.(".cm-editor")) e.stopImmediatePropagation();
+    }, true);
     document.querySelectorAll(".sidebar-toggle").forEach((b) => (b.onclick = toggleSidebar));
     $("#scrim").onclick = closeDrawer;
     $("#side-close").onclick = closeDrawer;
@@ -6877,7 +7182,7 @@
       const t = e.target instanceof Element ? e.target : null;
       const typing = !!t && !!t.closest("input, textarea, select, [contenteditable], .cm-editor, dialog");
       const mod = e.ctrlKey || e.metaKey;
-      const find = mod && e.key.toLowerCase() === "f" && !typing;
+      const find = mod && letter(e) === "f" && !typing;
       const slash = !mod && e.key === "/" && !typing && t !== $("#grid-wrap") && !floatingAnchor;
       if (!find && !slash) return;
       e.preventDefault();
@@ -6910,13 +7215,13 @@
     $("#views-btn").onclick = () => T() && openViewsMenu();
     $("#columns-btn").onclick = () => T() && openColumnsMenu();
     $("#export-btn").onclick = () => T() && openExportMenu();
-    $("#sel-stats").onclick = () => navigator.clipboard.writeText($("#sel-stats").textContent).then(() => toast("Copied the selection summary"), () => toast("Clipboard is not available here", true));
+    $("#sel-stats").onclick = () => copyText($("#sel-stats").textContent).then(() => toast("Copied the selection summary"), () => toast("Clipboard is not available here", true));
     $("#import-btn").onclick = () => T() && pickImportFile();
     $("#import-file").addEventListener("change", onImportFile);
     $("#refresh-btn").onclick = () => T() && confirmDiscard() && (resetPending(), load());
     $("#auto-refresh-btn").onclick = openAutoRefreshMenu;
 
-    const goPage = (p) => { if (!confirmDiscard()) return; const pages = Math.max(1, Math.ceil(S.total / S.size)); S.page = Math.min(pages - 1, Math.max(0, p)); resetPending(); writeHash(); load({ keepCount: true }); };
+    const goPage = (p) => { if (!confirmDiscard()) return; const pages = S.counting ? Infinity : Math.max(1, Math.ceil(S.total / S.size)); S.page = Math.min(pages - 1, Math.max(0, p)); resetPending(); writeHash(); load({ keepCount: true }); };
     $("#pg-first").onclick = () => goPage(0);
     $("#pg-prev").onclick = () => goPage(S.page - 1);
     $("#pg-next").onclick = () => goPage(S.page + 1);
@@ -6979,7 +7284,8 @@
     S.caps = S.meta.capabilities || {};
     // a boolean[] isn't true or false, and a timestamptz[] isn't a date: such a list is shown and edited as [a, b]
     for (const t of S.meta.tables) {
-      for (const c of t.columns) if (c.isArray && ["boolean", "enum", "datetime", "time"].includes(c.group)) { c.itemGroup = c.group; c.group = "raw"; }
+      // nor is one that its transformer shows as yes or 31/01/2024
+      for (const c of t.columns) if ((c.isArray && ["boolean", "enum", "datetime", "time"].includes(c.group)) || c.shownAsText) { c.itemGroup = c.group; c.group = "raw"; }
     }
     S.tables = new Map(S.meta.tables.map((t) => [t.id, t]));
   }
@@ -6988,6 +7294,7 @@
     wire();
     try {
       await bootMeta();
+      loadTableSettings();
     } catch (e) {
       toast(`Could not load the schema: ${e.message}`, true);
       return;
@@ -7005,7 +7312,7 @@
     readHash();
     if (!S.table && !location.hash.includes("table=")) {
       // a link without a table reopens the last one, if it still exists (and is in the linked schema)
-      const last = S.tables.get(store.get(lastTableKey(), ""));
+      const last = S.tables.get(connGet("last-table", ""));
       if (last && (!S.schema || schemaOf(last) === S.schema)) {
         S.table = last.id;
         S.schema = schemaOf(last);
@@ -7016,10 +7323,11 @@
     pillsFromFilter();
     syncSearchUi();
     writeHash();
-    showView();
-    // surface schema drift on the Visualizer button without opening it
-    if (S.caps.schemaDiff !== false) loadDrift(false).catch(() => undefined);
+    const shown = showView();
     loadRowSizes();
+    // Surface schema drift on the Visualizer button without opening it. After the rows: for hundreds of entities
+    // TypeORM compares for seconds, in which this process answers nothing else.
+    shown.catch(() => undefined).then(() => { if (S.view !== "visualizer" && S.caps.schemaDiff !== false) return loadDrift(false); }).catch(() => undefined);
   }
 
   boot();
