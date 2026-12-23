@@ -622,6 +622,122 @@ All notable changes to this project are listed here. The format follows
   and an axis across zero says 0, not -6.61744e-24.
 - **Ctrl+C copies the rows that are ticked.** After Shift+click on a second row the browser copied the text between the
   two, without the last row; with one row ticked nothing was copied.
+- **Phone: the menu of views opens above the sidebar.** It opened behind it, so SQL, the diagram, objects and the console
+  could not be reached.
+- **Dark mode: easier to read.** Errors, NULLs in ticked rows and the main buttons under the pointer had too little contrast.
+- **Studio behind a proxy, or in Koa, Hono and other frameworks:** opened without the slash at the end of its address, the
+  page came up bare when the path it is mounted at is hidden from it. And when the proxy put its own name in the `Host`
+  header, as nginx does unless told otherwise, every request was refused.
+- **The CLI opens data source files that call `initialize()` themselves**, as TypeORM's guide shows; they ended in "already
+  connected". It also takes an exported promise of a data source, and ES modules with an `await` at the top.
+- **Studio mounted before the app calls `initialize()`:** a request that came early, from a tab left open while the app
+  restarts for instance, made Studio show no tables until the next restart. It now waits a moment for the data source.
+- **The CLI follows the `baseUrl` and `paths` of `tsconfig.json`** with ts-node when the project has `tsconfig-paths`, as those
+  made by NestJS do. And a data source that fails after it connected, for instance over an entity, is no longer reported as
+  "Could not connect".
+- **The CLI no longer changes your schema.** It opened the data source with its options as they are: with `synchronize: true`
+  it altered tables, and could drop columns with their data where the entities were those of another branch; with
+  `dropSchema: true` it emptied the database, also with `--read-only`. These two and `migrationsRun` are now off, as in
+  TypeORM's own CLI.
+- **In a bundled app,** where Studio's page can't be found, it says how to leave the package out of the bundle, instead of
+  "Not found".
+- **The CLI warns when SQLite made a new, empty database** because the file wasn't there, as when a relative path is opened
+  from another folder. Every table then said "no such table".
+- **Foreign keys declared with `@ForeignKey()`,** without a relation, are foreign keys in Studio too: with the link to the
+  row, its name on hover, the picker, sample rows that fit, and a line in the diagram. So are those of a closure table.
+- **Lock edits is one database's own again.** With a data source set up by `url`, or with databases of the same name on two
+  servers, projects opened on the same address shared the switch: unlocking the development database unlocked production.
+  Hidden columns, saved views and the other table settings are now kept per database too, so a column hidden in one
+  project is no longer hidden in another that has a table of that name. What you had is taken over.
+- **The name of the database** shows at the bottom of the sidebar and in the tab's title with a `url` as well.
+- **Cookies of earlier Studios are cleared.** Every start of the CLI left one, and browsers send those of `localhost` to
+  every app there, until one of them answered 400 or 431 because the header was too long. Studio keeps the ten latest.
+- **Typing Japanese, Chinese or Korean:** the Enter that confirms a word no longer saves the cell with half of it and closes
+  the editor, nor does Escape throw the edit away. The same goes for the search boxes, filters and dialogs.
+- **Shortcuts on keyboards of other scripts** (Russian, Greek, Arabic, Khmer…): Ctrl/⌘ with S, Z, Y, D, A, K and F did
+  nothing there, or what the browser does with them. Typing a Khmer or Hindi letter of two characters now starts an edit.
+- **Phones and tablets:** the keyboard no longer starts a cell's value, a filter or a name with a capital, nor replaces
+  words in it.
+- **Pages translated by the browser:** the values in the grid, names of tables and columns, and SQL are left as they are.
+- **Contrast themes of Windows:** Studio's icons were blank there, and nothing showed the open table, selected rows and
+  cells, or unsaved changes.
+- **Copy buttons and menus on a page of `http://` that isn't localhost** (`http://192.168.1.20:5555`, say) did nothing,
+  because the browser has no clipboard for pages there. They now copy in another way.
+- SQL Server 2025: a table can be sorted by a `vector` column, and filtered by its value. Both ended in an error of the
+  database.
+- MySQL 9: "Explain" of an UPDATE or DELETE said "not executable by iterator executor" instead of the plan, a filter for
+  one of several dates left out `0000-00-00`, and the SQL editor wrote a table named `library`, a reserved word there,
+  without quotes.
+- MySQL 5.7, and 8.0 before 8.0.18: "Explain" in the SQL editor failed with "Unknown EXPLAIN format name: 'TREE'". It
+  now shows the plan as a table there.
+- CockroachDB: the SQL editor said "The script left a transaction open, so Studio rolled it back" after every script,
+  also when it had left none and all of its changes were stored. Tables and columns named `family` or `none`, reserved
+  words there, are written in quotes.
+- **PostgreSQL behind PgBouncer, Supabase's or Neon's pooler** (in transaction mode): what a script in the SQL editor
+  set for its session, such as `SET ROLE` or `SET search_path`, its temporary tables and its advisory locks stayed on
+  the pooler's connection, and the application's queries met them there. They are now undone when the script ends.
+- The SQL editor no longer marks every statement as an error ("SHOWPLAN permission denied") for a user of SQL Server
+  without the right to see plans, nor one that reads a view for a user of MySQL or MariaDB without `SHOW VIEW`.
+- The README says which versions of each database the tests have passed on: PostgreSQL 11 to 18, MySQL 5.7 to 9, MariaDB
+  10.6 to 12, SQL Server 2019 to 2025 and MongoDB 4.4 to 8.
+- **With the package `mysql`**, which TypeORM 0.3 takes before `mysql2` when both are installed: a result in the SQL
+  editor with two columns of the same name showed only one of them, and dates before the year 100 as other ones. The
+  editor also underlined the whole statement instead of the name that is wrong.
+- **PGlite** (`typeorm-pglite`): a script in the SQL editor failed and, as its driver has one connection for everything,
+  closed the application's database; one in memory lost its data. Scripts work there now, and leave the connection open.
+- **One of a kind** is said as one: "1 row" under a table with a single row, not "1–1 of 1 rows", "1 column differs" when
+  comparing rows, and "1 entity" when the CLI starts.
+- **TypeScript 7:** the CLI said that `ts-node` isn't installed, as `ts-node` can't compile with that version. It works now
+  when Microsoft's `@typescript/typescript6` is there too, and else the message says what to install. With `tsx`, a column
+  without a type of its own is told so, instead of the advice to set `emitDecoratorMetadata`, which `tsx` ignores.
+- **TiDB:** Explain works; it failed with a syntax error. Analyze shows all that the database measured, not only the names of
+  the steps.
+- **YugabyteDB**, through PostgreSQL's driver: changing one column of a foreign key of two could empty the other one, as this
+  database makes `SET a = a` NULL. And a mistake in an edited materialized view lost the view, as a `DROP` isn't rolled
+  back there: the old version is put back now.
+- **PostgreSQL's partitioned tables** have their rows counted in the sidebar, which said ~0; so do TimescaleDB's hypertables
+  and other tables that some inherit from.
+- **Indexes and constraints** of a table are shown as the database has them: the columns in the order of the index, not of
+  the table, and expressions such as `lower(name)`, which were left out or empty. The columns that an index only
+  carries along (`INCLUDE`) and the condition of a partial index of SQLite are told as such.
+- **A change that a trigger throws away** without an error, as one of PostgreSQL or SQLite can, was reported as saved. It is
+  reported as not saved now, and the edit stays.
+- **MongoDB: "Document failed validation" names the rules** of the collection that failed, with their fields: "pages: maximum
+  10; title is missing", or the description that the schema has for a field.
+- **MongoDB's indexes:** a text index lists its fields instead of `_fts`, and a TTL index says when it removes documents. A
+  view says that it has no indexes, instead of an error.
+- **Database errors say what helps:** on PostgreSQL also the detail and the hint, such as "Key (email)=(a@b.c) already exists."
+  or "Perhaps you meant to reference the column …". Errors don't start with "Error: " or "SqliteError: " any more, and text
+  too long for a SQL Server column is refused with its length and the column's, instead of a message about the protocol.
+- **A statement that takes too long can be stopped** in the SQL view: **Stop** appears while it runs, on PostgreSQL, MySQL,
+  MariaDB and SQL Server. Before, it went on, with one of the application's connections, even after the page was closed.
+  **Analyze** can be stopped too.
+- **A query that nobody waits for is cancelled** on PostgreSQL, MySQL and MariaDB: when the page is closed, or asks for
+  another table, sort or filter by then. On a large table such queries piled up, and after some the next one was refused.
+- **The rows of a very large table don't wait for their count** on PostgreSQL, MySQL and MariaDB. If counting takes long, the
+  page shows the rows and "1–50 of … rows", and fills the number in when it is there.
+- **The statistics of a column of a large table** show its nulls, minimum and maximum when the distinct values take too long.
+  Before, there was only an error, which spoke of a search.
+- **Very long values don't freeze the page.** The grid and the results of the SQL view hold the first 1,000 characters of a value,
+  the row preview the first 50,000 with a button for the rest. Copying, editing and exporting take the whole value, as before.
+- **The first rows don't wait for the comparison with the database**, which takes seconds with very many entities.
+- **A statement in the SQL view that gives millions of rows no longer ends the process.** `SELECT * FROM` a very large table filled
+  the memory, and an application with Studio in it went down with it. Studio keeps the first 100,000 rows of a statement
+  now, and says how many there were (PostgreSQL, MySQL and MariaDB through `mysql2`, SQL Server, SQLite).
+  The same goes for a procedure that is run in the Objects view on MySQL and SQL Server.
+- **Exports and SQL results with very large rows no longer end the process.** An export of 20,000 rows with some JSON was enough
+  where Node had 512 MB. Studio now holds rows for an eighth of the memory that Node may use, and 250 MB at most, and says how
+  many of them there are.
+- **Large MongoDB collections:** turning a page no longer counts all documents again, the rows don't wait for a slow count, and an
+  export holds only as many documents as fit in memory. `db.x.find()` says when there are more than the 1,000 it shows.
+- **Tables that store files open at once.** Every page came with the content of all its files: 25 rows of 10 MB took 16 seconds, and 50
+  couldn't be shown at all. Binary values of more than 100 KB now come as their size. The preview, copying and editing get the
+  content when they need it. PostgreSQL, MySQL, MariaDB, SQL Server and SQLite, for tables with a primary key.
+- **Saving many rows is much faster when the database is far away.** Each row was a statement of its own, or two. New rows on
+  PostgreSQL and MariaDB, one change to many rows, and deletions go together now: with 20 ms to the database, 300 rows
+  take 0.1 to 0.3 seconds instead of 7 to 13. Different edits take half as long.
+- API: a column that is in `sortOrder` twice counts once, as it is there first. With joined columns, the pages could repeat
+  rows and leave out others.
 
 ## [2.2.2] - 2026-12-20
 
