@@ -236,6 +236,9 @@ interface ColumnRef {
  * generated alias (`j0`, `j1`, …), whether a displayed column, a filter or a sort
  * order asked for it. Every name is checked against entity metadata.
  */
+/** For a query that counts: TypeORM would sort its one row by the entity's own order, `@Entity({ orderBy })`, which most databases refuse. */
+const NO_ORDER = "disable-global-order" as const;
+
 /** Whether anything in the database links the two: not where neither side has a @JoinTable or @JoinColumn, which TypeORM lets pass. */
 function joined(r: RelationMetadata): boolean {
   const owner = r.isOwning ? r : r.inverseRelation;
@@ -769,7 +772,7 @@ export class TypeormStudioAdapter {
     const scoped = (runner?: QueryRunner) => {
       const counter = { n: 0 };
       const plan = new JoinPlan(m, (n) => this.esc(n));
-      let qb = this.reader().from(m.target, ALIAS);
+      let qb = this.reader().from(m.target, ALIAS).setOption(NO_ORDER);
       if (d.withDeleted === true) qb.withDeleted();
       if (runner) qb.setQueryRunner(runner);
       if (d.filter && d.filter.filters.length) qb.andWhere(new Brackets((w) => this.applyFilter(m, w, d.filter!, counter, plan)));
@@ -1509,7 +1512,7 @@ export class TypeormStudioAdapter {
       const plan = new JoinPlan(m, (n) => this.esc(n));
       const cq = rows();
       where(cq, plan, d.search ? joinKeys.map((k) => plan.resolve(k)) : []);
-      return plan.apply(cq).select("COUNT(*)", "count");
+      return plan.apply(cq).select("COUNT(*)", "count").setOption(NO_ORDER);
     };
     const countQb = count ? counting() : null;
 
@@ -2195,7 +2198,7 @@ export class TypeormStudioAdapter {
   /** Two rows whose keys differ by less than a millisecond look the same here: neither is touched. */
   private async assertOneRow(em: { createQueryBuilder(): SelectQueryBuilder<ObjectLiteral> }, m: EntityMetadata, row: Record<string, unknown>) {
     if (!m.primaryColumns.some((c) => this.millisecond(c, this.coerce(c, row[c.databaseName])))) return;
-    const n = await em.createQueryBuilder().from(m.target, ALIAS).withDeleted().cache(false).where(...this.keyCondition(m, row)).select("COUNT(*)", "n").getRawOne<{ n: unknown }>();
+    const n = await em.createQueryBuilder().from(m.target, ALIAS).withDeleted().cache(false).where(...this.keyCondition(m, row)).select("COUNT(*)", "n").setOption(NO_ORDER).getRawOne<{ n: unknown }>();
     if (Number(n?.n) > 1) throw new StudioError(`${n?.n} rows of ${m.name} have the key ${describeKey(this.pkOnly(m, row))}: they differ by less than a millisecond, which Studio can't tell apart. Use the SQL view for them.`);
   }
 

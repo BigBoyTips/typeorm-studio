@@ -4323,3 +4323,34 @@ test("SQLite's jsonb columns are shown, filtered, sorted and edited as JSON", { 
     await own.destroy();
   }
 });
+
+test("a table whose entity has an order of its own is counted, paged and searched", async () => {
+  const own = await new DataSource({
+    ...CONNECTIONS[DB],
+    entities: [new EntitySchema({ name: "StudioRanked", tableName: "studio_ranked", orderBy: { rank: "DESC" }, columns: { at: { type: DB === "postgres" ? "timestamp" : "datetime", primary: true }, rank: { type: Number }, name: { type: String, length: 20 } }, relations: { boss: { type: "many-to-one", target: "StudioRanked", nullable: true } } })],
+    synchronize: true,
+  }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const ok = async (request) => {
+      const r = await run({ table: "StudioRanked", ...request });
+      assert.equal(r.ok, true, `${request.procedure}: ${r.error?.message}`);
+      return r.result;
+    };
+    const at = (n) => `2026-01-0${n}T10:00:00.000Z`;
+    await ok({ procedure: "insert", rows: [{ at: at(1), rank: 1, name: "a" }, { at: at(2), rank: 3, name: "b" }, { at: at(3), rank: 2, name: "c" }] });
+    for (const more of [{}, { search: "b" }, { sortOrder: [{ column: "name", direction: "desc" }] }, { joins: ["boss.name"] }]) {
+      const r = await ok({ procedure: "query", pageIndex: 0, pageSize: 2, sortOrder: [], ...more });
+      assert.equal(r.filteredRowCount, more.search ? 1 : 3);
+      assert.equal(r.rows.length, more.search ? 1 : 2);
+    }
+    const stats = await ok({ procedure: "column-stats", column: "rank" });
+    assert.deepEqual([stats.rows, stats.distinct, Number(stats.max)], [3, 3, 3]);
+    assert.equal((await ok({ procedure: "export", sortOrder: [] })).rows.length, 3);
+    await ok({ procedure: "save", updates: [{ row: { at: at(1) }, changes: { name: "z" }, original: { name: "a" } }] });
+    assert.equal((await ok({ procedure: "delete", rows: [{ at: at(2) }] })).affected, 1);
+  } finally {
+    await own.query(`DROP TABLE ${own.driver.escape("studio_ranked")}`);
+    await own.destroy();
+  }
+});

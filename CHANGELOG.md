@@ -580,6 +580,8 @@ All notable changes to this project are listed here. The format follows
   which TypeORM accepts and has no table for, is now left out, and so is a one-to-one without a `@JoinColumn`.
 - **SQLite: a `jsonb` column shows its JSON**, and not the bytes it is stored as. Editing a row with one was refused as
   changed by someone else, and one with a transformer had no value at all.
+- **PostgreSQL and SQL Server: tables whose entity has an order of its own, `@Entity({ orderBy })`, can be opened.** The
+  order was also put on the query that counts the rows, which these databases refuse.
 
 ## [2.2.2] - 2026-12-20
 
