@@ -22,7 +22,8 @@ logo are this project's own.
 
 ## Requirements
 
-- Node.js 20 or later
+- Node.js 20 or later. Bun and Deno work too (checked by hand with Bun 1.5 and Deno 2.9), in your application and
+  as `bunx --bun typeorm-studio …` or `deno run -A npm:typeorm-studio …`
 - TypeORM 0.3.31 or newer, or TypeORM 1.x (a peer dependency: Studio uses your
   project's copy). Older 0.3 releases have known SQL-injection advisories.
 - For a `.ts` data source: `ts-node` or `tsx` installed in your project
@@ -42,7 +43,8 @@ logo are this project's own.
 Oracle (23ai, through `oracledb`) and CockroachDB (24.3 and 26.4) work too, without the
 Objects view, and so does SQLite through `sqlite3`, though its SQL results show
 only one of several columns with the same name. These were checked by hand. In
-Oracle's scripts, a line with only `/` ends a PL/SQL block. Other databases TypeORM supports may work, but are untested.
+Oracle's scripts, a line with only `/` ends a PL/SQL block. TiDB works
+through the MySQL driver, and YugabyteDB through the PostgreSQL one. Other databases TypeORM supports may work, but are untested.
 
 PostgreSQL may be behind PgBouncer, also in transaction mode. The page is
 checked in Firefox and in the engines of Chrome, Edge and Safari.
@@ -405,6 +407,9 @@ SQL (or Query) view with one click.
   Studio rolls it back and says so.
   **Shift+Ctrl/⌘+Enter** runs the statement under the cursor and selects it,
   so in a file of several statements you can run one without selecting it.
+- **Stop** appears while a statement runs, and asks the database to cancel it
+  (PostgreSQL, MySQL, MariaDB, SQL Server). The rest of the script doesn't run;
+  what came before it stays, unless that is in a transaction, which is rolled back.
 - **Explain** shows how the database would run each statement (or each one in
   the selection) without running it: the plan as text on PostgreSQL, MySQL and
   SQL Server, as a tree on SQLite, and as a table on MariaDB.
@@ -489,6 +494,8 @@ Paths of your `tsconfig.json`, such as `src/users/user.entity` in a NestJS proje
 work with tsx, and with ts-node when `tsconfig-paths` is installed too.
 With tsx, give columns explicit types and use `Relation<T>` for circular
 relations. ES module projects (`"type": "module"`) work with both.
+With TypeScript 7, which `ts-node` can't compile with, install Microsoft's
+`@typescript/typescript6` next to it: Studio lets `ts-node` use that.
 
 ### Embedded in your own server (also shows your app's queries)
 
@@ -677,15 +684,16 @@ times without a zone are then in that zone, and otherwise in the server's.
 | procedure | payload | result |
 |---|---|---|
 | `introspect` | none | `{ driver, database, tables[], filterOperators[], capabilities }` |
-| `query` | `table, pageIndex, pageSize, offset?, sortOrder?, filter?, search?, joins?, count?` | `{ rows, filteredRowCount, sql, durationMs }` |
-| `export` | `table, sortOrder?, filter?, search?, joins?, limit?` | `{ columns, rows, total, truncated }` (at most 100,000 rows) |
+| `query` | `table, pageIndex, pageSize, offset?, sortOrder?, filter?, search?, joins?, count?, countWithin?, rows?, largeOver?` | `{ rows, filteredRowCount, sql, durationMs, counting? }`. With `countWithin` (ms), a count that takes longer is left out and `counting` is `true`: `rows: false` asks for it alone. With `largeOver` (bytes), larger binary values come as `{ "$studioLarge": <bytes> }` |
+| `export` | `table, sortOrder?, filter?, search?, joins?, limit?` | `{ columns, rows, total, truncated }` (at most 100,000 rows, fewer if they are very large) |
 | `view-sql` | same as `query` | `{ sql }`: the page's SELECT with its values written in; nothing is run (SQL databases) |
 | `insert` | `table, rows[], existing?` | `{ rows }`. Fails with `RowExists` if a primary key is already in the table, unless `existing` is `"update"` |
 | `update` | `table, updates[{ row (pk), changes, original? }]` | `{ rows }`. With `original` (the changed columns' values as loaded), a row that changed since fails the whole save with an `EditConflict` error. |
 | `delete` | `table, rows[] (pk), asLoaded?` | `{ affected }`. With `asLoaded: true`, `rows` hold the values as loaded, and nothing is deleted if one of them changed since (`EditConflict`). |
-| `save` | `table, rows[]?, existing?, updates[]?, deletes[]?, asLoaded?` | `{ inserted[], updated[], affected }`. New rows, edits and deletions (as in the three requests above) in one transaction, in this order: if one fails, nothing is saved. |
+| `save` | `table, rows[]?, existing?, updates[]?, deletes[]?, asLoaded?, largeOver?` | `{ inserted[], updated[], affected }`. New rows, edits and deletions (as in the three requests above) in one transaction, in this order: if one fails, nothing is saved. |
 | `rows-sql` | `table, rows[] (pk)` | `{ sql, rows }`: `INSERT` statements in the database's dialect (SQL databases only, at most 1,000 rows) |
-| `raw` | `sql`, `params?` (values for `:name` placeholders, bound by the driver) | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, durationMs, error }], error, note }` (`rows` and `rowCount` are the last statement's) |
+| `raw` | `sql`, `params?` (values for `:name` placeholders, bound by the driver), `runId?` (any text, with which `raw-cancel` can stop it) | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, truncated?, durationMs, error }], error, note }` (at most the first 100,000 rows of a statement, fewer if they are very large, then `truncated` is `true`; `rows` and `rowCount` are the last statement's) |
+| `raw-cancel` | `runId` | `{ cancelled }`. On PostgreSQL, MySQL, MariaDB and SQL Server the statement that runs is cancelled, elsewhere the ones after it don't run |
 | `count` | `tables?` | `{ [entity]: number }` |
 | `table-structure` | `table` | `{ primaryKey[], indexes[], uniques[], checks[], exclusions[], note? }`: read from the database catalog (MongoDB: the collection's indexes) |
 | `row-estimates` | none | `{ rows: { [entity]: number }, exact }`: from the catalog without scanning (PostgreSQL `reltuples`, InnoDB `TABLE_ROWS`, SQL Server partition rows, MongoDB `estimatedDocumentCount`); exact `COUNT(*)` on SQLite |
@@ -693,7 +701,7 @@ times without a zone are then in that zone, and otherwise in the server's.
 | `sql-schema` | none | `{ dialect, namespace }` |
 | `table-ddl` | `table` | `{ statements[], note }`: the CREATE TABLE (with indexes and foreign keys) or CREATE VIEW that TypeORM would run for the entity. Nothing is executed. SQL databases only. |
 | `sql-lint` | `sql` | `{ diagnostics[] }` |
-| `sql-explain` | `sql, analyze?` | `{ plans[{ statement, from, to, text, rows, note, error }] }` (at most 20 statements) |
+| `sql-explain` | `sql, analyze?, runId?` (`raw-cancel` stops an analysis) | `{ plans[{ statement, from, to, text, rows, note, error }] }` (at most 20 statements) |
 | `insights` | `since?, limit?, includeStudio?, reset?, sort?` (`total`, `avg`, `p95`, `max`, `count`, `rows`, `errors`, `lastSeen`) | `{ totalQueries, studioQueries, queries[] }` |
 | `schema-diff` | none | `{ inSync, up[], down[] }` |
 | `migrations` | none | `{ configured, migrations[] }` |

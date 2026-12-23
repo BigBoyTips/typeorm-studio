@@ -101,6 +101,12 @@ function describeLoadError(e: unknown): string {
     const from = err.requireStack?.[0];
     if (name) return `it needs "${name}", which is not installed or not found${from ? ` (required from ${from})` : ""}`;
   }
+  // TypeORM's own text asks for a setting that tsx pays no attention to
+  if (err.name === "ColumnTypeUndefinedError" && withTsx) {
+    const what = /^Column type for \S+ is not defined/.exec(err.message)?.[0] ?? err.message;
+    const instead = newTypeScript() ? `\`ts-node\` with \`${TYPESCRIPT_6}\`` : "`ts-node`";
+    return `${what}. Loaded with tsx, columns need their type, as in @Column("varchar"): tsx doesn't pass on the types of properties. Or install ${instead}, which does`;
+  }
   const at = e instanceof SyntaxError && err.stack ? /^(.+:\d+)\n/.exec(err.stack)?.[1] : undefined;
   return at ? `${err.name}: ${err.message} (at ${at})` : `${err.name === "Error" ? "" : err.name + ": "}${err.message}`;
 }
@@ -150,6 +156,43 @@ function isEsModule(file: string): boolean {
   }
 }
 
+let withTsx = false;
+
+function isInstalled(name: string): boolean {
+  try {
+    return !!projectRequire.resolve(name);
+  } catch {
+    return false;
+  }
+}
+
+const TYPESCRIPT_6 = "@typescript/typescript6";
+
+/**
+ * ts-node compiles through the API of TypeScript, which version 7 no longer has. Microsoft publishes version 6
+ * under another name for that: use it where the project has it and chose no compiler itself.
+ */
+function chooseCompiler() {
+  const compiles = (name: string) => {
+    try {
+      return typeof (projectRequire(name) as { transpileModule?: unknown }).transpileModule === "function";
+    } catch {
+      return false;
+    }
+  };
+  if (!process.env.TS_NODE_COMPILER && !compiles("typescript") && compiles(TYPESCRIPT_6)) process.env.TS_NODE_COMPILER = TYPESCRIPT_6;
+}
+
+/** The version of the project's TypeScript, if it is one that ts-node can't compile with. */
+function newTypeScript(): string | undefined {
+  try {
+    const { version = "" } = projectRequire("typescript") as { version?: string };
+    return Number(version.split(".")[0]) >= 7 ? version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Lets Node load the TypeScript of an ES module project ("type": "module"), as `typeorm-ts-node-esm` and
  * `tsx` do: the loaders for `require` refuse it, and TypeORM reads such a project's entity globs with `import`.
@@ -162,7 +205,7 @@ function registerEsModules(): boolean {
     try {
       (projectRequire("tsx/esm/api") as { register(): unknown }).register();
       projectRequire("tsx/cjs");
-      return true;
+      return (withTsx = true);
     } catch {
       return false; // neither is there, or in a version without it
     }
@@ -256,6 +299,7 @@ function noteInitialize(Source: typeof DataSource) {
 /** Same lookup rule as the TypeORM CLI: any exported DataSource instance or promise of one, or the module itself. */
 async function loadDataSource(file: string): Promise<DataSource> {
   const full = path.resolve(process.cwd(), file);
+  if (/\.(c|m)?ts$/.test(full)) chooseCompiler();
   const esm = isEsModule(full) && registerEsModules();
   let hint = "";
   let tsNode = false;
@@ -264,11 +308,18 @@ async function loadDataSource(file: string): Promise<DataSource> {
     try {
       projectRequire("ts-node/register");
       tsNode = true;
-    } catch {
+    } catch (e) {
       try {
         projectRequire("tsx/cjs");
+        withTsx = true;
       } catch {
-        throw new Error("Loading a .ts data source needs `tsx` or `ts-node` installed in your project.");
+        if (!isInstalled("ts-node/register")) throw new Error("Loading a .ts data source needs `tsx` or `ts-node` installed in your project.");
+        const version = newTypeScript();
+        throw new Error(
+          version
+            ? `ts-node can't compile ${file} with TypeScript ${version}. Install \`${TYPESCRIPT_6}\` next to it in your project, or \`tsx\`, or pass the compiled .js file.`
+            : `ts-node could not start: ${describeLoadError(e)}`,
+        );
       }
     }
   }
