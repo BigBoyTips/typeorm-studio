@@ -571,6 +571,8 @@ All notable changes to this project are listed here. The format follows
 - **Geometry keeps its coordinate system.** On MySQL, MariaDB and SQL Server, editing a cell set its SRID to the one
   that the column declares, or to 0, and so did undoing the edit. It is the row's own now, and `SRID=4326;POINT(1 2)`
   gives another. SQL Server's `geography` columns without a declared one can be written too: they get 4326.
+- **An export has every row, also when the key is a moment.** It reads 1,000 rows at a time, each time those after the
+  last key. With a date and time as the key, which is shown without its microseconds, it left rows out or had them twice.
 - **MySQL's and MariaDB's 0000-00-00 is shown as it is**, not as 1899-11-30 or an empty cell, and so are dates such as
   2026-03-00 and those before the year 100, which were shown in 1901 or 2001. Undoing an edit of one stored the wrong date.
 - **PostgreSQL: a `date` before the year 1 or after 9999** is shown as the database writes it, `0044-03-15 BC`, and not

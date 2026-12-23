@@ -4147,6 +4147,30 @@ test("a geometry keeps its coordinate system when it is edited, and when that is
   }
 });
 
+test("an export has every row, whatever the key", async () => {
+  const [type, options] = { sqlite: ["datetime"], postgres: ["timestamptz"], mysql: ["datetime", { precision: 6 }], mariadb: ["datetime", { precision: 6 }], mssql: ["datetime2"] }[DB];
+  const upside = { to: (v) => (v === null || v === undefined ? v : 5000 - Number(v)), from: (v) => (v === null || v === undefined ? v : 5000 - Number(v)) };
+  const tables = [
+    ["StudioTick", { at: { type, primary: true, ...options }, n: { type: "integer" } }, (i) => `'2026-01-01 10:00:00.${String(i + 300).padStart(6, "0")}'`],
+    ["StudioDown", { at: { type: "integer", primary: true, transformer: upside }, n: { type: "integer" } }, (i) => i],
+  ];
+  for (const [name, columns, key] of tables) {
+    const own = await new DataSource({ ...CONNECTIONS[DB], entities: [new EntitySchema({ name, tableName: "studio_tick", columns })], synchronize: true }).initialize();
+    try {
+      const run = createStudioDispatcher(own);
+      for (let at = 0; at < 2500; at += 500) await own.query(`INSERT INTO studio_tick VALUES ${Array.from({ length: 500 }, (_, i) => `(${key(at + i)}, ${at + i})`).join(", ")}`);
+      const r = await run({ procedure: "export", table: name, sortOrder: [] });
+      assert.equal(r.ok, true, r.error?.message);
+      assert.deepEqual([r.result.rows.length, new Set(r.result.rows.map((x) => x.n)).size, r.result.truncated], [2500, 2500, false], name);
+      const part = (await run({ procedure: "export", table: name, sortOrder: [], limit: 1200 })).result;
+      assert.deepEqual([part.rows.length, part.total, part.truncated], [1200, 2500, true]);
+    } finally {
+      await own.query("DROP TABLE studio_tick");
+      await own.destroy();
+    }
+  }
+});
+
 test("MySQL's 0000-00-00 and its years before 1000 are shown, found, copied and undone as they are", { skip: DB !== "mysql" && DB !== "mariadb" }, async () => {
   const own = await new DataSource({
     ...CONNECTIONS[DB],

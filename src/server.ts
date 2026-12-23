@@ -295,7 +295,10 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
     if (!table) throw new StudioError(`Unknown entity "${req.table}"`);
     const limit = Math.min(Math.max(1, Math.floor(Number(req.limit)) || EXPORT_MAX_ROWS), EXPORT_MAX_ROWS);
     const sortOrder: SortOrderItem[] = [...(req.sortOrder ?? [])];
-    const keyset = !sortOrder.length && table.primaryKeys.length === 1 && !mongo ? table.primaryKeys[0] : null;
+    // The next rows are those after the last key, as long as a key is all of what is stored: a moment is
+    // shown without its microseconds, and what a transformer shows may have another order.
+    const key = table.primaryKeys.length === 1 && !mongo ? table.columns.find((c) => c.name === table.primaryKeys[0]) : undefined;
+    const keyset = !sortOrder.length && key && key.group !== "datetime" && !key.hasTransformer ? key.name : null;
     if (sortOrder.length) {
       for (const pk of table.primaryKeys) if (!sortOrder.some((s) => s.column === pk)) sortOrder.push({ column: pk, direction: "asc" });
     }
