@@ -1,5 +1,5 @@
 import { databaseMessage } from "./database-error";
-import { canStop } from "./stop";
+import { canDrop, canStop, reader } from "./stop";
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as http from "http";
@@ -9,6 +9,7 @@ import type { DataSource } from "typeorm";
 import { inTurn } from "./turns";
 import { inZone } from "./zone";
 import { jsonReplacer, MAX_PAGE_SIZE, StudioError, TypeormStudioAdapter } from "./adapter";
+import { Budget } from "./raw-result";
 import { checkRequest } from "./check-request";
 import { CapturedQuery, INSIGHT_SORTS, QueryInsights, studioContext } from "./insights";
 import { MongoStudioAdapter } from "./mongo";
@@ -140,6 +141,9 @@ const LOCKED_PAGE = `<!doctype html><meta charset="utf-8"><title>TypeORM Studio<
 /** What writes, opens a transaction or changes the connection. See turns.ts. */
 const TAKES_TURNS = new Set<StudioRequest["procedure"]>(["insert", "update", "delete", "save", "raw", "sql-explain", "schema-diff", "db-object-save", "db-object-run", "db-object-call", "db-object-drop"]);
 
+/** Reads that can take long on a large table, and are cancelled when their request is. */
+const LEAVABLE = new Set<StudioRequest["procedure"]>(["count", "query", "export", "column-stats"]);
+
 const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "table-ddl", "insights", "schema-diff", "migrations", "db-objects", "db-object", "table-structure", "row-estimates", "column-stats", "rows-sql"]);
 
 const formatSeconds = (ms: number) => `${Math.round(ms / 100) / 10} s`;
@@ -149,6 +153,8 @@ const CONNECT_WAIT = 3000;
 
 /** Most rows one `export` request returns; the result says when it stopped early. */
 export const EXPORT_MAX_ROWS = 100_000;
+/** About the most that one page of an export reads. */
+const PAGE_BYTES = 10_000_000;
 
 /**
  * The "BFF" (backend-for-frontend) procedure dispatcher.
@@ -228,6 +234,8 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
           capabilities: {
             sqlEditor: !options.readOnly,
             sqlLint: !options.readOnly,
+            /** The rows of a page can come before their count (`countWithin`). */
+            lateCount: mongo || canDrop(dataSource),
             /** Stop a script of the SQL view while it runs (`raw-cancel`). */
             sqlStop: !options.readOnly && canStop(dataSource),
             /** Explain in the SQL view: query plans, and whether Analyze (runs the statement, rolled back) is offered. */
@@ -274,7 +282,7 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       case "save":
         return adapter.save(req.table, req);
       case "raw":
-        return stoppable(req.runId, 0, (signal) => adapter.raw(req.sql, req.params, req.runId ? signal : undefined));
+        return stoppable<unknown>(req.runId, 0, (signal) => adapter.raw(req.sql, req.params, req.runId ? signal : undefined));
       case "raw-cancel":
         return cancelRun(req.runId, "Stopped");
       case "sql-schema":
@@ -343,8 +351,11 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       for (const pk of table.primaryKeys) if (!sortOrder.some((s) => s.column === pk)) sortOrder.push({ column: pk, direction: "asc" });
     }
     const rows: Record<string, unknown>[] = [];
+    const budget = new Budget();
     let total = 0;
     let after: unknown = undefined;
+    // the next page is as large as rows of the size of the last ones allow
+    let pageSize = 100;
     for (let pageIndex = 0; rows.length < limit; pageIndex++) {
       const first = pageIndex === 0;
       let filter = req.filter;
@@ -353,18 +364,20 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         filter = { kind: "FilterGroup", id: "export", after: "and", filters: req.filter?.filters.length ? [{ ...req.filter, after: "and" }, next] : [next] };
       }
       const page = await adapter.query(
-        { table: req.table, filter, search: req.search, sortOrder: keyset ? [] : sortOrder, joins: req.joins, withDeleted: req.withDeleted, pageIndex: 0, pageSize: MAX_PAGE_SIZE },
-        { count: first, limit: keyset ? undefined : limit, whole: true },
+        { table: req.table, filter, search: req.search, sortOrder: keyset ? [] : sortOrder, joins: req.joins, withDeleted: req.withDeleted, pageIndex: 0, pageSize },
+        { count: first, limit: keyset ? undefined : limit, whole: true, budget: keyset ? undefined : budget },
       );
       if (first) total = page.filteredRowCount;
-      for (const row of page.rows) rows.push(row);
-      if (!keyset || page.rows.length < MAX_PAGE_SIZE) break;
+      const before = budget.left;
+      for (const row of page.rows) if (!keyset || budget.keeps(rows.length, row)) rows.push(row);
+      if (!keyset || budget.cut || page.rows.length < pageSize) break;
+      pageSize = Math.max(1, Math.min(MAX_PAGE_SIZE, Math.floor(PAGE_BYTES / ((before - budget.left) / pageSize))));
       after = page.rows[page.rows.length - 1][keyset];
     }
     if (rows.length > limit) rows.length = limit;
     const joined = [...new Set(req.joins ?? [])];
     // the count is a query of its own: rows that went or came since don't make the export incomplete
-    if (rows.length < limit) total = rows.length;
+    if (rows.length < limit && !budget.cut) total = rows.length;
     return { columns: [...table.columns.map((c) => c.name), ...joined], rows, total, truncated: total > rows.length };
   }
 
@@ -489,7 +502,10 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
       }
       let body: StudioResponse;
       try {
-        body = await dispatch((await readRequest(req)) as StudioRequest);
+        const request = (await readRequest(req)) as StudioRequest;
+        const left = new AbortController();
+        res.once("close", () => { if (!res.writableEnded) left.abort(new StudioError("Nobody waits for this any more")); });
+        body = LEAVABLE.has(request?.procedure) ? await reader.run(left.signal, () => dispatch(request)) : await dispatch(request);
       } catch (e) {
         if (e instanceof BodyTooLarge) return fail(413, e.message, { connection: "close" });
         body = { ok: false, error: { name: "BadRequest", message: (e as Error).message } };
