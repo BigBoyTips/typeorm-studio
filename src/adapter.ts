@@ -27,7 +27,7 @@ import { logStudioOperation } from "./insights";
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
 import { EntityIds } from "./entity-id";
 import { endSession, oracleSession, mssqlSession } from "./session";
-import { dateOnly, intervalText, mssqlTable, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
+import { dateOnly, intervalText, mssqlTable, mysqlMoment, mysqlOffset, runReadingColumns, type MssqlRecordset } from "./raw-result";
 import { projectRequire } from "./project-require";
 import { relativeDate, relativeDay } from "./relative-date";
 import { readTransformed } from "./transformed";
@@ -1140,6 +1140,10 @@ export class TypeormStudioAdapter {
       const type = name === "simple-json" || this.dataSource.options.type === "mariadb" ? null : name;
       return [{ column: c, sql: type ? `CAST(:json${i} AS ${type})` : `:json${i}`, params: { [`json${i}`]: v.text }, near: JSON.parse(v.text) as unknown }];
     });
+    m.columns.forEach((c, i) => {
+      const text = this.zeroDate(c, values[c.databaseName]); // the driver would not take it for a date
+      if (text) documents.push({ column: c, sql: `:zero${i}`, params: { [`zero${i}`]: text }, near: () => `'${text}'` });
+    });
     documents.push(...this.exactMoments(m, values));
     if (this.dataSource.options.type !== "mssql") return [...lists, ...documents];
     return m.columns.flatMap((c, i) => {
@@ -1218,6 +1222,21 @@ export class TypeormStudioAdapter {
     return out.some((x) => Object.keys(x).length) ? out : undefined;
   }
 
+  /**
+   * The dates of MySQL and MariaDB are read as text: their driver makes 0000-00-00, which old databases have for
+   * no date, 1899-11-30 or nothing, and 0001-01-01 a day in 1901 or 2001.
+   */
+  private mysqlDate(c: ColumnMetadata): boolean {
+    return /mysql|mariadb/.test(this.dataSource.options.type) && !c.isArray && /^(date|datetime|timestamp)$/.test(columnType(c).name);
+  }
+
+  /** A date of MySQL or MariaDB that isn't one, such as 0000-00-00 or 2026-03-00, written as they do. */
+  private zeroDate(c: ColumnMetadata, v: unknown): string | undefined {
+    if (typeof v !== "string" || c.transformer || !this.mysqlDate(c)) return undefined;
+    const m = /^\s*(\d{4}-(?:00-\d\d|\d\d-00))(?:[T ](\d\d:\d\d(?::\d\d(?:\.\d{1,6})?)?))?\s*$/.exec(v);
+    return m ? (columnType(c).name === "date" || !m[2] ? m[1] : `${m[1]} ${m[2]}`) : undefined;
+  }
+
   /** A column as Studio reads it. Everything but geometry and SQLite's big integers comes as it is. */
   private readAs(c: ColumnMetadata, ref: string): string {
     if (this.nativeArray(c)) return `CAST(${ref} AS text)`;
@@ -1225,6 +1244,7 @@ export class TypeormStudioAdapter {
     if (this.exactDecimal(c)) return this.decimalText(c, ref);
     if (columnType(c).name === "hierarchyid" && this.dataSource.options.type === "mssql") return `${ref}.ToString()`;
     if (columnType(c).name === "time" && this.dataSource.options.type === "mssql") return `CONVERT(VARCHAR(16), ${ref}, 114)`; // with every digit
+    if (this.mysqlDate(c)) return this.textCast(ref);
     const spatial = this.spatial(c);
     if (!spatial) return this.exactInteger(c, ref);
     if (spatial === "wkt") return this.dataSource.options.type === "mssql" ? `${ref}.ToString()` : `ST_AsText(${ref})`;
@@ -1415,7 +1435,11 @@ export class TypeormStudioAdapter {
     };
 
     // TypeORM adds "deleted date IS NULL" by itself unless told otherwise
-    const rows = (start?: SelectQueryBuilder<ObjectLiteral>) => (d.withDeleted === true ? this.baseSelect(m, start).withDeleted() : this.baseSelect(m, start));
+    const rows = (start?: SelectQueryBuilder<ObjectLiteral>) => {
+      // the SELECT that is shown to people (viewSql) has the columns themselves
+      const select = this.baseSelect(m, start, onPlan ? (c, ref) => (this.mysqlDate(c) ? ref : this.readAs(c, ref)) : undefined);
+      return d.withDeleted === true ? select.withDeleted() : select;
+    };
 
     let qb: SelectQueryBuilder<ObjectLiteral>;
     if (!joinKeys.length) {
@@ -1606,7 +1630,8 @@ export class TypeormStudioAdapter {
     }
     // read as text, see exactDecimal: a number again, as TypeORM gives it, unless that rounds
     if (typeof v === "string" && (this.exactDecimal(c) || this.bigInteger(c)) && fitsNumber(v)) v = Number(v);
-    if (typeof v === "string" && /^(datetime|timestamp)$/.test(columnType(c).name) && /mysql|mariadb/.test(this.dataSource.options.type)) v = this.mysqlMoment(v);
+    if (this.zeroDate(c, v)) return v;
+    if (typeof v === "string" && /^(datetime|timestamp)$/.test(columnType(c).name) && /mysql|mariadb/.test(this.dataSource.options.type)) v = mysqlMoment(v, this.driverOffset());
     if (typeof v === "string" && this.nativeArray(c)) return parsePgArray(v, (x) => arrayElement(c, x), columnType(c).name === "box" ? ";" : ",") ?? v;
     if (typeof v === "string" && columnType(c).name === "time" && this.dataSource.options.type === "mssql") v = shortTime(v);
     // TypeORM takes the day of a date, and the hour of a time, by the server's clock, whichever the driver used
@@ -1621,15 +1646,6 @@ export class TypeormStudioAdapter {
     if (c.type === Number && !c.transformer && SQLITE.test(String(this.dataSource.options.type)) && (typeof v === "number" || (typeof v === "string" && /^-?\d{16,}$/.test(v)))) return v;
     const value: unknown = this.dataSource.driver.prepareHydratedValue(intervalText(v), c);
     return columnType(c).name === "bit" && columnType(c).group === "boolean" ? bitAsBoolean(value) : value;
-  }
-
-  /** A moment read as text (the `dateStrings` option), in the time zone the driver writes it in. */
-  private mysqlMoment(text: string): Date | string {
-    const m = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d(?:\.\d+)?)$/.exec(text);
-    if (!m) return text;
-    const offset = this.driverOffset();
-    const at = offset === null ? new Date(`${m[1]}T${m[2]}`) : new Date(Date.parse(`${m[1]}T${m[2]}Z`) - offset * 60_000);
-    return Number.isNaN(at.getTime()) ? text : at; // 0000-00-00
   }
 
   /**
@@ -1783,6 +1799,8 @@ export class TypeormStudioAdapter {
       if (typeof v !== "string") throw new StudioError(`Write ${c.databaseName} as text, such as POINT(1 2)`);
       return v.trim() === "" && c.isNullable ? null : v.trim();
     }
+    const zero = this.zeroDate(c, v);
+    if (zero) return zero; // the server says if it takes none
     if (t === "bit" && g === "boolean") v = bitAsBoolean(v);
     if (g === "json") v = sentJson(v) ?? v;
     if (g === "binary") {
@@ -1889,6 +1907,13 @@ export class TypeormStudioAdapter {
     if (v === null || v === undefined) return v;
     let out: unknown;
     if (v instanceof ExactJson) return v.text;
+    const zero = this.zeroDate(c, v);
+    if (zero) {
+      // to compare with, a strict server takes the number of a date that isn't one, but not its text
+      const digits = zero.replace(/[^\d.]/g, "");
+      const n = Number(zero.length > 10 ? digits.replace(/^\d{12}$/, "$&00") : digits);
+      return n === 0 || !zero.startsWith("0000") ? n : zero;
+    }
     if (Array.isArray(v) && this.nativeArray(c) && /^jsonb?$/.test(columnType(c).name)) return jsonArrayText(v);
     try {
       out = this.otherClock(c) ? this.driverDate(c, v) : this.dataSource.driver.preparePersistentValue(v, c);
@@ -2557,6 +2582,7 @@ export class TypeormStudioAdapter {
     if (spatial === "geojson") return ref; // PostGIS gives and takes its own hexadecimal form, SRID included
     if (spatial) return `CASE WHEN ${ref} IS NULL THEN NULL ELSE CONCAT(${this.dataSource.options.type === "mssql" ? `${ref}.STSrid` : `ST_SRID(${ref})`}, ';', ${this.readAs(c, ref)}) END`;
     if (this.nativeArray(c)) return this.readAs(c, ref);
+    if (this.mysqlDate(c)) return this.textCast(ref);
     if ((c.isPrimary && readsKey) || c.isArray) return this.exactInteger(c, ref);
     const t = String(this.dataSource.options.type);
     const { name, group } = columnType(c);

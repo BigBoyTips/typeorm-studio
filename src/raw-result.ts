@@ -49,6 +49,14 @@ export const dateOnly = (offset: number | null): Read => (v) => {
   return `${pad(d.getUTCFullYear(), 4)}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 };
 
+/** A moment of MySQL as text, in the zone that the driver writes it in. What isn't one, such as 0000-00-00 00:00:00, stays text. */
+export function mysqlMoment(text: string, offset: number | null): Date | string {
+  const m = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d(?:\.\d+)?)$/.exec(text);
+  if (!m) return text;
+  const at = offset === null ? new Date(`${m[1]}T${m[2]}`) : new Date(Date.parse(`${m[1]}T${m[2]}Z`) - offset * 60_000);
+  return Number.isNaN(at.getTime()) ? text : at;
+}
+
 /** The `timezone` option of the MySQL drivers: "local", "Z" or "+02:00". */
 export function mysqlOffset(timezone: unknown): number | null {
   if (timezone === "Z") return 0;
@@ -66,6 +74,7 @@ export function intervalText(v: unknown): unknown {
 const each = (read: Read): Read => (v) => (Array.isArray(v) ? v.map((x) => (Array.isArray(x) ? each(read)(x) : read(x))) : read(v));
 const PG_READS = new Map<number | undefined, Read>([[1082, dateOnly(null)], [1182, each(dateOnly(null))], [1186, intervalText], [1187, each(intervalText)]]);
 const MYSQL_DATE = new Set([10, 14]);
+const MYSQL_MOMENT = new Set([7, 12]);
 
 type Field = { name: string; dataTypeID?: number; columnType?: number; type?: number };
 type PgResult = { fields?: Field[]; rows?: unknown[]; rowCount?: number | null };
@@ -96,7 +105,7 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
       // not a query that one of the application's subscribers sends on the way
       if (!waiting || !config || typeof config !== "object" || config[key] !== text) return original.call(this, q, ...rest);
       waiting = false;
-      const arrays = { ...config, ...(pg ? { rowMode: "array" } : { rowsAsArray: true }) };
+      const arrays = { ...config, ...(pg ? { rowMode: "array" } : { rowsAsArray: true, dateStrings: true }) }; // the driver makes 0000-00-00 another day
       const done = rest[rest.length - 1];
       if (typeof done === "function") {
         rest[rest.length - 1] = (err: unknown, r: unknown, f: unknown) => {
@@ -120,13 +129,16 @@ export async function runReadingColumns(ds: DataSource, runner: QueryRunner, tex
     // CALL answers with [rows, rows, …, header] and as many lists of fields
     if (mysql && Array.isArray(fields)) {
       const offset = mysqlOffset((ds.options as { timezone?: unknown }).timezone);
+      const asText = !!(ds.options as { dateStrings?: unknown }).dateStrings; // the application's own choice
+      const moment: Read = (v) => (typeof v === "string" ? mysqlMoment(v, offset) : v);
+      const readOf = (type: number) => (MYSQL_DATE.has(type) ? dateOnly(offset) : MYSQL_MOMENT.has(type) && !asText ? moment : undefined);
       const several = Array.isArray(fields[0]);
       const sets = (several ? fields : [fields]) as (Field[] | undefined)[];
       const tables = sets.flatMap((f, i) => {
         const list = several ? (rows as unknown[])[i] : rows;
         if (!Array.isArray(f) || !Array.isArray(list)) return [];
         if (list.length && !Array.isArray(list[0])) return [objectRows(list, undefined)];
-        return [tableOf(f.map((x) => x.name), list as unknown[][], f.map((x) => (MYSQL_DATE.has(x.columnType ?? x.type ?? -1) ? dateOnly(offset) : undefined)))];
+        return [tableOf(f.map((x) => x.name), list as unknown[][], f.map((x) => readOf(x.columnType ?? x.type ?? -1)))];
       });
       if (tables.length) return tables;
     }

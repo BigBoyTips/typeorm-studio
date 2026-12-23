@@ -4108,3 +4108,59 @@ test("SQLite: a property of type Number shows the number that is stored, with it
     await own.destroy();
   }
 });
+
+test("MySQL's 0000-00-00 and its years before 1000 are shown, found, copied and undone as they are", { skip: DB !== "mysql" && DB !== "mariadb" }, async () => {
+  const own = await new DataSource({
+    ...CONNECTIONS[DB],
+    extra: { connectionLimit: 1 }, // for the sql_mode below
+    entities: [new EntitySchema({ name: "StudioLegacy", tableName: "studio_legacy", columns: { id: { type: Number, primary: true }, d: { type: "date", nullable: true }, at: { type: "datetime", nullable: true } } })],
+    synchronize: true,
+  }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const stored = () => own.query("SELECT id, CAST(d AS CHAR) AS d, CAST(at AS CHAR) AS at FROM studio_legacy ORDER BY id");
+    await own.query("SET SESSION sql_mode = ''");
+    await own.query("INSERT INTO studio_legacy VALUES (1, '0000-00-00', '0000-00-00 00:00:00'), (2, '2026-03-00', '2026-03-00 10:00:00'), (3, '0001-01-01', '0099-12-31 10:00:00'), (4, '2026-01-05', '2026-01-05 10:00:00')");
+    const before = await stored();
+    const page = await run({ procedure: "query", table: "StudioLegacy", pageIndex: 0, pageSize: 9, sortOrder: [{ column: "id", direction: "asc" }] });
+    const rows = JSON.parse(JSON.stringify(page.result.rows));
+    assert.deepEqual(rows.map((r) => r.d), before.map((r) => r.d));
+    assert.deepEqual(rows.slice(0, 2).map((r) => r.at), ["0000-00-00 00:00:00", "2026-03-00 10:00:00"]);
+    assert.equal(new Date(rows[3].at).getTime(), new Date("2026-01-05T10:00:00").getTime());
+    const raw = await run({ procedure: "raw", sql: "SELECT * FROM studio_legacy ORDER BY id" });
+    assert.deepEqual(JSON.parse(JSON.stringify(raw.result.rows)), rows.map(({ id, d, at }) => ({ id, d, at })));
+    const copied = await run({ procedure: "rows-sql", table: "StudioLegacy", rows: [{ id: 1 }] });
+    assert.match(copied.result.sql, /'0000-00-00', '0000-00-00 00:00:00'/);
+
+    await own.query("SET SESSION sql_mode = ''"); // the console leaves a fresh session behind
+
+    // emptied and undone
+    const emptied = await run({ procedure: "save", table: "StudioLegacy", updates: rows.map((r) => ({ row: { id: r.id }, changes: { d: null, at: null }, original: { d: r.d, at: r.at } })) });
+    assert.equal(emptied.ok, true, emptied.error?.message);
+    const undone = await run({ procedure: "update", table: "StudioLegacy", updates: rows.map((r) => ({ row: { id: r.id }, changes: { d: r.d, at: r.at } })) });
+    assert.equal(undone.ok, true, undone.error?.message);
+    assert.deepEqual(await stored(), before);
+    await own.query("DELETE FROM studio_legacy");
+    assert.equal((await run({ procedure: "insert", table: "StudioLegacy", rows })).ok, true);
+    assert.deepEqual(await stored(), before);
+
+    // a server that takes no such date finds and keeps those that are there
+    await own.query("SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE'");
+    const ids = async (column, operator, value) => {
+      const r = await run({ procedure: "query", table: "StudioLegacy", pageIndex: 0, pageSize: 9, sortOrder: [{ column: "id", direction: "asc" }], filter: { kind: "FilterGroup", id: "g", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column, operator, value, after: "and" }] } });
+      assert.equal(r.ok, true, r.error?.message);
+      return r.result.rows.map((x) => x.id);
+    };
+    assert.deepEqual(await ids("d", "=", "0000-00-00"), [1]);
+    assert.deepEqual(await ids("d", "!=", "0000-00-00"), [2, 3, 4]);
+    assert.deepEqual(await ids("d", "in", ["0000-00-00", "2026-03-00"]), [1, 2]);
+    assert.deepEqual(await ids("at", "=", "0000-00-00 00:00:00"), [1]);
+    assert.deepEqual(await ids("at", "=", "2026-03-00 10:00"), [2]);
+    const refused = await run({ procedure: "update", table: "StudioLegacy", updates: [{ row: { id: 4 }, changes: { d: "0000-00-00" } }] });
+    assert.match(refused.error.message, /Incorrect date value/);
+    assert.deepEqual(await stored(), before);
+  } finally {
+    await own.query("DROP TABLE studio_legacy");
+    await own.destroy();
+  }
+});
