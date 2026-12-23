@@ -13,7 +13,7 @@ type Transformer = { to(v: unknown): unknown; from(v: unknown): unknown };
 /** What toString() makes of an object that has none of its own. */
 const NO_TEXT = /\[object \w+\]/;
 
-const isPlain = (v: unknown): boolean => typeof v === "object" && v !== null && (Array.isArray(v) || [Object.prototype, null].includes(Object.getPrototypeOf(v)));
+export const isPlain = (v: unknown): boolean => typeof v === "object" && v !== null && (Array.isArray(v) || [Object.prototype, null].includes(Object.getPrototypeOf(v)));
 
 /** A value as the UI gets it: a date and a bigint as text, a class by its toJSON. */
 function sent(v: unknown): unknown {
@@ -151,17 +151,20 @@ export function takes(c: ColumnMetadata, n: number): boolean {
   }
 }
 
-/** Whether an object that a transformer gave can be made again from its JSON, which is all that the UI gets of it and sends. */
-export function readsBack(c: ColumnMetadata, value: object, stored: unknown, key: boolean): boolean {
+/**
+ * Whether an object that a transformer gave can be made again from its JSON, which is all that the UI gets of it and sends.
+ * "never" if no other of its class can either: the transformer calls its methods, which JSON hasn't got.
+ */
+export function readsBack(c: ColumnMetadata, value: object, stored: unknown, key: boolean): boolean | "never" {
   if (isPlain(value) || value instanceof Date || value instanceof Uint8Array || value instanceof Set || value instanceof Map) return true;
-  if (key) return false;
+  if (key) return "never";
   try {
     const json = sent(value);
     if (json === null || typeof json !== "object") return true;
     const again = ([] as Transformer[]).concat(c.transformer as unknown as Transformer).reduce((x: unknown, t) => t.to(x), json);
     return textOf(sent(again)) === textOf(sent(stored));
-  } catch {
-    return false; // it needs the methods of its class, or refers to itself
+  } catch (e) {
+    return e instanceof TypeError && /is not a function/.test(e.message) ? "never" : false; // or it refers to itself
   }
 }
 
