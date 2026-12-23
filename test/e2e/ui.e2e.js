@@ -3621,6 +3621,38 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("the pager's buttons stay in view beside the row panel, whatever the window's width", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [new EntitySchema({ name: "Many", columns: { id: { type: Number, primary: true } } })], synchronize: true }).initialize();
+    await ds.getRepository("Many").save(Array.from({ length: 60 }, (_, i) => ({ id: i + 1 })));
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const tab = await browser.newPage();
+    tab.on("pageerror", (e) => errors.push(e.message));
+    try {
+      await tab.goto(`http://127.0.0.1:${studio.address().port}/#table=Many&view=table`);
+      await tab.waitForSelector("#grid td[data-r]");
+      await tab.click("#preview-btn");
+      for (const width of [1200, 900, 820, 780, 390, 340]) {
+        await tab.setViewportSize({ width, height: 800 });
+        await tab.waitForTimeout(250);
+        const cut = await tab.evaluate(() => {
+          const pager = document.querySelector("#pager").getBoundingClientRect(), bar = document.querySelector(".pager-bar").getBoundingClientRect();
+          return [...document.querySelectorAll("#pager > *")].filter((n) => { const r = n.getBoundingClientRect(); return r.width && (r.right > Math.min(pager.right, bar.right) + 0.5 || n.scrollWidth > n.clientWidth + 1); }).map((n) => n.id || n.className);
+        });
+        assert(!cut.length, `${width} wide: ${cut} cut off`);
+      }
+      await tab.setViewportSize({ width: 820, height: 800 });
+      await tab.click("#pg-next");
+      await tab.waitForFunction(() => document.querySelector("#pg-input").value === "2");
+    } finally {
+      await tab.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

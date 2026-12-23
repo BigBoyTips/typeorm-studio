@@ -445,6 +445,17 @@ a.rp-rel, a.icon-btn, #grid a.go { color: inherit; text-decoration: none; }
   #row-count { display: none; }
   .pg-size { padding: 0 8px; gap: 6px; }
 }
+/* room for the arrows and little else: "25" for "25 rows per page" */
+@container pager-bar (max-width: 330px) {
+  .pager { max-width: 100%; }
+  .pager .pg-size .pg-size-words { display: none; }
+}
+@container pager-bar (max-width: 250px) {
+  .pager .pg { width: 26px; padding: 0; justify-content: center; }
+  .pager .pg-pos { padding: 0 4px; gap: 3px; }
+  .pager .pg-pos input { width: 26px; }
+  .pager .pg-size { padding: 0 5px; gap: 2px; }
+}
 .pager { display: inline-flex; align-items: center; border: 1px solid var(--border-2); border-radius: 8px; background: var(--bg); box-shadow: var(--shadow-xs); height: 36px; overflow: hidden; }
 .pager > * { display: inline-flex; align-items: center; height: 100%; border-right: 1px solid var(--border-2); }
 .pager > *:last-child { border-right: 0; }

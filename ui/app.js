@@ -1195,7 +1195,7 @@
     $("#pg-next").disabled = inf || S.page >= pages - 1;
     $("#pg-last").disabled = inf || S.page >= pages - 1;
     $("#pg-input").disabled = inf;
-    $("#pg-size-label").textContent = `${S.size} rows per page`;
+    $("#pg-size-label").replaceChildren(String(S.size), el("span", { class: "pg-size-words", text: " rows per page" }));
     $("#infinite").checked = inf;
     const shown = S.rows.length;
     syncDeletedButton();

@@ -616,6 +616,7 @@ All notable changes to this project are listed here. The format follows
 - **Long table and column names in menus:** the export menu lost the words CSV and JSON to the name of the file, the
   import dialog ran off its box and, on a phone, off the screen with its button, and headings were cut. On a phone, the button that removes a filter
   could be off the screen as well.
+- **The pager stays usable beside the row panel** in a medium window: the button for the next page was cut off.
 
 ## [2.2.2] - 2026-12-20
 
