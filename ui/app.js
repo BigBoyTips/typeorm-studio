@@ -1701,10 +1701,15 @@
     const cellOf = (e) => e.target.closest("td[data-r]");
     const at = (td) => ({ r: +td.dataset.r, c: +td.dataset.c, dr: gridLayout.drs[+td.dataset.r], gc: gridLayout.cols[+td.dataset.c] });
     grid.addEventListener("mousedown", (e) => {
+      if (e.target.closest(".rowsel")) {
+        S.tickedAt = S.focus ?? null; // Ctrl+C is for the ticked rows until a cell is picked: see onCopy
+        if (e.shiftKey) { e.preventDefault(); $("#grid-wrap").focus({ preventScroll: true }); } // rows, not their text
+        return;
+      }
       const td = cellOf(e);
       if (!td || !gridLayout || e.target.closest("button, a")) return;
       const { r, c } = at(td);
-      if (e.shiftKey && S.focus) { S.anchor ||= { ...S.focus }; S.focus = { r, c }; }
+      if (e.shiftKey && S.focus) { e.preventDefault(); S.anchor ||= { ...S.focus }; S.focus = { r, c }; } // cells, not their text
       else { S.focus = { r, c }; S.anchor = null; }
       paintFocus();
       $("#grid-wrap").focus({ preventScroll: true });
@@ -2778,11 +2783,12 @@
   }
   function onCopy(e) {
     if (S.view !== "table" || document.activeElement !== $("#grid-wrap")) return;
-    const text = rangeAsTsv();
+    const ticked = S.selected.size && !selectionRange() && (!S.focus || S.focus === S.tickedAt) ? selectedRowObjects() : [];
+    const text = ticked.length ? ticked.map((o) => dataColumns().map((c) => tsvCell(o[c.name])).join("\t")).join("\n") : rangeAsTsv();
     if (text === null) return;
     e.preventDefault();
     e.clipboardData.setData("text/plain", text);
-    toast("Copied");
+    toast(ticked.length ? `Copied ${plural(ticked.length, "row")}` : "Copied");
   }
   /** Copies the top cell of each selected column into the selected cells below it, as staged edits. */
   function fillDown() {

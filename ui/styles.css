@@ -357,6 +357,7 @@ pre, code { font-family: inherit; }
 #grid .go.fk-go { opacity: 0; }
 #grid tr:hover .go.fk-go, #grid td.focus .go.fk-go, #grid .go.fk-go:focus-visible { opacity: 1; }
 @media (hover: none) { #grid .go.fk-go { opacity: 1; } }
+#grid .rowsel { user-select: none; }
 .null { color: var(--muted); }
 mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1px; }
 .empty-note { padding: 40px; text-align: center; color: var(--muted); }

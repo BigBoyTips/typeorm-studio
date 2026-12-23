@@ -163,7 +163,8 @@ was made (the time it carries in its first 4 bytes).
   **Ctrl/⌘+A** selects every loaded cell. Click a column header (or press
   Ctrl+Space) to select the column's loaded rows; Shift+click stretches the
   selection over more columns. **Ctrl/⌘+C** and
-  **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets. Paste
+  **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets; with
+  rows ticked, Ctrl/⌘+C copies those. Paste
   several lines into an inserted row to add one new row per line; a header line
   maps values to columns by name.
   While a range is selected, the footer shows how many cells and values it

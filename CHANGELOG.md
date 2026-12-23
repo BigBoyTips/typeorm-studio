@@ -620,6 +620,8 @@ All notable changes to this project are listed here. The format follows
 - **Chart of a SQL result:** the last date was cut by the edge, and in a narrow window or with long names the labels
   were written over each other. A name that is too long ends in an ellipsis,
   and an axis across zero says 0, not -6.61744e-24.
+- **Ctrl+C copies the rows that are ticked.** After Shift+click on a second row the browser copied the text between the
+  two, without the last row; with one row ticked nothing was copied.
 
 ## [2.2.2] - 2026-12-20
 

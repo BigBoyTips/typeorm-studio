@@ -3696,6 +3696,48 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("Ctrl+C copies the ticked rows, and the cell or range that is picked after them", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [new EntitySchema({ name: "P", columns: { id: { type: Number, primary: true }, name: { type: String } } })], synchronize: true }).initialize();
+    await ds.getRepository("P").save(Array.from({ length: 9 }, (_, i) => ({ id: i + 1, name: i === 1 ? "two\nlines" : `n${i + 1}` })));
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const ctx = await browser.newContext();
+    const tab = await ctx.newPage();
+    tab.on("pageerror", (e) => errors.push(e.message));
+    const copied = async (what, want) => {
+      await tab.evaluate(() => { window.copied = null; document.addEventListener("copy", (e) => { window.copied = e.defaultPrevented ? e.clipboardData.getData("text/plain") : `the browser's: ${getSelection()}`; }, { once: true }); });
+      await tab.keyboard.press("Control+c");
+      const got = await tab.evaluate(() => window.copied);
+      assert(got === want, `${what}: ${JSON.stringify(got)}`);
+    };
+    const tick = (r, how) => tab.locator(`#grid tr[data-r="${r}"] .rowsel`).click(how);
+    const at = (r, c, how) => tab.locator(`#grid td[data-r="${r}"][data-c="${c}"]`).click(how);
+    try {
+      await tab.goto(`http://127.0.0.1:${studio.address().port}/#table=P&view=table`);
+      await tab.waitForSelector("#grid td[data-r]");
+      await tick(0);
+      await copied("one row", "1\tn1");
+      await tick(3, { modifiers: ["Shift"] });
+      assert((await tab.evaluate(() => String(getSelection()))) === "", "no text is selected along with the rows");
+      await copied("four rows", '1\tn1\n2\t"two\nlines"\n3\tn3\n4\tn4');
+      await at(5, 1);
+      await copied("a cell picked after them", "n6");
+      await at(6, 0);
+      await at(7, 1, { modifiers: ["Shift"] });
+      assert((await tab.evaluate(() => String(getSelection()))) === "", "no text is selected along with the cells");
+      await copied("a range", "7\tn7\n8\tn8");
+      await at(0, 0);
+      await tick(0);
+      await copied("rows ticked after a cell", '2\t"two\nlines"\n3\tn3\n4\tn4');
+    } finally {
+      await ctx.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");
