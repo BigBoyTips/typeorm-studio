@@ -3774,6 +3774,38 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("text has a contrast of 4.5 on what it is written on, light and dark", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.goto(BASE);
+      await tab.waitForSelector("#app");
+      const low = await tab.evaluate(() => {
+        const out = [];
+        const light = (hex) => { const f = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2]; };
+        for (const theme of ["light", "dark"]) {
+          document.documentElement.setAttribute("data-theme", theme);
+          const css = getComputedStyle(document.documentElement);
+          const color = (name) => (name.startsWith("#") ? name : css.getPropertyValue(name).trim());
+          const pairs = [
+            ...["--bg", "--bg-2", "--bg-3", "--zebra", "--sel", "--hover", "--sel-hover"].flatMap((b) => [["--fg", b], ["--fg-2", b], ["--muted", b]]),
+            ...["--bg", "--bg-2", "--bg-3"].flatMap((b) => [["--faint", b], ["--danger", b], ["--accent-text", b]]),
+            ...["--contained-bg", "--contained-hover"].map((b) => ["--contained-fg", b]), ...["--save-bg", "--save-hover"].map((b) => ["--save-fg", b]),
+            ...["--danger-fill", "--danger-hover"].map((b) => ["#ffffff", b]),
+          ];
+          for (const [text, on] of pairs) {
+            if (!/^#[0-9a-f]{6}$/i.test(color(text)) || !/^#[0-9a-f]{6}$/i.test(color(on))) { out.push(`${theme}: ${text} on ${on} is no colour`); continue; }
+            const [x, y] = [light(color(text)), light(color(on))].sort((p, q) => q - p);
+            if ((x + 0.05) / (y + 0.05) < 4.45) out.push(`${theme}: ${text} on ${on} ${((x + 0.05) / (y + 0.05)).toFixed(2)}`);
+          }
+        }
+        return out;
+      });
+      assert(!low.length, low.join(", "));
+    } finally {
+      await tab.close();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

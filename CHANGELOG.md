@@ -624,6 +624,7 @@ All notable changes to this project are listed here. The format follows
   two, without the last row; with one row ticked nothing was copied.
 - **Phone: the menu of views opens above the sidebar.** It opened behind it, so SQL, the diagram, objects and the console
   could not be reached.
+- **Dark mode: easier to read.** Errors, NULLs in ticked rows and the main buttons under the pointer had too little contrast.
 
 ## [2.2.2] - 2026-12-20
 
