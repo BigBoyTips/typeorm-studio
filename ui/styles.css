@@ -268,17 +268,21 @@ pre, code { font-family: inherit; }
 
 /* ---------- filter pills ---------- */
 .filter-bar { position: relative; z-index: 6; display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 10px; background: var(--bg); box-shadow: var(--shadow-bar); }
-.pill { display: inline-flex; align-items: stretch; height: 30px; border: 1px solid var(--border-2); border-radius: 8px; background: var(--bg); box-shadow: var(--shadow-xs); font-size: 13px; overflow: hidden; }
-.pill > * { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; border: 0; border-right: 1px solid var(--border); background: transparent; height: 100%; white-space: nowrap; cursor: pointer; }
+.pill { display: inline-flex; max-width: 100%; align-items: stretch; height: 30px; border: 1px solid var(--border-2); border-radius: 8px; background: var(--bg); box-shadow: var(--shadow-xs); font-size: 13px; overflow: hidden; }
+.pill > * { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; border: 0; border-right: 1px solid var(--border); background: transparent; height: 100%; white-space: nowrap; cursor: pointer; }
 .pill > *:last-child { border-right: 0; }
-.pill .col { font-weight: 600; color: var(--fg); }
+/* in a narrow window the name, the operator and the box give way, not the buttons */
+.pill .col { flex: 0 1 auto; min-width: 64px; font-weight: 600; color: var(--fg); }
+.pill:has(input) .col { flex: none; max-width: calc(100% - 200px); }
+.pill .col span:not(.ico) { overflow: hidden; text-overflow: ellipsis; }
+.pill .col .ico { flex: none; }
 .pill .col .ico { color: var(--accent-text); }
-.pill .op { color: var(--fg-2); }
+.pill .op { flex: 0 1 auto; display: block; min-width: 56px; overflow: hidden; text-overflow: ellipsis; color: var(--fg-2); }
 .pill .op.unset { color: var(--muted); }
-.pill input.val { width: 140px; cursor: text; font-size: 13px; outline: none; }
+.pill input.val { flex: 0 1 auto; min-width: 72px; width: 140px; cursor: text; font-size: 13px; outline: none; }
 .pill input.val.date { width: 230px; }
 .pill input.val::placeholder { color: var(--muted); }
-.pill .sqlv { width: 280px; }
+.pill input.sqlv { width: 280px; }
 .pill .apply, .pill .remove { padding: 0 7px; color: var(--muted); }
 .pill .apply:hover, .pill .remove:hover { color: var(--fg); background: var(--bg-3); }
 .pill.dirty { border-color: var(--focus); }
@@ -480,11 +484,11 @@ kbd { font-family: var(--sans); font-size: 11px; font-weight: 600; border: 1px s
 .menu .m-search input { flex: 1; border: 0; outline: none; background: transparent; }
 .menu .m-items { max-height: 300px; overflow: auto; padding: 4px; display: flex; flex-direction: column; gap: 2px; }
 .menu .m-list { display: flex; flex-direction: column; gap: 2px; }
-.menu .m-group { padding: 8px 8px 4px; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+.menu .m-group { overflow-wrap: anywhere; padding: 8px 8px 4px; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
 .menu .m-item { display: flex; align-items: center; gap: 12px; width: 100%; border: 0; background: transparent; padding: 6px 8px; min-height: 36px; border-radius: 6px; cursor: pointer; text-align: left; }
 .menu .m-item:hover, .menu .m-item.cur { background: var(--bg-3); }
 .menu .m-item .ico { color: var(--muted); width: 16px; height: 16px; }
-.menu .m-item .hint { margin-left: auto; color: var(--muted); font-size: 12px; }
+.menu .m-item .hint { flex: none; max-width: 62%; margin-left: auto; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* leaves room for what it is a hint to */
 .menu .m-sep { height: 0; border-top: 1px dashed var(--border-2); margin: 4px 0; }
 .menu .m-item:disabled { opacity: 0.45; cursor: default; background: transparent; }
 .menu .m-item > span:not(.ico):not(.hint) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -496,7 +500,7 @@ kbd { font-family: var(--sans); font-size: 11px; font-weight: 600; border: 1px s
 #views-btn { gap: 6px; max-width: 220px; }
 #views-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* import dialog (in the popover) */
-.popover.import { width: 400px; }
+.popover.import { width: 400px; max-width: calc(100vw - 16px); overflow-wrap: anywhere; }
 .imp-head { font-weight: 600; }
 .imp-cols { font-size: 13px; max-height: 120px; overflow: auto; word-break: break-word; }
 .imp-warn { color: var(--discard-fg); background: var(--discard-bg); border: 1px solid var(--discard-bd); border-radius: 8px; padding: 8px 12px; font-size: 13px; }

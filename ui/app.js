@@ -4556,7 +4556,7 @@
       if (p.kind === "SqlFilter") {
         const failed = !!S.loadError && !p.dirty && S.filter.filters.some((f) => f.id === p.id);
         nodes.push(el("div", { class: "pill" + (p.dirty ? " dirty" : "") + (failed ? " error" : ""), "data-id": p.id, title: failed ? S.loadError : null },
-          el("span", { class: "col" }, ico(failed ? "err" : "code"), isMongo() ? "QUERY" : "WHERE"),
+          el("span", { class: "col" }, ico(failed ? "err" : "code"), el("span", { text: isMongo() ? "QUERY" : "WHERE" })),
           el("input", { class: "val sqlv", type: "text", value: p.sql, placeholder: isMongo() ? "{ views: { $gt: 100 } }" : `"views" > 100`, "aria-label": isMongo() ? "Mongo query document" : "SQL WHERE clause", spellcheck: "false",
             oninput: (e) => { p.sql = e.target.value; p.dirty = true; e.target.closest(".pill").classList.add("dirty"); },
             onkeydown: (e) => { if (e.key === "Enter") applyPills(); } }),
@@ -4567,7 +4567,7 @@
         const choices = !c || c.isArray ? [] : c.group === "boolean" ? ["true", "false"] : c.enumValues?.length ? c.enumValues.map(String) : [];
         if (choices.length && p.operator !== "in" && !(p.operator && NO_VALUE.has(p.operator))) nodes.push(el("datalist", { id: `vals-${p.id}` }, choices.map((v) => el("option", { value: v }))));
         nodes.push(el("div", { class: "pill" + (p.dirty ? " dirty" : ""), "data-id": p.id },
-          el("span", { class: "col" }, ico(T().columns.some((x) => x.name === p.column) ? "db" : "link"), p.column),
+          el("span", { class: "col", title: p.column }, ico(T().columns.some((x) => x.name === p.column) ? "db" : "link"), el("span", { text: p.column })),
           el("button", { class: "op" + (p.operator ? "" : " unset"), onclick: () => openOperatorMenu(p) }, p.operator ? opLabel(p.operator) : "Select operator…"),
           p.operator && NO_VALUE.has(p.operator) ? null : el("input", {
             class: "val" + (c && c.group === "datetime" ? " date" : ""), type: "text", value: p.value ?? "",

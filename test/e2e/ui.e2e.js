@@ -3570,6 +3570,57 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("long names fit in the menus, the import dialog and the filters, also on a phone", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const name = "publishable_api_key_sales_channel_of_a_shop";
+    const Long = new EntitySchema({ name: "Long", tableName: name, columns: { id: { type: Number, primary: true }, [name + "_status"]: { type: String }, at: { type: "datetime", nullable: true } } });
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [Long], synchronize: true }).initialize();
+    await ds.getRepository("Long").save([{ id: 1, [name + "_status"]: "a" }]);
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const tab = await browser.newPage();
+    tab.on("pageerror", (e) => errors.push(e.message));
+    // what is wider than its box, or lies outside the window
+    const out = (sel) => tab.evaluate((q) => [...document.querySelectorAll(q)].filter((n) => { const r = n.getBoundingClientRect(); return r.right > innerWidth + 0.5 || r.left < 0 || (getComputedStyle(n).textOverflow !== "ellipsis" && n.tagName !== "INPUT" && n.scrollWidth > n.clientWidth + 1); }).map((n) => (n.id || n.className) + ": " + n.textContent.slice(0, 60)), sel);
+    try {
+      for (const width of [1200, 390]) {
+        await tab.setViewportSize({ width, height: 800 });
+        await tab.goto("about:blank");
+        await tab.goto(`http://127.0.0.1:${studio.address().port}/#table=Long&view=table`);
+        await tab.waitForSelector("#grid td[data-r]");
+        await tab.click("#export-btn");
+        const labels = await tab.evaluate(() => [...document.querySelectorAll("#menu .m-item > span:not(.ico):not(.hint)")].map((n) => [n.textContent, n.clientWidth >= n.scrollWidth && n.clientWidth > 0]));
+        assert(labels.some(([t]) => t === "CSV") && labels.every(([, whole]) => whole), `${width}: the export menu reads ${JSON.stringify(labels)}`);
+        await tab.keyboard.press("Escape");
+        await tab.click("#views-btn");
+        await tab.waitForSelector("#menu .m-group");
+        let bad = await out("#menu .m-group");
+        assert(!bad.length, `${width}: the views menu: ${bad}`);
+        await tab.keyboard.press("Escape");
+        await tab.setInputFiles("#import-file", { name: "rows.csv", mimeType: "text/csv", buffer: Buffer.from(`id,${"heading_".repeat(10)}\n5,x\n`) });
+        await tab.waitForSelector("#import-confirm");
+        bad = await out(".popover.import, .popover.import *");
+        assert(!bad.length, `${width}: the import dialog: ${bad}`);
+        await tab.keyboard.press("Escape");
+        for (const pick of [name + "_status", "at", "SQL WHERE clause"]) {
+          await tab.click("#filter-btn");
+          await tab.locator("#menu .m-item", { hasText: pick }).first().click();
+          await tab.waitForTimeout(100);
+          await tab.keyboard.press("Escape");
+        }
+        assert((await tab.locator(".pill .remove").count()) === 3, "three filters");
+        bad = await out(".pill .col, .pill .op, .pill input, .pill .apply, .pill .remove");
+        assert(!bad.length, `${width}: the filters: ${bad}`);
+        while (await tab.locator(".pill .remove").count()) await tab.locator(".pill .remove").first().click();
+      }
+    } finally {
+      await tab.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");
