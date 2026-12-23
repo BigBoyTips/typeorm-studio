@@ -1025,8 +1025,9 @@ export class TypeormStudioAdapter {
   /** A column compared with the parameter `p`. */
   private comparison(cr: ColumnRef, operator: "=" | "!=" | ">" | ">=" | "<" | "<=", p: string): string {
     if (this.singleFloat(cr.col)) {
-      // 386.56 in a FLOAT is 386.55999755859375, which equals no 386.56: as MySQL writes it, it does
-      const same = `${this.textCast(cr.ref)} = ${this.textCast(`:${p} + 0e0`)}`;
+      // 386.56 in a FLOAT is 386.55999755859375, which equals no 386.56: as MySQL writes it, it does.
+      // As numbers, for a FLOAT(5,2) writes 1 as 1.00.
+      const same = `${this.textCast(cr.ref)} + 0e0 = :${p} + 0e0`;
       if (operator === "=") return same;
       if (operator === "!=") return `NOT (${same})`;
       return operator.length === 2 ? `(${cr.ref} ${operator[0]} :${p} OR ${same})` : `(${cr.ref} ${operator} :${p} AND NOT (${same}))`;

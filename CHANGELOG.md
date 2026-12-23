@@ -584,6 +584,8 @@ All notable changes to this project are listed here. The format follows
   order was also put on the query that counts the rows, which these databases refuse.
 - **A `Set` or `Map` that a column's transformer gives** is shown as a list, `["a","b"]`. It was shown as `{}`, and saving
   that stored `{,}` or the like. A class that refers to itself no longer fails the whole table: its text is shown.
+- **MySQL and MariaDB: a filter finds the values of a `FLOAT(5,2)`** that end in a zero: 1 is `1.00` there and wasn't
+  equal to 1. As part of a key, such a value kept its row from being changed.
 
 ## [2.2.2] - 2026-12-20
 

@@ -4415,3 +4415,36 @@ test("a Set, a Map or a class of the application, given by a transformer, is sho
     await own.destroy();
   }
 });
+
+test("MySQL's FLOAT with a scale is found by the value that is shown, also as a key", { skip: DB !== "mysql" && DB !== "mariadb" }, async () => {
+  for (const [precision, scale] of [[undefined, undefined], [5, 2], [10, 4]]) {
+    const own = await new DataSource({
+      ...CONNECTIONS[DB],
+      entities: [new EntitySchema({ name: "StudioScaled", tableName: "studio_scaled", columns: { f: { type: "float", precision, scale, primary: true }, n: { type: Number } } })],
+      synchronize: true,
+    }).initialize();
+    try {
+      const run = createStudioDispatcher(own);
+      const values = [1, 0.1, 1.5, 3.14, -2.25, 100, 123.45, 386.56];
+      await run({ procedure: "insert", table: "StudioScaled", rows: values.map((f) => ({ f, n: 0 })) });
+      const query = async (operator, value) => {
+        const r = await run({ procedure: "query", table: "StudioScaled", pageIndex: 0, pageSize: 20, sortOrder: [{ column: "f", direction: "asc" }], filter: { kind: "FilterGroup", id: "g", after: "and", filters: [{ kind: "ColumnFilter", id: "x", column: "f", operator, value, after: "and" }] } });
+        assert.equal(r.ok, true, r.error?.message);
+        return r.result.rows.map((x) => x.f);
+      };
+      for (const f of values) {
+        assert.deepEqual(await query("=", f), [f]);
+        assert.equal((await query("!=", String(f))).length, values.length - 1);
+        assert.deepEqual(await query(">", f), values.filter((x) => x > f).sort((a, b) => a - b));
+        assert.deepEqual(await query("<=", f), values.filter((x) => x <= f).sort((a, b) => a - b));
+        const saved = await run({ procedure: "save", table: "StudioScaled", updates: [{ row: { f }, changes: { n: 1 }, original: { n: 0 } }] });
+        assert.equal(saved.ok, true, saved.error?.message);
+      }
+      assert.deepEqual(await query("in", [1, 0.1]), [0.1, 1]);
+      assert.equal((await run({ procedure: "delete", table: "StudioScaled", rows: values.map((f) => ({ f })) })).result?.affected, values.length);
+    } finally {
+      await own.query("DROP TABLE studio_scaled");
+      await own.destroy();
+    }
+  }
+});
