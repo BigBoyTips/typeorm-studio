@@ -597,6 +597,9 @@ All notable changes to this project are listed here. The format follows
   stored where Studio can't make the class again itself. Before, rows with such a key couldn't be edited, linked or deleted.
 - **JSON columns whose transformer gives a class, or text**, can be edited and their rows duplicated. The transformer got
   the plain object and failed (`toObject is not a function`).
+- **Numbers, dates and booleans that a transformer shows as text** (`usr_12` for 12, `12.50 EUR` for 1250, `31/01/2024`) can
+  be edited, filtered for and used as a key: "is not a number" was all they gave. `01/02/2024` was saved as 2 January
+  for a column of days first, and an unchanged `yes` as no.
 
 ## [2.2.2] - 2026-12-20
 

@@ -23,6 +23,8 @@ function sent(v: unknown): unknown {
 const textOf = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
 const kindOf = (v: unknown) => (v === null ? "null" : Array.isArray(v) ? "array" : typeof v);
 
+const brief = (text: string) => (text.length > 60 ? text.slice(0, 60) + "…" : text);
+
 /** What `text` stands for in a column with a transformer. `read` reads it by the column's type alone. */
 export function readTransformed(c: ColumnMetadata, text: string, read: (v: unknown) => unknown): unknown {
   const all = ([] as Transformer[]).concat(c.transformer as unknown as Transformer);
@@ -80,6 +82,23 @@ export function readTransformed(c: ColumnMetadata, text: string, read: (v: unkno
   const object = json === undefined ? undefined : (Array.isArray(json) && collection(json)) || tryIt(() => json);
   if (object) return object.value;
 
+  // then the text itself, where the transformer shows just that: usr_12 for a 12, 31/01/2024 for a date
+  let better: string | undefined;
+  let exact = false;
+  try {
+    const stored = to(text);
+    if (stored !== null && stored !== undefined && stored !== text) {
+      const shown = from(stored);
+      exact = shown === text;
+      if (typeof stored !== "object") read(String(stored)); // no NaN for a number, no 13th month
+      if (exact) return text;
+      if (typeof shown === "string") better = shown;
+    }
+  } catch {
+    // it takes no text, or not this one. In its own notation, but nothing that can be stored: not to be read in another way.
+    if (exact) throw new StudioError(`"${brief(text)}" is not a value of ${c.databasePath}`);
+  }
+
   problem = undefined;
   shownAs = "null";
   let typed: unknown;
@@ -111,11 +130,14 @@ export function readTransformed(c: ColumnMetadata, text: string, read: (v: unkno
     (/^-?\d+(\.\d+)?(e[-+]?\d+)?$/i.test(s) ? tryIt(() => Number(s)) : undefined) ??
     (/^\d{4}-\d{2}-\d{2}/.test(s) ? tryIt(() => readMoment(text)) : undefined);
   if (other) return other.value;
-  if (refused) throw refused;
+  if (refused) {
+    if (better === undefined) throw refused;
+    throw new StudioError(`"${brief(text)}" is not a value of ${c.databasePath}: it would be shown as "${brief(better)}"`);
+  }
   const made = own();
   if (made) return made.value;
   const like = { array: ", which is a list such as [\"a\",\"b\"]", object: ", which is an object such as {\"a\":1}", boolean: ", which is true or false" }[kind] ?? "";
-  throw new StudioError(`"${text.length > 60 ? text.slice(0, 60) + "…" : text}" is not a value of ${c.databasePath}${like}${why}`);
+  throw new StudioError(`"${brief(text)}" is not a value of ${c.databasePath}${like}${why}`);
 }
 
 /** Whether the transformer takes this number as it is, and not only an object of a class. */

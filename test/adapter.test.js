@@ -4656,3 +4656,64 @@ test("JSON columns with a transformer that gives a class, a Set, a Map or text a
     await own.destroy();
   }
 });
+
+test("numbers, dates and booleans that a transformer shows as text are edited, found and used as keys", async () => {
+  const given = (f) => (v) => (v === null || v === undefined ? v : f(v));
+  const levels = ["low", "mid", "high"];
+  // type, what is stored, to, from, what is shown, what is typed, a text that is refused
+  const kinds = {
+    prefix: ["integer", 12, (v) => Number(v.slice(4)), (v) => `usr_${v}`, "usr_12", "usr_13", "someone"],
+    hex: ["integer", 255, (v) => parseInt(v, 16), (v) => Number(v).toString(16), "ff", "10", "xyz"],
+    euro: ["integer", 1250, (v) => Math.round(parseFloat(v) * 100), (v) => `${(v / 100).toFixed(2)} EUR`, "12.50 EUR", "13.75 EUR", "free"],
+    level: ["integer", 1, (v) => levels.indexOf(v), (v) => levels[v], "mid", "high", "none"],
+    day: ["date", "2024-01-31", (v) => v.split("/").reverse().join("-"), (v) => String(v).split("-").reverse().join("/"), "31/01/2024", "01/02/2024", "01/13/2024"],
+    active: [Boolean, true, (v) => v === "yes", (v) => (v ? "yes" : "no"), "yes", "no", undefined],
+  };
+  for (const [kind, [type, first, to, from, shown, typed, wrong]] of Object.entries(kinds)) {
+    const own = await new DataSource({
+      ...CONNECTIONS[DB],
+      entities: [new EntitySchema({
+        name: "StudioTextual", tableName: "studio_textual",
+        columns: { id: { type: Number, primary: true }, n: { type: Number }, v: { type, nullable: true, transformer: { to: given(to), from: given(from) } } },
+      }), new EntitySchema({
+        name: "StudioTextKey", tableName: "studio_text_key",
+        columns: { v: { type, primary: true, transformer: { to: given(to), from: given(from) } }, n: { type: Number } },
+      })],
+      synchronize: true,
+    }).initialize();
+    try {
+      const run = createStudioDispatcher(own);
+      const send = async (request) => JSON.parse(JSON.stringify(await run(request), jsonReplacer));
+      const ok = async (request) => {
+        const r = await send(request);
+        assert.equal(r.ok, true, `${kind} ${request.procedure}: ${r.error?.message}`);
+        return r.result;
+      };
+      const find = async (table, value) => (await ok({ procedure: "query", table, pageIndex: 0, pageSize: 5, sortOrder: [], filter: { kind: "FilterGroup", id: "g", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column: "v", operator: "=", value, after: "and" }] } })).rows;
+      const p = own.driver.createParameter("v", 0);
+      for (const [table, row] of [["StudioTextual", { id: 1 }], ["StudioTextKey", { v: shown }]]) {
+        const name = own.driver.escape(own.getMetadata(table).tableName);
+        await own.query(`INSERT INTO ${name} (${table === "StudioTextual" ? "id, " : ""}n, v) VALUES (${table === "StudioTextual" ? "1, " : ""}1, ${p})`, [DB === "sqlite" && first === true ? 1 : first]);
+        assert.deepEqual(await find(table, shown), [{ ...row, n: 1, v: shown }], `${kind} in ${table}`);
+        await ok({ procedure: "save", table, updates: [{ row, changes: { v: shown, n: 2 }, original: { v: shown, n: 1 } }] }); // as an undo does
+        assert.deepEqual(await find(table, shown), [{ ...row, n: 2, v: shown }], `${kind} saved unchanged in ${table}`);
+        if (wrong) {
+          const refused = await send({ procedure: "save", table, updates: [{ row, changes: { v: wrong }, original: { v: shown } }] });
+          assert.equal(refused.ok, false, `${kind} took ${wrong}`);
+        }
+        await ok({ procedure: "save", table, updates: [{ row, changes: { v: typed }, original: { v: shown } }] });
+        assert.equal((await find(table, shown)).length, 0);
+        const [now] = await find(table, typed);
+        assert.equal(now?.v, typed, `${kind} typed in ${table}`);
+        const { n } = await own.query(`SELECT COUNT(*) AS n FROM ${name} WHERE v = ${p}`, [DB === "sqlite" && type === Boolean ? 0 : to(typed)]).then(([r]) => r);
+        assert.equal(Number(n), 1, `${kind} is stored as ${to(typed)}`);
+      }
+      await ok({ procedure: "delete", table: "StudioTextKey", rows: [{ v: typed }] });
+      assert.equal((await find("StudioTextKey", typed)).length, 0);
+    } finally {
+      await own.query(`DROP TABLE ${own.driver.escape("studio_textual")}`);
+      await own.query(`DROP TABLE ${own.driver.escape("studio_text_key")}`);
+      await own.destroy();
+    }
+  }
+});
