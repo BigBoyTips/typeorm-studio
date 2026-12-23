@@ -73,10 +73,46 @@ export const dayStart = (y: number, mo: number, d: number): Date => momentOf(utc
 
 const HAS_ZONE = /(?:Z|[ECMP][SD]T|(?:GMT|UTC)(?:[+-]\d{1,2}(?::?\d{2})?)?|:\d{2}(?:[.,]\d+)?\s*[+-]\d{2}(?::?\d{2})?)\s*(?:\(.*\))?\s*$/i;
 
+const MONTH = /(?:^|[^a-z])(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i;
+
+/**
+ * A date as JavaScript is to read it: 5.3.2026 has the day first wherever dates are written with dots, and JavaScript
+ * takes it for May 3. Undefined for one without a year, which JavaScript takes to be 2001 ("March 5", "1.5"), and
+ * for a number that isn't a year.
+ */
+function dateText(text: string): string | undefined {
+  const dots = /^\s*(\d{1,2})\.(\d{1,2})\.(\d{4})(?!\d)[T,\s]*(.*)$/s.exec(text);
+  if (dots) return `${dots[3]}-${dots[2].padStart(2, "0")}-${dots[1].padStart(2, "0")}${dots[4] ? `T${dots[4].replace(/^\d:/, "0$&")}` : ""}`.trim();
+  const start = /^\s*(\d{4})(-\d{2})?\s*$/.exec(text); // 2026 and 2026-03
+  if (start) return `${start[1]}${start[2] ?? "-01"}-01`;
+  if (/^\s*[+-]?\d{4,6}-/.test(text)) return text;
+  const day = text.replace(/\d{1,2}:\d{2}.*$/s, ""); // the numbers of its time are none of the date's
+  const numbers = day.match(/\d+/g) ?? [];
+  return numbers.some((n) => n.length === 4) || numbers.length >= (MONTH.test(day) ? 2 : 3) ? text : undefined;
+}
+
+/** The day in a date as text, YYYY-MM-DD: the one that is written there, in whatever zone its time is. */
+export function readDay(text: string): string | undefined {
+  if (text.length > 100) return undefined;
+  const s = dateText(text)?.trim();
+  if (s === undefined) return undefined;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (iso) return Number.isNaN(readMoment(s).getTime()) || utc(+iso[1], +iso[2] - 1, +iso[3]).getUTCDate() !== +iso[3] ? undefined : iso[0]; // no February 30
+  const d = new Date(s.replace(/(?:\s*(?:Z|[ECMP][SD]T|(?:GMT|UTC)(?:[+-]\d{1,2}(?::?\d{2})?)?)|(:\d{2}(?:[.,]\d+)?)\s*[+-]\d{2}(?::?\d{2})?)\s*(?:\(.*\))?$/i, "$1"));
+  if (Number.isNaN(d.getTime()) || d.getFullYear() < 0 || d.getFullYear() > 9999) return undefined;
+  return `${String(d.getFullYear()).padStart(4, "0")}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 /** A date and time as text. One without a zone is in the request's, if it gives one; else as JavaScript reads it. */
-export function readMoment(text: string): Date {
-  if (text.length > 100) return new Date(NaN); // no date is that long, and reading one takes the patterns ages
-  if (!current.getStore() || HAS_ZONE.test(text)) return new Date(text);
+export function readMoment(given: string): Date {
+  // no date is that long, and reading one takes the patterns ages
+  const text = given.length > 100 ? undefined : dateText(given);
+  if (text === undefined) return new Date(NaN);
+  if (!current.getStore() || HAS_ZONE.test(text)) {
+    // JavaScript reads "0001-01-01 00:00", which .NET has for no date, as one in 2001; with a T it doesn't
+    const early = /^\s*(00\d\d-\d\d-\d\d)\s+(\d\d:\d\d.*)$/.exec(text);
+    return new Date(early ? `${early[1]}T${early[2].replace(/\s+/g, "").replace(",", ".")}` : text);
+  }
   const m = /^\s*(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d+))?)?)?\s*$/.exec(text);
   if (m) {
     const n = m.slice(1, 7).map((x) => Number(x ?? 0));
