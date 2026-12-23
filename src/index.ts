@@ -1,4 +1,4 @@
-export { TypeormStudioAdapter, StudioError, EditConflict } from "./adapter";
+export { TypeormStudioAdapter, StudioError, EditConflict, RowExists } from "./adapter";
 export { createStudioDispatcher, createStudioHandler, createStudioToken, startStudio } from "./server";
 export type { StudioHandlerOptions } from "./server";
 export * from "./types";
