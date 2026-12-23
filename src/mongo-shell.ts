@@ -7,7 +7,8 @@
  *
  * Arguments are JavaScript-style literals (unquoted keys, single quotes,
  * trailing commas, comments) plus the shell helpers ObjectId(), ISODate(),
- * Date(), NumberInt(), NumberLong(), NumberDecimal() and /regex/flags.
+ * Date(), NumberInt(), NumberLong(), NumberDecimal(), UUID(), BinData() and
+ * /regex/flags.
  * Nothing is evaluated: anything else is a parse error.
  */
 
@@ -40,6 +41,7 @@ export interface BsonFactory {
   objectId(hex: string): unknown;
   decimal(text: string): unknown;
   long(text: string): unknown;
+  binary(base64: string, subType: number): unknown;
 }
 
 const IDENT = /[A-Za-z_$][\w$]*/y;
@@ -200,9 +202,20 @@ class Parser {
       case "NumberDecimal": {
         const [v] = this.args();
         const text = String(v ?? "0");
-        if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text)) this.fail(`${name} takes a number`, at, this.i);
+        if (!/^[+-]?(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(text)) this.fail(`${name} takes a number`, at, this.i);
         if (name === "NumberInt") return Number.parseInt(text, 10);
         return name === "NumberLong" ? this.bson.long(text) : this.bson.decimal(text);
+      }
+      case "UUID": {
+        const [v] = this.args();
+        const hex = typeof v === "string" ? v.replace(/-/g, "") : "";
+        if (!/^[0-9a-f]{32}$/i.test(hex)) this.fail("UUID takes a UUID as text", at, this.i);
+        return this.bson.binary(Buffer.from(hex, "hex").toString("base64"), 4);
+      }
+      case "BinData": {
+        const [type, data] = this.args();
+        if (!Number.isInteger(type) || (type as number) < 0 || (type as number) > 255 || typeof data !== "string") this.fail("BinData takes a subtype number and base64 text", at, this.i);
+        return this.bson.binary(data as string, type as number);
       }
       default:
         this.fail(`Unknown value "${name}"`, at, this.i);
@@ -274,7 +287,7 @@ class Parser {
 
   number(): number {
     this.ws();
-    const m = /[+-]?(Infinity|0x[0-9a-fA-F]+|(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?)/y;
+    const m = /[+-]?(Infinity|0x[0-9a-fA-F]+|(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d+)?)/y;
     m.lastIndex = this.i;
     const r = m.exec(this.src);
     if (!r) this.fail("Expected a number");
@@ -338,6 +351,10 @@ export function shellStringify(value: unknown): string {
     if (bsonType === "ObjectId" || bsonType === "ObjectID") return `ObjectId(${JSON.stringify(String((value as { toHexString(): string }).toHexString()))})`;
     if (bsonType === "Decimal128") return `NumberDecimal(${JSON.stringify(String(value))})`;
     if (bsonType === "Long") return `NumberLong(${JSON.stringify(String(value))})`;
+    if (bsonType === "Binary") {
+      const { sub_type, buffer } = value as { sub_type: number; buffer: Uint8Array };
+      return `BinData(${sub_type}, ${JSON.stringify(Buffer.from(buffer).toString("base64"))})`;
+    }
     if (Buffer.isBuffer(value)) return `BinData(0, ${JSON.stringify(value.toString("base64"))})`;
     const entries = Object.entries(value as Record<string, unknown>);
     if (!entries.length) return "{}";

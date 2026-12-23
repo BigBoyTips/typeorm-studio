@@ -1,7 +1,7 @@
 import "reflect-metadata";
 // Column types are explicit so this file also loads under esbuild/tsx, which does not emit decorator metadata.
 import {
-  Column, CreateDateColumn, DataSource, Entity, JoinTable, ManyToMany, ManyToOne,
+  Column, CreateDateColumn, DataSource, DeleteDateColumn, Entity, JoinTable, ManyToMany, ManyToOne,
   OneToMany, OneToOne, JoinColumn, PrimaryGeneratedColumn, Relation, UpdateDateColumn,
 } from "typeorm";
 
@@ -33,6 +33,7 @@ export class Tag {
   @PrimaryGeneratedColumn() id!: number;
   @Column({ type: "varchar" }) label!: string;
   @ManyToMany(() => Post, (p) => p.tags) posts!: Relation<Post[]>;
+  @DeleteDateColumn() deletedAt!: Date | null;
 }
 
 @Entity({ comment: "Blog posts; drafts stay unpublished until an editor publishes them" })
