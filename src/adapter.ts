@@ -26,6 +26,7 @@ import type {
   StudioTable,
   SaveDetails,
   SentRow,
+  SortOrderItem,
 } from "./types";
 import { type CapturedQuery, logStudioOperation, studioContext } from "./insights";
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
@@ -214,6 +215,9 @@ export function rangeBounds(value: unknown): [unknown, unknown] {
 }
 
 export const MAX_PAGE_SIZE = 1000;
+
+/** The columns to sort by. One that is there twice counts once, as it is there first. */
+export const sortTerms = (order: SortOrderItem[] | undefined): SortOrderItem[] => (order ?? []).filter((s, i, all) => all.findIndex((x) => x.column === s.column) === i);
 
 /** The rows a request asks for. `limit` is Studio's own, for reading more than a page at once. */
 export function pageOf(d: QueryDetails, limit?: number): { pageSize: number; offset: number } {
@@ -1609,7 +1613,7 @@ export class TypeormStudioAdapter {
       if (d.search) this.applySearch(m, qb, d.search, counter, plan, searchJoined);
     };
     const order = (plan: JoinPlan) => {
-      const terms = (d.sortOrder ?? []).map((s) => ({ ref: this.comparable(plan.resolve(s.column)), dir: s.direction === "desc" ? ("DESC" as const) : ("ASC" as const) }));
+      const terms = sortTerms(d.sortOrder).map((s) => ({ ref: this.comparable(plan.resolve(s.column)), dir: s.direction === "desc" ? ("DESC" as const) : ("ASC" as const) }));
       // Stable pagination: primary keys break ties (and are the order when there is no sort),
       // so rows with equal sort values are never repeated or skipped between pages.
       const sorted = new Set((d.sortOrder ?? []).map((x) => x.column));
