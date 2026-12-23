@@ -650,6 +650,8 @@ All notable changes to this project are listed here. The format follows
   Hidden columns, saved views and the other table settings are now kept per database too, so a column hidden in one
   project is no longer hidden in another that has a table of that name. What you had is taken over.
 - **The name of the database** shows at the bottom of the sidebar and in the tab's title with a `url` as well.
+- **Cookies of earlier Studios are cleared.** Every start of the CLI left one, and browsers send those of `localhost` to
+  every app there, until one of them answered 400 or 431 because the header was too long. Studio keeps the ten latest.
 
 ## [2.2.2] - 2026-12-20
 

@@ -4932,7 +4932,9 @@ test("a class that only sometimes reads back from JSON is shown the same whateve
 
 test("Studio can be mounted, and asked, before the app calls initialize(), and after it did so again", async () => {
   const L = new EntitySchema({ name: "StudioLate", tableName: "studio_late", columns: { id: { type: Number, primary: true }, name: { type: String, length: 50 } } });
-  const own = new DataSource({ ...CONNECTIONS[DB], entities: [L], synchronize: true });
+  // the table first: making it takes a busy SQL Server longer than Studio waits
+  await (await new DataSource({ ...CONNECTIONS[DB], entities: [L], synchronize: true }).initialize()).destroy();
+  const own = new DataSource({ ...CONNECTIONS[DB], entities: [L], synchronize: DB === "sqlite" });
   const run = createStudioDispatcher(own);
   const introspect = async () => { const r = await run({ procedure: "introspect" }); return r.ok ? r.result.tables.map((t) => t.id) : r.error.message; };
   assert.match(await introspect(), /The data source is not connected/);
@@ -5038,4 +5040,27 @@ test("the database has its name with a url too, and an id of its own that has no
   const result = await call({ procedure: "introspect" });
   assert.match(result.connection, /^[0-9a-f]{16}$/);
   if (DB !== "sqlite") assert.equal(result.database, ds.driver.database);
+});
+
+test("opening Studio's link clears the cookies of earlier ones, all but the latest", async () => {
+  const { createStudioHandler } = require("../dist");
+  const token = "the-token-of-this-studio";
+  const server = require("http").createServer(createStudioHandler(ds, { token }));
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const own = `typeorm_studio_${require("crypto").createHash("sha256").update(token).digest("hex").slice(0, 12)}`;
+  const open = async (cookies) => {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/?token=${token}`, { redirect: "manual", headers: { cookie: cookies.map((c) => `${c}=x`).join("; ") } });
+    assert.equal(res.status, 303);
+    const [first, ...others] = res.headers.getSetCookie();
+    assert.ok(first.startsWith(`${own}=${token};`) && !/Max-Age/.test(first), first);
+    return others.map((c) => { assert.match(c, /^typeorm_studio_[0-9a-f]{12}=; Path=\/; Max-Age=0;/); return c.split("=")[0]; });
+  };
+  try {
+    const earlier = Array.from({ length: 14 }, (_, i) => `typeorm_studio_${String(i).padStart(12, "0")}`);
+    assert.deepEqual(await open(["mine", ...earlier, own, "typeorm_studio_theme"]), earlier.slice(0, 5));
+    assert.deepEqual(await open(["mine", ...earlier.slice(5), own]), []);
+    assert.deepEqual(await open([]), []);
+  } finally {
+    server.close();
+  }
 });

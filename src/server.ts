@@ -102,6 +102,19 @@ function sameSecret(given: string | undefined, token: string): boolean {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+const COOKIE = "typeorm_studio_";
+const COOKIES_KEPT = 10;
+
+/**
+ * The cookies of earlier Studios, all but the latest. Each start has a token and so a cookie of its own, and the browser
+ * sends them to everything on localhost, whatever the port, until an app there gets more than it takes.
+ */
+function oldCookies(header: string | undefined, own: string): string[] {
+  const names = (header ?? "").split(";").map((part) => part.split("=")[0].trim());
+  // a browser sends the oldest first
+  return names.filter((n) => n !== own && n.startsWith(COOKIE) && /^[0-9a-f]{12}$/.test(n.slice(COOKIE.length))).slice(0, -(COOKIES_KEPT - 1));
+}
+
 function cookieValue(header: string | undefined, name: string): string | undefined {
   for (const part of (header ?? "").split(";")) {
     const i = part.indexOf("=");
@@ -416,7 +429,7 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
   const dispatch = createStudioDispatcher(dataSource, options);
   const token = options.token || null;
   // Named after the token, so two Studios on different localhost ports don't overwrite each other's cookie.
-  const cookieName = token ? `typeorm_studio_${crypto.createHash("sha256").update(token).digest("hex").slice(0, 12)}` : "";
+  const cookieName = token ? `${COOKIE}${crypto.createHash("sha256").update(token).digest("hex").slice(0, 12)}` : "";
   return async function handler(req: http.IncomingMessage, res: http.ServerResponse) {
     const url = new URL(req.url ?? "/", "http://localhost");
     // strip any mount prefix: everything after the last "/api" or static file name
@@ -445,7 +458,10 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
       url.searchParams.delete("token");
       res.writeHead(303, {
         location: here(req, url.search),
-        "set-cookie": `${cookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`,
+        "set-cookie": [
+          `${cookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`,
+          ...oldCookies(req.headers.cookie, cookieName).map((name) => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict`),
+        ],
         "cache-control": "no-store",
       });
       res.end();
