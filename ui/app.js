@@ -121,6 +121,7 @@
     loadingMore: false,
     loadError: null, // message of the last failed page load, shown in the grid
     countKey: null, // table, filter and search that S.total was counted for
+    counting: null, // { key, abort } of a count that is on its way: S.total is only what is known to be there until then
     log: [],
   };
   function emptyGroup() { return { kind: "FilterGroup", id: "root", after: "and", filters: [] }; }
@@ -141,14 +142,15 @@
     return { name: "NotFromStudio", message };
   }
   /** `quiet`: a lookup Studio makes on its own (a foreign key's label, a count), left out of the Console. */
-  async function call(procedure, payload = {}, { quiet = false } = {}) {
+  async function call(procedure, payload = {}, { quiet = false, signal } = {}) {
     let body;
     try {
-      const res = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure, timeZone: zoneName(), ...payload }) });
+      const res = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure, timeZone: zoneName(), ...payload }), signal });
       const text = await res.text();
       try { body = JSON.parse(text); } catch { /* not from Studio */ }
       if (typeof body?.ok !== "boolean" || (!body.ok && typeof body.error?.message !== "string")) body = { ok: false, error: notFromStudio(res, procedure) };
     } catch (e) {
+      if (signal?.aborted) throw e; // not waited for any more
       body = { ok: false, error: { name: "NetworkError", message: "Studio server is not reachable: " + e.message + (WRITES.has(procedure) ? ". It may have done this before the connection was lost: refresh to see, before you try again" : "") } };
     }
     if (LOGGED.has(procedure) && !quiet) logOp(procedure, body);
@@ -494,7 +496,13 @@
     if (bytes.length > 64 || v.subType) return JSON.stringify(v);
     return "0x" + [...bytes].map((ch) => ch.charCodeAt(0).toString(16).padStart(2, "0")).join("");
   }
+  /** A file that came without its content, as { $studioLarge: bytes }: see wholeCells(). */
+  const isLarge = (v) => !!v && typeof v === "object" && typeof v.$studioLarge === "number";
+  /** A file whose former content is too much to send along with a change: its size has to do. */
+  const isHeavy = (v) => !isMongo() && isBinary(v) && binarySize(v.$binary) > 5e6;
+  const largeText = (v) => `<binary ${plural(v.$studioLarge, "byte")}>`;
   function asText(v, c) {
+    if (isLarge(v)) return largeText(v);
     if (v === null || v === undefined) return "";
     if (isBinary(v) && !(c && c.group === "json")) return binaryText(v);
     if (typeof v === "object") return JSON.stringify(v, null, c && c.group === "json" ? 2 : 0);
@@ -554,6 +562,8 @@
   const revealed = new Set();
   const maskKey = (c) => `${S.table}.${c.name}`;
   const masked = (c, v) => !!c?.isMasked && v !== null && v !== undefined && !revealed.has(maskKey(c));
+  /** How many rows a statement gave. Of very many, the server sends the first ones only. */
+  const rowsOf = (r) => (r.truncated ? `the first ${r.rows.length.toLocaleString()} of ${r.rowCount.toLocaleString()} rows` : plural(r.rows.length, "row"));
   /** `text`, or dots when the value is masked: for menus, dialogs and lists that name a value. */
   const maskedText = (c, v, text) => (masked(c, v) ? MASK : text);
   function toggleReveal(c) {
@@ -568,17 +578,22 @@
     return el("button", { class: on ? "on" : "", title: on ? label : `${label} (select: false in the entity)`, "aria-label": label, "aria-pressed": String(on), "data-act": "reveal", onclick: (e) => { e.stopPropagation(); toggleReveal(c); } }, ico("eye"));
   }
   const maskNote = () => el("span", { class: "null", title: "Hidden: select: false in the entity", "aria-label": "hidden value", role: "img", text: MASK });
-  function format(c, v) {
+  /** The start of a long text. A cell shows one line: some megabytes in each would keep the browser busy for seconds. */
+  const clip = (text, max = 1000) => (text.length > max ? text.slice(0, max) + "…" : text);
+  /** The size of the binary data that base64 text stands for. */
+  const binarySize = (b64) => (b64.length / 4) * 3 - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+  function format(c, v, max) {
     if (v === null || v === undefined) return el("span", { class: "null", text: "NULL" });
     const d = asDate(c, v);
     if (d) return el("span", {}, highlight(localStamp(d)));
+    if (isLarge(v)) return el("span", { class: "null", text: largeText(v) });
     if (isBinary(v)) {
-      const size = atob(v.$binary).length;
+      const size = binarySize(v.$binary);
       return size && size <= 32 && !v.subType ? el("span", {}, highlight(binaryText(v))) : el("span", { class: "null", text: `<binary ${plural(size, "byte")}>` });
     }
     if ((c && c.group === "boolean") || typeof v === "boolean") return String(isTrue(v));
     const text = typeof v === "object" ? JSON.stringify(v) : String(v);
-    return el("span", {}, highlight(text));
+    return el("span", {}, highlight(clip(text, max)));
   }
   /*
    * In a JSON column, a string is JSON text everywhere in this file, as typed in the editor or found in a
@@ -625,7 +640,7 @@
   const tsvEscape = (s) => (/[\t\r\n"]/.test(s) ? quoteCell(s) : s);
   const tsvCell = (v, text = cellText(v)) => (needsQuotes(v) ? quoteCell(v) : tsvEscape(text));
   /** One value as spreadsheet text: NULL is empty, objects are JSON. */
-  const cellText = (v) => (v === null || v === undefined ? "" : isBinary(v) ? binaryText(v) : typeof v === "object" ? JSON.stringify(v) : String(v));
+  const cellText = (v) => (v === null || v === undefined ? "" : isLarge(v) ? largeText(v) : isBinary(v) ? binaryText(v) : typeof v === "object" ? JSON.stringify(v) : String(v));
   const csvEscape = (s) => (/[",\r\n]/.test(s) ? quoteCell(s) : s);
   /**
    * Spreadsheets run a cell that starts with = + - @ (or a tab / carriage return) as a formula,
@@ -924,14 +939,15 @@
     closeObjectEditor();
     return true;
   }
-  function showView() {
+  /** Resolves once the rows are there, for the table view. */
+  async function showView() {
     for (const v of VIEWS) $("#view-" + v).classList.toggle("hidden", v !== S.view);
     closeFloating();
     clearErrors();
     stopInsightsPolling();
     renderSidebar();
     syncRowPanel();
-    if (S.view === "table") { if (T()) { renderFilterBar(); load(); } else renderEmptyTable(); }
+    if (S.view === "table") { if (T()) { renderFilterBar(); return load(); } renderEmptyTable(); }
     if (S.view === "visualizer") enterVisualizer();
     if (S.view === "console") renderConsole();
     if (S.view === "sql") enterSql();
@@ -1059,13 +1075,16 @@
    * `keep`: with infinite scroll, load as many rows as there are now ("more": and the next page),
    * so that you stay where you are.
    */
-  async function load({ append = false, keepCount = false, keep = false } = {}) {
+  async function load({ append = false, keepCount = false, keep = false, waitForCount = false } = {}) {
     const t = T();
     if (!t) return renderEmptyTable();
     if (!append) relCounts.clear(); // rows may have been added or removed since
     const id = ++S.reqId;
+    S.loading?.abort(); // the rows it asked for won't be shown: the server can drop that query
+    const { signal } = (S.loading = new AbortController());
     const countKey = JSON.stringify([S.table, S.filter, S.search, showsDeleted()]);
-    const reuseCount = (append || keepCount) && S.countKey === countKey;
+    if (S.counting && (S.counting.key !== countKey || S.counting.failed || !(append || keepCount))) stopCounting();
+    const reuseCount = (append || keepCount) && (S.countKey === countKey || !!S.counting);
     let appendFrom = -1;
     const page = append ? Math.floor(S.rows.length / S.size) : S.infinite ? 0 : S.page;
     // the next page starts with the last row there is, to see that nothing moved in between
@@ -1091,10 +1110,12 @@
         joins: joinKeys().length ? joinKeys() : undefined,
         withDeleted: showsDeleted() || undefined,
         count: reuseCount ? false : undefined,
+        countWithin: S.caps.lateCount && !reuseCount && !waitForCount ? 800 : undefined,
+        largeOver: largeOver(T()),
       };
-      const r = await call("query", query);
+      const r = await call("query", query, { signal });
       for (let full = r.rows.length === PAGE_MAX; full && r.rows.length < want && id === S.reqId; ) {
-        const more = (await call("query", { ...query, offset: r.rows.length, count: false })).rows;
+        const more = (await call("query", { ...query, offset: r.rows.length, count: false }, { signal })).rows;
         const have = new Set(r.rows.map(placeKey));
         r.rows.push(...more.filter((row) => !have.has(placeKey(row))));
         full = more.length === PAGE_MAX;
@@ -1120,8 +1141,17 @@
         S.countKey = countKey;
         if (!S.search && !S.filter.filters.length) noteExactRows(S.table, S.total);
       }
+      if (r.counting) countLater(countKey, query);
+      if (S.counting) {
+        // until then there is a next page if this one is full
+        const upTo = (S.infinite ? 0 : S.page * S.size) + S.rows.length;
+        const more = append ? !ended : r.rows.length >= query.pageSize;
+        if (more) S.total = upTo + 1;
+        else if (!S.rows.length && upTo) return load({ waitForCount: true }); // past the end, which only the count tells
+        else endCounting(countKey, upTo);
+      }
       if (ended) S.total = S.rows.length; // whatever was counted before
-      miscounted = reuseCount && (S.infinite ? 0 : S.page * S.size) + S.rows.length > S.total;
+      miscounted = reuseCount && !S.counting && (S.infinite ? 0 : S.page * S.size) + S.rows.length > S.total;
       if (S.loadError) { S.loadError = null; renderFilterBar(); }
       if (!S.infinite && S.page > 0 && !r.rows.length && S.total > 0) {
         S.page = Math.max(0, Math.ceil(S.total / S.size) - 1);
@@ -1131,6 +1161,7 @@
     } catch (e) {
       if (id !== S.reqId) return;
       S.countKey = null;
+      stopCounting();
       if (append) toast(e.message, true);
       else {
         // shown in place of the rows, so a failed query never reads as "no rows"
@@ -1229,20 +1260,52 @@
     $("#import-btn").classList.toggle("hidden", ro);
     $("#table-note").textContent = T().readOnly ? (T().kind === "view" ? "read-only view" : "read-only (no primary key)") : S.meta.readOnly ? "read-only" : "";
   }
+  /** Ask for the count that a page of rows didn't wait for. It goes on while other pages of the same rows are looked at. */
+  function countLater(key, query) {
+    const ctl = new AbortController();
+    S.counting = { key, abort: () => ctl.abort() };
+    call("query", { ...query, pageIndex: 0, offset: undefined, joins: undefined, sortOrder: [], countWithin: undefined, rows: false }, { signal: ctl.signal }).then(
+      (r) => { if (!ctl.signal.aborted) { endCounting(key, r.filteredRowCount); shownCount(); } },
+      () => { if (!ctl.signal.aborted) { S.counting = { key, abort() {}, failed: true }; shownCount(); } },
+    );
+  }
+  function stopCounting() {
+    S.counting?.abort();
+    S.counting = null;
+  }
+  function endCounting(key, total) {
+    stopCounting();
+    S.total = total;
+    S.countKey = key;
+    if (!S.search && !S.filter.filters.length) noteExactRows(S.table, total);
+  }
+  /** The count came after the rows: write it where they are told. */
+  function shownCount() {
+    if (S.view !== "table") return;
+    renderPager();
+    $("#grid").setAttribute("aria-rowcount", String(S.counting ? -1 : S.total + S.newRows.length + 1));
+  }
   function renderPager() {
     const pages = Math.max(1, Math.ceil(S.total / S.size));
     $("#pg-input").value = String(S.infinite ? 1 : S.page + 1);
-    $("#pg-total").textContent = S.infinite ? "1" : pages.toLocaleString();
+    $("#pg-total").textContent = S.infinite ? "1" : S.counting ? "…" : pages.toLocaleString();
     const inf = S.infinite;
     $("#pg-first").disabled = inf || S.page <= 0;
     $("#pg-prev").disabled = inf || S.page <= 0;
     $("#pg-next").disabled = inf || S.page >= pages - 1;
-    $("#pg-last").disabled = inf || S.page >= pages - 1;
+    $("#pg-last").disabled = inf || S.page >= pages - 1 || !!S.counting;
     $("#pg-input").disabled = inf;
     $("#pg-size-label").replaceChildren(String(S.size), el("span", { class: "pg-size-words", text: " rows per page" }));
     $("#infinite").checked = inf;
     const shown = S.rows.length;
     syncDeletedButton();
+    if (S.counting && shown) {
+      const first = inf ? 1 : S.page * S.size + 1;
+      $("#row-count").textContent = `${inf ? shown.toLocaleString() : `${first.toLocaleString()}–${(first + shown - 1).toLocaleString()}`} of ${S.counting.failed ? "many" : "…"} rows`;
+      $("#row-count").title = S.counting.failed ? "They couldn't be counted" : "The database is still counting the rows";
+      return;
+    }
+    $("#row-count").title = "";
     $("#row-count").textContent = S.total === 1 && shown === 1 ? "1 row" : S.total ? (inf ? `${shown.toLocaleString()} of ${S.total.toLocaleString()} rows` : `${(S.page * S.size + 1).toLocaleString()}–${(S.page * S.size + shown).toLocaleString()} of ${S.total.toLocaleString()} rows`) : "";
   }
 
@@ -1339,7 +1402,7 @@
     grid.setAttribute("role", "grid");
     grid.setAttribute("aria-multiselectable", "true");
     grid.setAttribute("aria-label", T() ? titleOf(T()) : "Rows");
-    grid.setAttribute("aria-rowcount", String(S.total >= 0 ? S.total + S.newRows.length + 1 : -1));
+    grid.setAttribute("aria-rowcount", String(S.total >= 0 && !S.counting ? S.total + S.newRows.length + 1 : -1));
     grid.setAttribute("aria-colcount", String(cols.length + 1));
     syncHeadCheck();
     renderWindow(...visibleRange(view), true);
@@ -1548,7 +1611,7 @@
       body.firstChild,
       el("dl", { class: "cs-facts" }, facts.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v, title: v })])),
       r.top.length ? el("div", { class: "cs-head", text: r.distinct > r.top.length ? `Top ${r.top.length} of ${r.distinct.toLocaleString()} values` : "Values" }) : null,
-      r.top.length ? el("ul", { class: "cs-list" }, topRows) : el("p", { class: "note", text: r.distinct === null ? "Values of this type aren't grouped." : "No values." }),
+      r.top.length ? el("ul", { class: "cs-list" }, topRows) : el("p", { class: "note", text: r.partial ? "The table is large: finding its distinct and most common values took too long. A filter helps." : r.distinct === null ? "Values of this type aren't grouped." : "No values." }),
       r.nulls ? el("button", { class: "btn cs-nulls", onclick: () => filterOn("is null") }, `Only the ${plural(r.nulls, "null row")}`) : null,
     ].filter(Boolean));
     pop.querySelector(".cs-top.pick")?.focus();
@@ -1858,8 +1921,8 @@
     }
     if (items.length) items.push(el("div", { class: "m-sep" }));
     const copy = (text, what) => copyText(text).then(() => toast(`Copied ${what}`), () => toast("Clipboard is not available here", true));
-    items.push(item("copy", "Copy value", () => copy(asText(v, c), "value"), { "data-act": "copy-value", disabled: v === undefined }));
-    if (selectionRange()) items.push(item("copy", "Copy selected cells", () => { const t = rangeAsTsv(); if (t !== null) copy(t, "cells"); }));
+    items.push(item("copy", "Copy value", () => wholeCells([[dr.data, c.name]], () => copy(asText(cellValue(dr, c.name), c), "value")), { "data-act": "copy-value", disabled: v === undefined }));
+    if (selectionRange()) items.push(item("copy", "Copy selected cells", () => wholeCells(rangeCells(), () => { const t = rangeAsTsv(); if (t !== null) copy(t, "cells"); })));
     items.push(item("copy", "Copy row as JSON", () => copyPreviewed(dr)));
     if (cellEditable(dr, gc)) {
       items.push(el("div", { class: "m-sep" }));
@@ -1978,7 +2041,7 @@
     $(`#grid tbody tr[data-r="${r}"]`)?.classList.add("previewed");
 
     const at = S.newRows.length ? r - S.newRows.length : r;
-    const where = dr.kind === "new" ? "New row, not saved yet" : `Row ${((S.infinite ? 0 : S.page * S.size) + at + 1).toLocaleString()} of ${S.total.toLocaleString()}${isSoftDeleted(dr) ? " · soft-deleted" : ""}`;
+    const where = dr.kind === "new" ? "New row, not saved yet" : `Row ${((S.infinite ? 0 : S.page * S.size) + at + 1).toLocaleString()}${S.counting ? "" : ` of ${S.total.toLocaleString()}`}${isSoftDeleted(dr) ? " · soft-deleted" : ""}`;
     // buttons keep the focus when the panel is redrawn for the next row
     const held = document.activeElement && document.activeElement.closest("#rp-head") ? document.activeElement.getAttribute("aria-label") : null;
     $("#rp-head").replaceChildren(
@@ -2040,10 +2103,11 @@
   function renderTableInfo() {
     const t = T();
     // the grid redraws the panel on every focus move: rebuild only when what it shows changed
-    const key = `${t.id}|${S.total}`;
+    const count = S.counting ? 0 : S.total;
+    const key = `${t.id}|${count}`;
     if (panel.info === key) return;
     panel.info = key;
-    const d = tableDetails(t, (id) => openTable(id), [S.total ? plural(S.total, "row") : null]);
+    const d = tableDetails(t, (id) => openTable(id), [count ? plural(count, "row") : null]);
     $("#rp-head").replaceChildren(
       el("div", { class: "rp-title" }, el("h2", { class: "rp-name", text: titleOf(t) }), el("span", { class: "muted small", text: d.subtitle })),
       el("button", { class: "icon-btn sm", title: "Preview rows instead", "aria-label": "Preview rows", onclick: () => togglePanelMode("row") }, ico("panel")),
@@ -2095,11 +2159,21 @@
     img.addEventListener("load", () => { label.textContent = `<binary ${size}, ${kind.toUpperCase()} ${img.naturalWidth}×${img.naturalHeight}>`; }, { once: true });
     return el("span", { class: "v rp-binary" }, img, label, save);
   }
+  /** A file that isn't loaded yet: one of up to 5 MB comes by itself if the row stays in view, a larger one when asked. */
+  function largeValue(dr, c, v) {
+    const load = () => wholeCells([[dr.data, c.name]], () => box.isConnected && box.replaceWith(panelValue(dr, { col: c }, cellValue(dr, c.name))));
+    const size = v.$studioLarge;
+    const box = el("span", { class: "v rp-binary" }, format(c, v),
+      size > 5e6 ? el("button", { type: "button", class: "btn sm rp-download", onclick: (e) => { e.stopPropagation(); e.currentTarget.disabled = true; load(); } }, ico("download"), `Load ${mega(size)}`) : null);
+    if (size <= 5e6) setTimeout(() => box.isConnected && load(), 300);
+    return box;
+  }
   /** A value in full: text keeps its line breaks, JSON is indented, timestamps also show UTC. */
   function panelValue(dr, gc, v) {
     const c = gc.col;
     const note = (text) => el("span", { class: "v null", text });
     if (dr.kind === "new" && !(c.name in dr.data)) return note(gc.joined ? "(after saving)" : unsetText(c));
+    if (isLarge(v)) return largeValue(dr, c, v);
     if (isBinary(v)) return binaryValue(c, v.$binary, format(c, v));
     if (masked(c, v)) return maskNote();
     if (v === "") return note("(empty string)");
@@ -2111,13 +2185,22 @@
       return el("span", { class: "v" }, highlight(v), el("span", { class: "null rp-utc", title: "The time in the ObjectId: when it was made", text: `made ${localStamp(made)} (${made.toISOString()})` }));
     }
     const isJson = v !== null && v !== undefined && !isBinary(v) && (typeof v === "object" || c.group === "json");
-    if (isJson) return el("pre", { class: "v json" }, highlight(typeof v === "string" ? prettyJson(v) : JSON.stringify(v, null, 2)));
+    if (isJson) return longText(el("pre", { class: "v json" }), typeof v === "string" ? prettyJson(v) : JSON.stringify(v, null, 2));
     if (c.fk && dr.kind === "row" && v !== null && v !== undefined) {
       const line = el("span", { class: "null rp-utc rp-fk" });
       fkLabel(c, v, dr).then((label) => { if (label) line.textContent = `→ ${label}`; });
       return el("span", { class: "v" }, format(c, v), line);
     }
-    return el("span", { class: "v" }, format(c, v));
+    if (typeof v === "string" && v.length > PANEL_TEXT) return longText(el("span", { class: "v" }), v);
+    return el("span", { class: "v" }, format(c, v, Infinity));
+  }
+  const PANEL_TEXT = 50_000;
+  /** `text` in `box`; of a very long one the start, and a button for the rest. */
+  function longText(box, text) {
+    if (text.length <= PANEL_TEXT) { box.append(...[highlight(text)].flat()); return box; }
+    const all = el("button", { type: "button", class: "btn sm rp-all", onclick: (e) => { e.stopPropagation(); box.replaceChildren(...[highlight(text)].flat()); } }, `Show all ${text.length.toLocaleString()} characters`);
+    box.append(...[highlight(clip(text, PANEL_TEXT))].flat(), all);
+    return box;
   }
   const panelFieldEl = (key) => $(`#rp-body .rp-field[data-col="${CSS.escape(key)}"] .rp-edit`);
   function editPanelField(key) {
@@ -2157,6 +2240,7 @@
     body.addEventListener("scroll", followAnchor);
   }
   function copyPreviewed(dr) {
+    if (cellsOf([dr.data]).some(([row, k]) => isLarge(row[k]))) return wholeCells(cellsOf([dr.data]), () => copyPreviewed(dr));
     const row = Object.fromEntries(allGridColumns().filter((gc) => gc.col).map((gc) => [gc.key, cellValue(dr, gc.key)]).filter(([, v]) => v !== undefined));
     copyText(JSON.stringify(row, null, 2)).then(() => toast("Copied row as JSON"), () => toast("Clipboard is not available here", true));
   }
@@ -2354,6 +2438,34 @@
     } else position(node, anchor);
   }
 
+  /**
+   * Files of more than 100 KB come without their content, so that a page of them opens at once. Whatever needs it goes
+   * through here: `then` runs at once if all of `cells` ([row, column name]…) are whole, and otherwise once they are.
+   */
+  function wholeCells(cells, then) {
+    const missing = new Map();
+    for (const [row, key] of cells) if (row && isLarge(row[key])) missing.set(row, [...(missing.get(row) || []), key]);
+    if (!missing.size) return then();
+    const table = S.table;
+    const bytes = [...missing].reduce((n, [row, keys]) => n + keys.reduce((m, k) => m + row[k].$studioLarge, 0), 0);
+    if (bytes > LARGE_MAX) { toast(`These files have ${mega(bytes)} together, too much to load at once`, true); return; }
+    if (bytes > 2e6) toast(`Loading ${mega(bytes)}…`);
+    return loadCells(missing).then(() => { if (S.table === table) return then(); }, (e) => toast(e.message, true));
+  }
+  /** Without a key they couldn't be asked for later. */
+  const largeOver = (t) => (t.primaryKeys.length ? 100_000 : undefined);
+  const LARGE_MAX = 100e6;
+  const mega = (bytes) => `${(bytes / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 })} MB`;
+  async function loadCells(missing) {
+    for (const [row, keys] of missing) {
+      const { rows: [now] } = await call("query", { table: S.table, pageIndex: 0, pageSize: 1, filter: eqFilter(T().primaryKeys.map((k) => [k, row[k]])), withDeleted: true, count: false }, { quiet: true });
+      if (!now) throw new Error("This row is no longer in the table");
+      for (const k of keys) row[k] = now[k];
+    }
+  }
+  /** Loaded cells of all columns of these rows, for wholeCells(). */
+  const cellsOf = (rows) => rows.flatMap((row) => Object.keys(row || {}).map((k) => [row, k]));
+  const rangeCells = () => { const out = []; forEachCellInSelection((d, g) => out.push([d.data, g.col.name])); return out; };
   function setCell(dr, key, value) {
     // the rows may have been loaded again, or the draft saved, since the editor was opened
     const draft = dr.kind === "new" && !savedDrafts.has(dr.data);
@@ -2454,7 +2566,9 @@
    * `refocus` puts the keyboard back where editing started, `onTab` moves on to the next value.
    */
   /** `onCommit(value)` replaces staging the value on `dr` (the bulk edit stages it on every selected row). */
-  function editValue(dr, gc, anchor, { initialText, width, refocus, onTab, onCommit }) {
+  function editValue(dr, gc, anchor, options) {
+    if (isLarge(cellValue(dr, gc.col.name))) return wholeCells([[dr.data, gc.col.name]], () => { if (anchor.isConnected) editValue(dr, gc, anchor, options); });
+    const { initialText, width, refocus, onTab, onCommit } = options;
     const c = gc.col;
     const current = cellValue(dr, c.name);
     const pop = $("#popover");
@@ -2826,10 +2940,16 @@
     }
     return lines.join("\n");
   }
+  const rowsAsTsv = (objs) => objs.map((o) => dataColumns().map((c) => tsvCell(o[c.name])).join("\t")).join("\n");
   function onCopy(e) {
     if (S.view !== "table" || document.activeElement !== $("#grid-wrap")) return;
     const ticked = S.selected.size && !selectionRange() && (!S.focus || S.focus === S.tickedAt) ? selectedRowObjects() : [];
-    const text = ticked.length ? ticked.map((o) => dataColumns().map((c) => tsvCell(o[c.name])).join("\t")).join("\n") : rangeAsTsv();
+    const cells = ticked.length ? cellsOf([...S.selected].map((ri) => S.rows[ri])) : rangeCells();
+    if (cells.some(([row, k]) => isLarge(row[k]))) {
+      e.preventDefault();
+      return wholeCells(cells, () => copyText(ticked.length ? rowsAsTsv(selectedRowObjects()) : rangeAsTsv()).then(() => toast("Copied"), () => toast("Clipboard is not available here", true)));
+    }
+    const text = ticked.length ? rowsAsTsv(ticked) : rangeAsTsv();
     if (text === null) return;
     e.preventDefault();
     e.clipboardData.setData("text/plain", text);
@@ -2842,6 +2962,8 @@
     if (!range || range.r2 === range.r1) { toast("Select the value and the cells below it (Shift+↓), then fill down"); return; }
     const rows = displayRows();
     const cols = gridColumns();
+    const above = cols.slice(range.c1, range.c2 + 1).filter((g) => g.col && rows[range.r1]).map((g) => [rows[range.r1].data, g.col.name]);
+    if (above.some(([row, k]) => isLarge(row[k]))) return wholeCells(above, fillDown);
     let n = 0;
     for (let c = range.c1; c <= range.c2; c++) {
       const gc = cols[c];
@@ -2929,6 +3051,8 @@
   }
   function copyAs(format) {
     if (format === "sql") return copyAsSql();
+    const cells = cellsOf([...S.selected].map((ri) => S.rows[ri]));
+    if (cells.some(([row, k]) => isLarge(row[k]))) { closeFloating(); return wholeCells(cells, () => copyAs(format)); }
     const objs = selectedRowObjects();
     const cols = dataColumns().map((c) => c.name);
     let text;
@@ -2963,7 +3087,7 @@
       hint: gc.col.dbType || gc.col.type,
       icon: gc.col.fk ? "link" : "db",
       onSelect: () => {
-        const values = new Set(rows.map((ri) => asText(cellValue({ kind: "row", ri, data: S.rows[ri] }, gc.col.name), gc.col)));
+        const values = new Set(rows.map((ri) => { const v = cellValue({ kind: "row", ri, data: S.rows[ri] }, gc.col.name); return isLarge(v) ? ri : asText(v, gc.col); }));
         // one shared value is the starting point; mixed values start from the first row's
         editValue(sample, gc, btn, {
           width: 320,
@@ -2986,6 +3110,8 @@
     const t = T();
     const [a, b] = [...S.selected].sort((x, y) => x - y);
     if (b === undefined) return;
+    const cells = cellsOf([S.rows[a], S.rows[b]]);
+    if (cells.some(([row, k]) => isLarge(row[k]))) return wholeCells(cells, () => openCompare(onlyDiff));
     const pop = $("#popover");
     const cols = dataColumns();
     const val = (ri, c) => cellValue({ kind: "row", ri, data: S.rows[ri] }, c.name);
@@ -3014,6 +3140,8 @@
     if (isReadOnly() || !S.selected.size) return;
     const skip = (c) => c.isPrimary || c.isGenerated || c.isManaged || c.isInsertable === false;
     const cols = T().columns.filter((c) => !skip(c));
+    const cells = [...S.selected].flatMap((ri) => cols.map((c) => [S.rows[ri], c.name]));
+    if (cells.some(([row, k]) => isLarge(row[k]))) return wholeCells(cells, duplicateSelected);
     const drafts = [...S.selected].sort((a, b) => a - b).map((ri) => {
       const dr = { kind: "row", ri, data: S.rows[ri] };
       const out = {};
@@ -3467,7 +3595,8 @@
   const visibleDataColumns = () => gridColumns().filter((g) => g.col).map((g) => g.col.name);
   function openExportMenu() {
     const m = $("#menu");
-    const what = S.filter.filters.length || S.search ? `${plural(S.total, "matching row")}` : `all ${plural(S.total, "row")}`;
+    const some = S.filter.filters.length || S.search;
+    const what = S.counting ? (some ? "the matching rows" : "all rows") : some ? plural(S.total, "matching row") : `all ${plural(S.total, "row")}`;
     const shown = visibleDataColumns().length;
     const hidden = dataColumns().length - shown;
     // offered only while columns are hidden; the choice is remembered
@@ -4217,7 +4346,7 @@
         row: Object.fromEntries(t.primaryKeys.map((k) => [k, before.get(ri)[k]])),
         changes,
         // JSON by its text, so that every digit counts
-        original: Object.fromEntries(Object.keys(changes).map((k) => { const v = before.get(ri)[k]; return [k, (json.has(k) && typeof v === "string" ? { $json: v } : v) ?? null]; })),
+        original: Object.fromEntries(Object.keys(changes).map((k) => { const v = before.get(ri)[k]; return [k, (json.has(k) && typeof v === "string" ? { $json: v } : isHeavy(v) ? { $studioLarge: binarySize(v.$binary) } : v) ?? null]; })),
       }));
       for (const [ri, changes] of sent.edits) {
         const old = before.get(ri);
@@ -4225,9 +4354,10 @@
           row: Object.fromEntries(t.primaryKeys.map((k) => [k, k in changes ? changes[k] : old[k]])),
           changes: Object.fromEntries(Object.keys(changes).map((k) => [k, old[k] ?? null])),
         });
+        if (Object.keys(changes).some((k) => isLarge(old[k]) || isHeavy(old[k]))) undoable = false; // its content was never here, or is more than a request takes
       }
       // new rows and edits go together: if one of them can't be saved, none is, and all stay staged
-      const request = { table: t.id, rows, updates };
+      const request = { table: t.id, rows, updates, largeOver: largeOver(t) };
       let r;
       while (!r) {
         try {
@@ -4304,7 +4434,7 @@
     $("#toast").querySelectorAll(".toast.with-action").forEach((x) => x.remove());
     try {
       // all of it in one transaction; changes made since the save are not undone with it, unless you say so
-      const request = { table: u.table, updates: u.revert, deletes: u.inserted, asLoaded: true };
+      const request = { table: u.table, updates: u.revert, deletes: u.inserted, asLoaded: true, largeOver: largeOver(T()) };
       for (let done = false; !done; ) {
         try {
           await call("save", request);
@@ -5247,9 +5377,10 @@
           tags.map((x) => el("span", { class: "ep-tag", text: x }))),
         detail ? el("code", { class: "ep-meta", text: detail, title: detail }) : null,
         note ? el("span", { class: "ep-meta", text: note, title: note }) : null);
+      const age = (n) => { const [unit, name] = [[86400, "day"], [3600, "hour"], [60, "minute"]].find(([x]) => n && n % x === 0) ?? [1, "second"]; return plural(n / unit, name); };
       const idx = [];
       if (s.primaryKey.length) idx.push(li("Primary key", s.primaryKey.join(", "), ["primary"]));
-      for (const i of s.indexes) idx.push(li(i.name || "(unnamed)", i.columns.join(", ") + (i.include ? ` include (${i.include.join(", ")})` : ""), [i.unique ? "unique" : null, i.kind].filter(Boolean), i.where ? `where ${i.where}` : null));
+      for (const i of s.indexes) idx.push(li(i.name || "(unnamed)", i.columns.join(", ") + (i.include ? ` include (${i.include.join(", ")})` : ""), [i.unique ? "unique" : null, i.kind].filter(Boolean), [i.where ? `where ${i.where}` : null, i.expireAfterSeconds === undefined ? null : `removes documents ${age(i.expireAfterSeconds)} after that time`].filter(Boolean).join("; ") || null));
       const cons = [
         ...s.uniques.map((u) => li(u.name || "(unnamed)", u.columns.join(", "), ["unique"])),
         ...s.checks.map((c) => li(c.name || "(unnamed)", c.expression, ["check"])),
@@ -5880,6 +6011,19 @@
     while (to > from && /\s/.test(text[to - 1])) to--;
     return { from, to };
   }
+  /** Show the Stop button while something runs that is named `runId`, until `over()`. */
+  function offerStop() {
+    const runId = uid(), stop = $("#sql-stop");
+    // most are done before a button could be clicked
+    const slow = S.caps.sqlStop ? setTimeout(() => stop.classList.remove("hidden"), 400) : null;
+    stop.disabled = false;
+    stop.onclick = async () => {
+      stop.disabled = true;
+      $("#sql-status").textContent = "Stopping…";
+      await call("raw-cancel", { runId }).catch(() => undefined);
+    };
+    return { runId, over: () => { clearTimeout(slow); stop.classList.add("hidden"); } };
+  }
   async function runSql({ atCursor = false, params = null } = {}) {
     if (!editor) return; // still loading
     if ($("#sql-run").disabled) return toast("Still running"); // Ctrl+Enter again would run it again
@@ -5907,8 +6051,9 @@
     $("#sql-results").classList.add("hidden");
     $("#sql-plan").classList.add("hidden");
     $("#sql-grid").classList.remove("hidden");
+    const { runId, over } = offerStop();
     try {
-      const r = await call("raw", params ? { sql, params } : { sql });
+      const r = await call("raw", { sql, runId, ...(params ? { params } : {}) });
       const remember = () => {
         const h = store.get(historyKey(), []).filter((q) => q !== sql);
         h.unshift(sql);
@@ -5926,7 +6071,7 @@
       lastCols = r.columns || null;
       sqlSort = null;
       renderSqlGrid();
-      $("#sql-status").textContent = `${r.rows.length ? plural(r.rows.length, "row") + (r.rows.length > 5000 ? " (showing 5,000)" : "") : "Done" + (r.rowCount ? ` · ${r.rowCount} affected` : "")} · ${r.durationMs} ms${scope}${params ? ` · ${plural(Object.keys(params).length, "parameter")}` : ""}`;
+      $("#sql-status").textContent = `${r.rows.length ? rowsOf(r) + (r.rows.length > 5000 ? " (showing 5,000)" : "") : "Done" + (r.rowCount ? ` · ${r.rowCount} affected` : "")} · ${r.durationMs} ms${scope}${params ? ` · ${plural(Object.keys(params).length, "parameter")}` : ""}`;
       $("#sql-export").disabled = !r.rows.length;
       $("#sql-export").title = r.rows.length ? "" : "The last statement returned no rows";
       const empty = $("#sql-empty");
@@ -5947,8 +6092,10 @@
       const empty = $("#sql-empty");
       empty.classList.remove("hidden");
       empty.classList.add("error");
-      empty.replaceChildren(el("div", { class: "err-title" }, ico("err"), isMongo() ? "The command failed" : "The query failed"), el("pre", { class: "err-msg", text: e.message }));
+      if (e.message === "Stopped") empty.replaceChildren("Stopped. The statement didn't finish.");
+      else empty.replaceChildren(el("div", { class: "err-title" }, ico("err"), isMongo() ? "The command failed" : "The query failed"), el("pre", { class: "err-msg", text: e.message }));
     } finally {
+      over();
       $("#sql-run").disabled = false;
     }
   }
@@ -6094,7 +6241,7 @@
     $("#sql-empty").classList.add("hidden");
     box.replaceChildren(...r.results.map((x, i) => {
       const cols = columnsOf(x.rows, x.columns);
-      const count = x.error ? "failed" : x.rows.length ? plural(x.rows.length, "row") + (x.rows.length > shown ? ` (showing ${shown.toLocaleString()})` : "") : x.rowCount ? `${plural(x.rowCount, "row")} affected` : "done";
+      const count = x.error ? "failed" : x.rows.length ? rowsOf(x) + (x.rows.length > shown ? ` (showing ${shown.toLocaleString()})` : "") : x.rowCount ? `${plural(x.rowCount, "row")} affected` : "done";
       return el("section", { class: "sql-result-item" + (x.error ? " failed" : "") },
         el("div", { class: "sql-plan-head" },
           el("span", { class: "muted", text: `${i + 1}.` }),
@@ -6103,7 +6250,7 @@
         x.error ? el("pre", { class: "err-msg", text: x.error }) : null,
         cols.length ? el("div", { class: "sql-plan-rows" }, el("table", { class: "plain-grid" },
           el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c })))),
-          el("tbody", {}, x.rows.slice(0, shown).map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c])))))))) : null);
+          el("tbody", {}, x.rows.slice(0, shown).map((row) => el("tr", {}, cols.map((c) => el("td", { title: clip(asText(row[c]), 400) }, format(null, row[c])))))))) : null);
     }));
     box.classList.remove("hidden");
     const failedAt = r.results.findIndex((x) => x.error);
@@ -6123,8 +6270,9 @@
     buttons.forEach((b) => (b.disabled = true));
     $("#sql-status").textContent = analyze ? "Analyzing…" : "Explaining…";
     const box = $("#sql-plan");
+    const { runId, over } = analyze ? offerStop() : {}; // a plan alone takes no time
     try {
-      const { plans } = await call("sql-explain", { sql, analyze });
+      const { plans } = await call("sql-explain", { sql, analyze, runId });
       lastResult = null;
       $("#sql-export").disabled = true;
       $("#sql-export").title = "Explain has no rows to export";
@@ -6141,7 +6289,7 @@
           const cols = [...new Set(p.rows.flatMap((x) => Object.keys(x)))];
           return el("div", { class: "sql-plan-rows" }, el("table", { class: "plain-grid sql-plan-table" },
             el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c })))),
-            el("tbody", {}, p.rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c]))))))));
+            el("tbody", {}, p.rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: clip(asText(row[c]), 400) }, format(null, row[c]))))))));
         })() : null)));
       box.classList.remove("hidden");
       const failed = plans.filter((p) => p.error).length;
@@ -6155,6 +6303,7 @@
       empty.classList.add("error");
       empty.replaceChildren(el("div", { class: "err-title" }, ico("err"), "Explain failed"), el("pre", { class: "err-msg", text: e.message }));
     } finally {
+      over?.();
       buttons.forEach((b) => (b.disabled = false));
     }
   }
@@ -6189,7 +6338,7 @@
           onclick: () => sortSqlBy(c), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); sortSqlBy(c); } } },
           el("span", { text: c }), dir ? ico(dir === "asc" ? "up" : "down", "sorted") : null);
       }))),
-      el("tbody", {}, rows.slice(0, 5000).map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c])))))));
+      el("tbody", {}, rows.slice(0, 5000).map((row) => el("tr", {}, cols.map((c) => el("td", { title: clip(asText(row[c]), 400) }, format(null, row[c])))))));
   }
   function sortSqlBy(col) {
     const dir = !sqlSort || sqlSort.col !== col ? "asc" : sqlSort.dir === "asc" ? "desc" : null;
@@ -6608,7 +6757,7 @@
       const cols = [...new Set(rows.flatMap((x) => Object.keys(x)))];
       return el("div", { class: "ob-result" }, el("table", { class: "plain-grid" },
         el("thead", {}, el("tr", {}, cols.map((c) => el("th", { text: c || "(no name)" })))),
-        el("tbody", {}, rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: asText(row[c]) }, format(null, row[c]))))))));
+        el("tbody", {}, rows.map((row) => el("tr", {}, cols.map((c) => el("td", { title: clip(asText(row[c]), 400) }, format(null, row[c]))))))));
     };
     const count = (set, i) => r.truncated?.[i] ? `first ${plural(set.length, "row")} (more not shown)` : plural(set.length, "row");
     const summary = [r.rolledBack ? "Done, then rolled back" : "Done", r.sets.length === 1 ? count(r.sets[0], 0) : null, r.affected ? `${plural(r.affected, "row")} ${r.rolledBack ? "changed" : "affected"}` : null, `${r.durationMs} ms`];
@@ -7072,7 +7221,7 @@
     $("#refresh-btn").onclick = () => T() && confirmDiscard() && (resetPending(), load());
     $("#auto-refresh-btn").onclick = openAutoRefreshMenu;
 
-    const goPage = (p) => { if (!confirmDiscard()) return; const pages = Math.max(1, Math.ceil(S.total / S.size)); S.page = Math.min(pages - 1, Math.max(0, p)); resetPending(); writeHash(); load({ keepCount: true }); };
+    const goPage = (p) => { if (!confirmDiscard()) return; const pages = S.counting ? Infinity : Math.max(1, Math.ceil(S.total / S.size)); S.page = Math.min(pages - 1, Math.max(0, p)); resetPending(); writeHash(); load({ keepCount: true }); };
     $("#pg-first").onclick = () => goPage(0);
     $("#pg-prev").onclick = () => goPage(S.page - 1);
     $("#pg-next").onclick = () => goPage(S.page + 1);
@@ -7174,10 +7323,11 @@
     pillsFromFilter();
     syncSearchUi();
     writeHash();
-    showView();
-    // surface schema drift on the Visualizer button without opening it
-    if (S.caps.schemaDiff !== false) loadDrift(false).catch(() => undefined);
+    const shown = showView();
     loadRowSizes();
+    // Surface schema drift on the Visualizer button without opening it. After the rows: for hundreds of entities
+    // TypeORM compares for seconds, in which this process answers nothing else.
+    shown.catch(() => undefined).then(() => { if (S.view !== "visualizer" && S.caps.schemaDiff !== false) return loadDrift(false); }).catch(() => undefined);
   }
 
   boot();
