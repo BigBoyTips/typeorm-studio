@@ -236,6 +236,12 @@ interface ColumnRef {
  * generated alias (`j0`, `j1`, …), whether a displayed column, a filter or a sort
  * order asked for it. Every name is checked against entity metadata.
  */
+/** Whether anything in the database links the two: not where neither side has a @JoinTable or @JoinColumn, which TypeORM lets pass. */
+function joined(r: RelationMetadata): boolean {
+  const owner = r.isOwning ? r : r.inverseRelation;
+  return r.isManyToMany ? !!owner?.junctionEntityMetadata : !!owner?.joinColumns.length;
+}
+
 /** A column in SQL. One of @VirtualColumn isn't in the table: the entity has a query for its value. */
 function columnRef(c: ColumnMetadata, alias: string, esc: (name: string) => string): string {
   return c.isVirtualProperty && c.query ? `(${c.query(esc(alias))})` : `${esc(alias)}.${esc(c.databaseName)}`;
@@ -591,7 +597,7 @@ export class TypeormStudioAdapter {
       comment: m.comment || null,
       primaryKeys: m.primaryColumns.map((c) => c.databaseName),
       columns: m.columns.map((c) => (c === m.discriminatorColumn ? this.describeTypeColumn(m, c) : this.describeColumn(c))),
-      relations: m.relations.map((r) => this.describeRelation(r)),
+      relations: m.relations.filter(joined).map((r) => this.describeRelation(r)),
     };
   }
 

@@ -576,6 +576,8 @@ All notable changes to this project are listed here. The format follows
   0000-00-00 on MySQL. The Run button stayed disabled.
 - **Tables whose entity has a `@VirtualColumn` can be opened.** Studio looked for the column in the table and showed only an
   error. It now runs the column's query as TypeORM does: the value can be filtered, sorted, exported and joined, not edited.
+- **A many-to-many relation without a `@JoinTable` on either side** kept Studio from loading any table. Such a relation,
+  which TypeORM accepts and has no table for, is now left out, and so is a one-to-one without a `@JoinColumn`.
 
 ## [2.2.2] - 2026-12-20
 

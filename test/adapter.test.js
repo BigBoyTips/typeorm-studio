@@ -4256,3 +4256,26 @@ test("a @VirtualColumn, which the entity has a query for, is shown, filtered, so
     await own.destroy();
   }
 });
+
+test("relations that neither side joins are left out, and don't keep Studio from loading", async () => {
+  const many = (target, inverseSide) => ({ type: "many-to-many", target, inverseSide }), one = (target, inverseSide) => ({ type: "one-to-one", target, inverseSide });
+  const id = { id: { type: Number, primary: true } };
+  const own = await new DataSource({
+    ...CONNECTIONS[DB],
+    entities: [
+      new EntitySchema({ name: "StudioWriter", tableName: "studio_writer", columns: id, relations: { books: many("StudioTome", "writers"), prizes: many("StudioTome"), desk: one("StudioTome", "owner"), chair: one("StudioTome") } }),
+      new EntitySchema({ name: "StudioTome", tableName: "studio_tome", columns: id, relations: { writers: many("StudioWriter", "books"), owner: one("StudioWriter", "desk"), editor: { type: "many-to-one", target: "StudioWriter", nullable: true } } }),
+    ],
+    synchronize: true,
+  }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const r = await run({ procedure: "introspect" });
+    assert.equal(r.ok, true, r.error?.message);
+    assert.deepEqual(r.result.tables.map((t) => [t.id, t.relations.map((x) => x.name)]).sort(), [["StudioTome", ["editor"]], ["StudioWriter", []]]);
+    assert.equal((await run({ procedure: "insert", table: "StudioWriter", rows: [{ id: 1 }] })).ok, true);
+  } finally {
+    for (const t of ["studio_tome", "studio_writer"]) await own.query(`DROP TABLE ${own.driver.escape(t)}`);
+    await own.destroy();
+  }
+});
