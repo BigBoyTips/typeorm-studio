@@ -5676,3 +5676,64 @@ test("rows that are large: as many as fit are kept, in scripts and exports, and 
     await own.destroy();
   }
 });
+
+test("files come as their size when asked to, and are never saved as that", async () => {
+  const type = { postgres: "bytea", mysql: "longblob", mariadb: "longblob", mssql: "varbinary", sqlite: "blob", sqljs: "blob" }[DB];
+  const entity = new EntitySchema({
+    name: "StudioFile", tableName: "studio_file",
+    columns: { id: { type: Number, primary: true }, name: { type: String, length: 50 }, data: { type, nullable: true, ...(DB === "mssql" ? { length: "MAX" } : {}) } },
+    relations: { folder: { type: "many-to-one", target: "StudioFolder", joinColumn: { name: "folder_id" }, nullable: true } },
+  });
+  const folder = new EntitySchema({ name: "StudioFolder", tableName: "studio_folder", columns: { id: { type: Number, primary: true }, name: { type: String, length: 50 } } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [entity, folder] }).initialize();
+  const drop = ["DROP TABLE IF EXISTS studio_file", "DROP TABLE IF EXISTS studio_folder"];
+  const big = Buffer.alloc(3000, 7), small = Buffer.from([1, 2, 3]);
+  try {
+    for (const q of [...drop, "CREATE TABLE studio_folder (id int PRIMARY KEY, name varchar(50))", `CREATE TABLE studio_file (id int PRIMARY KEY, name varchar(50), data ${DB === "mssql" ? "varbinary(max)" : type}, folder_id int)`]) await own.query(q);
+    await own.getRepository("StudioFolder").insert({ id: 1, name: "docs" });
+    await own.getRepository("StudioFile").insert([{ id: 1, name: "a", data: big, folder: { id: 1 } }, { id: 2, name: "b", data: small }, { id: 3, name: "c", data: null }]);
+    const run = createStudioDispatcher(own);
+    const ask = async (req) => {
+      const r = await run(req);
+      assert.ok(r.ok, r.error?.message);
+      return JSON.parse(JSON.stringify(r.result, require("../dist/adapter").jsonReplacer));
+    };
+    const page = { procedure: "query", table: "StudioFile", pageIndex: 0, pageSize: 10 };
+    const data = (r) => r.rows.map((x) => x.data);
+    const whole = [{ $binary: big.toString("base64") }, { $binary: "AQID" }, null];
+    assert.deepEqual(data(await ask(page)), whole, "all of it, unless asked otherwise");
+    const cut = [{ $studioLarge: 3000 }, whole[1], null];
+    for (const more of [{}, { joins: ["folder.name"] }, { search: "a", filter: g([f("id", "<", 9)]) }, { sortOrder: [{ column: "name", direction: "asc" }] }]) {
+      const got = await ask({ ...page, ...more, largeOver: 1000 });
+      assert.deepEqual(data(got)[0], cut[0], JSON.stringify(more));
+      assert.deepEqual(Object.keys(got.rows[0]).filter((k) => /studio/i.test(k)), []);
+    }
+    assert.deepEqual(data(await ask({ ...page, largeOver: 1000 })), cut);
+
+    const stored = async () => (await own.getRepository("StudioFile").findOneBy({ id: 1 })).data;
+    for (const req of [
+      { procedure: "update", table: "StudioFile", updates: [{ row: { id: 1 }, changes: { data: cut[0] } }] },
+      { procedure: "insert", table: "StudioFile", rows: [{ id: 4, name: "d", data: cut[0] }] },
+    ]) {
+      const r = await run(req);
+      assert.match(r.error?.message ?? "", /^Nothing was saved: the content of data wasn't loaded/);
+    }
+    assert.ok(big.equals(Buffer.from(await stored())));
+    // a save answers with the size as well, and what was inserted can be taken back by it
+    const added = await ask({ procedure: "save", table: "StudioFile", largeOver: 1000, rows: [{ id: 5, name: "e", data: { $binary: big.toString("base64") } }], updates: [{ row: { id: 1 }, changes: { name: "z" } }] });
+    assert.deepEqual([added.inserted[0].data, added.updated[0].data, added.updated[0].name], [cut[0], cut[0], "z"]);
+    const undo = (size) => run({ procedure: "save", table: "StudioFile", deletes: [{ ...added.inserted[0], data: { $studioLarge: size } }], asLoaded: true });
+    assert.equal((await undo(2999)).ok, false);
+    assert.equal((await undo(3000)).ok, true);
+    // a change to the file, found out by its size
+    const clear = { procedure: "save", table: "StudioFile", updates: [{ row: { id: 1 }, changes: { data: null }, original: { data: { $studioLarge: 2999 } } }] };
+    assert.equal((await run(clear)).ok, false);
+    assert.ok(big.equals(Buffer.from(await stored())));
+    clear.updates[0].original.data.$studioLarge = 3000;
+    await ask(clear);
+    assert.equal(await stored(), null);
+  } finally {
+    for (const q of drop) await own.query(q);
+    await own.destroy();
+  }
+});

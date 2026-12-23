@@ -201,6 +201,8 @@ export interface QueryDetails {
   countWithin?: number;
   /** `false`: only the count, and no rows. */
   rows?: false;
+  /** Binary values of more bytes than this come as `{ $studioLarge: <bytes> }`, without their content (SQL databases). */
+  largeOver?: number;
 }
 
 export interface QueryResult {
@@ -381,6 +383,8 @@ export interface SaveDetails {
   updates?: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[];
   deletes?: Record<string, unknown>[];
   asLoaded?: boolean;
+  /** As for `query`, in the rows of the reply. */
+  largeOver?: number;
 }
 
 /** `timeZone`: the zone that days (`2026-01-31`, `today`) and times without a zone are in, such as "Asia/Tokyo". Else the server's. */

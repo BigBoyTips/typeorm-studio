@@ -158,6 +158,9 @@ export function notDeleted(entity: string, conflicts: string[]): EditConflict {
 }
 
 export function sameSentValue(now: unknown, sent: unknown): boolean {
+  // a file that came without its content: by its size
+  const bytes = (sent as { $studioLarge?: unknown } | null | undefined)?.$studioLarge;
+  if (typeof bytes === "number") return now instanceof Uint8Array && now.byteLength === bytes;
   const text = sentJson(sent);
   if (text !== undefined) {
     try {
@@ -1285,6 +1288,25 @@ export class TypeormStudioAdapter {
     return t === "oracle" || SQLITE.test(t) ? [] : m.columns.filter((c) => !c.transformer && !c.isVirtualProperty && (this.spatial(c) === "wkt" || this.millisecond(c, new Date(0)) !== undefined));
   }
 
+  /** The columns that files are stored in. The key is left alone: rows are found by it. */
+  private files(m: EntityMetadata): ColumnMetadata[] {
+    return m.columns.filter((c) => !c.transformer && !c.isVirtualProperty && !c.isArray && !c.isPrimary && /^(bytea|bytes|blob|mediumblob|longblob|varbinary)$/.test(columnType(c).name.toLowerCase()));
+  }
+
+  private bytesOf(ref: string): string {
+    const t = this.dataSource.options.type;
+    return `${/postgres|cockroach/.test(t) ? "octet_length" : t === "mssql" ? "DATALENGTH" : "LENGTH"}(${ref})`;
+  }
+
+  /** A value that came without its content can't be saved: it would replace the file by nothing. */
+  private refuseLarge(m: EntityMetadata, rows: (Record<string, unknown> | undefined)[]) {
+    for (const c of this.files(m)) {
+      if (rows.some((r) => typeof (r?.[c.databaseName] as { $studioLarge?: unknown } | null | undefined)?.$studioLarge === "number")) {
+        throw new StudioError(`Nothing was saved: the content of ${c.propertyPath} wasn't loaded. Reload the page and try again.`);
+      }
+    }
+  }
+
   /** Reads the rest of what these columns hold, for wholeValue(). */
   private selectRest(columns: ColumnMetadata[], ref: (c: ColumnMetadata) => string, add: (sql: string, as: string) => void) {
     const t = this.dataSource.options.type;
@@ -1595,9 +1617,17 @@ export class TypeormStudioAdapter {
 
     // TypeORM adds "deleted date IS NULL" by itself unless told otherwise
     const abridged = whole ? this.abridged(m) : []; // to export them as they are stored
+    const over = Math.floor(Number(d.largeOver)) || 0;
+    const files = over > 0 && !onPlan && this.dataSource.options.type !== "oracle" ? this.files(m) : [];
+    /** Adds the sizes of the files, and returns the names they are read by. */
+    const selectSizes = (to: SelectQueryBuilder<ObjectLiteral>) => files.map((c, i) => {
+      to.addSelect(this.bytesOf(this.ref(c)), `studio_bytes${i}`);
+      return `studio_bytes${i}`;
+    });
     const rows = (start?: SelectQueryBuilder<ObjectLiteral>) => {
       // the SELECT that is shown to people (viewSql) has the columns themselves
-      const select = this.baseSelect(m, start, onPlan ? (c, ref) => (this.mysqlDate(c) ? ref : this.readAs(c, ref)) : undefined);
+      const select = this.baseSelect(m, start, onPlan ? (c, ref) => (this.mysqlDate(c) ? ref : this.readAs(c, ref))
+        : (c, ref) => (files.includes(c) ? `CASE WHEN ${this.bytesOf(ref)} > ${over} THEN NULL ELSE ${this.readAs(c, ref)} END` : this.readAs(c, ref)));
       return d.withDeleted === true ? select.withDeleted() : select;
     };
 
@@ -1607,6 +1637,7 @@ export class TypeormStudioAdapter {
       qb = rows();
       where(qb, plan, []);
       this.selectRest(abridged, (c) => this.ref(c), (sql, as) => void qb.addSelect(sql, as));
+      selectSizes(qb);
       for (const o of order(plan)) qb.addOrderBy(o.ref, o.dir);
       qb = plan.apply(qb).offset(offset).limit(pageSize);
     } else {
@@ -1624,6 +1655,7 @@ export class TypeormStudioAdapter {
         const inner = rows(sub);
         where(inner, plan, d.search ? joinKeys.map((k) => plan.resolve(k)) : []);
         this.selectRest(abridged, (c) => this.ref(c), (sql, as) => { inner.addSelect(sql, as); rest.push(as); });
+        rest.push(...selectSizes(inner));
         terms = order(plan);
         terms.forEach((o, i) => inner.addSelect(o.ref, `sk${i}`).addOrderBy(o.ref, o.dir));
         return plan.apply(inner).offset(offset).limit(pageSize);
@@ -1690,6 +1722,7 @@ export class TypeormStudioAdapter {
         rows: await inTurns(rows, (r) => {
           const row = this.hydrate(m, r);
           abridged.forEach((c, i) => { row[c.databaseName] = this.wholeValue(c, i, row[c.databaseName], r) ?? row[c.databaseName]; });
+          files.forEach((c, i) => { const bytes = Number(r[`studio_bytes${i}`] ?? 0); if (bytes > over) row[c.databaseName] = { $studioLarge: bytes }; });
           return this.withJoined(row, r, shown);
         }),
         filteredRowCount: countQb && !late ? Number(countRow?.count ?? 0) : -1,
@@ -2527,13 +2560,14 @@ export class TypeormStudioAdapter {
   }
 
   /** New rows, edits and deletions in one transaction: all of them are stored, or none. */
-  async save(table: string, { existing, asLoaded, ...given }: SaveDetails) {
+  async save(table: string, { existing, asLoaded, largeOver, ...given }: SaveDetails) {
     const rows = given.rows ?? [], updates = given.updates ?? [], deletes = given.deletes ?? [];
     const m = this.meta(table);
     this.assertWritable(m);
     assertSaved(m.columns, rows, "insert");
     assertSaved(m.columns, updates.map((u) => u.changes), "update");
     const changes = updates.map((u) => u.changes);
+    this.refuseLarge(m, [...rows, ...changes]);
     return namingRow(async (busy) => {
       this.assertFits(m, rows, "rows", busy);
       this.assertFits(m, changes, "updates", busy);
@@ -2544,6 +2578,11 @@ export class TypeormStudioAdapter {
         affected: deletes.length ? await this.deleteRows(em, m, deletes, asLoaded === true) : 0,
       }));
       if (!done.former) delete done.former;
+      const over = Math.floor(Number(largeOver)) || 0;
+      if (over > 0) for (const c of this.files(m)) for (const row of [...done.inserted, ...done.updated]) {
+        const v = row?.[c.databaseName];
+        if (v instanceof Uint8Array && v.byteLength > over) row[c.databaseName] = { $studioLarge: v.byteLength };
+      }
       return done;
     });
   }

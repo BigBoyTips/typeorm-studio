@@ -730,6 +730,9 @@ All notable changes to this project are listed here. The format follows
   many of them there are. Sorted exports have this limit on PostgreSQL, MySQL and MariaDB only.
 - **Large MongoDB collections:** turning a page no longer counts all documents again, the rows don't wait for a slow count, and an
   export holds only as many documents as fit in memory. `db.x.find()` says when there are more than the 1,000 it shows.
+- **Tables that store files open at once.** Every page came with the content of all its files: 25 rows of 10 MB took 16 seconds, and 50
+  couldn't be shown at all. Binary values of more than 100 KB now come as their size. The preview, copying and editing get the
+  content when they need it. PostgreSQL, MySQL, MariaDB, SQL Server and SQLite, for tables with a primary key.
 
 ## [2.2.2] - 2026-12-20
 
