@@ -4890,10 +4890,23 @@
   }
   /* ---------- export the diagram (SVG or PNG) ---------- */
   const xmlEsc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  /** Measures text written in `font`. */
+  function textMeter(font) {
+    const ctx = (textMeter.ctx ||= document.createElement("canvas").getContext("2d"));
+    ctx.font = font;
+    return ctx;
+  }
+  /** `text`, cut with an ellipsis if it is wider than `max` pixels in `font`. */
+  function cutText(text, font, max) {
+    const ctx = textMeter(font);
+    if (ctx.measureText(text).width <= max) return text;
+    const chars = [...text.slice(0, 500)]; // whole characters: half an emoji is none
+    while (chars.length > 1 && ctx.measureText(chars.join("") + "…").width > max) chars.pop();
+    return chars.join("") + "…";
+  }
   /** Words of `text` in lines no wider than `max` pixels, measured in `font`. */
   function wrapText(text, font, max) {
-    const ctx = (wrapText.ctx ||= document.createElement("canvas").getContext("2d"));
-    ctx.font = font;
+    const ctx = textMeter(font);
     const lines = [];
     let line = "";
     for (const word of text.split(/\s+/).filter(Boolean)) {
@@ -4922,13 +4935,8 @@
     };
     // cut where the card cuts it
     const cut = (node) => {
-      const c = css(node), str = node.textContent, max = node.getBoundingClientRect().width / k + 1;
-      const ctx = (wrapText.ctx ||= document.createElement("canvas").getContext("2d"));
-      ctx.font = `${c.fontWeight} ${c.fontSize} ${c.fontFamily}`;
-      if (ctx.measureText(str).width <= max) return str;
-      let n = str.length - 1;
-      while (n > 1 && ctx.measureText(str.slice(0, n) + "…").width > max) n--;
-      return str.slice(0, n) + "…";
+      const c = css(node);
+      return cutText(node.textContent, `${c.fontWeight} ${c.fontSize} ${c.fontFamily}`, node.getBoundingClientRect().width / k + 1);
     };
     // relation lines and their labels, already in the stage's coordinates
     const lines = $("#viz-lines");
@@ -5920,11 +5928,12 @@
     const raw = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(raw)), f = raw / mag;
     const step = (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * mag;
     const out = [];
-    for (let v = Math.floor(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(+v.toPrecision(12));
+    // each by itself: added up, the steps from -0.3 to 0.3 miss the 0
+    for (let i = Math.floor(lo / step); i * step <= hi + step * 1e-9; i++) out.push(+(i * step).toPrecision(12));
     if (out[out.length - 1] < hi) out.push(+(out[out.length - 1] + step).toPrecision(12));
     return out;
   }
-  const shortNum = (v) => Math.abs(v) >= 1e9 ? +(v / 1e9).toPrecision(3) + "B" : Math.abs(v) >= 1e6 ? +(v / 1e6).toPrecision(3) + "M" : Math.abs(v) >= 1e4 ? +(v / 1e3).toPrecision(3) + "k" : String(+v.toPrecision(6));
+  const shortNum = (v) => Math.abs(v) >= 1e13 ? v.toExponential(1).replace("e+", "e") : Math.abs(v) >= 1e9 ? +(v / 1e9).toPrecision(3) + "B" : Math.abs(v) >= 1e6 ? +(v / 1e6).toPrecision(3) + "M" : Math.abs(v) >= 1e4 ? +(v / 1e3).toPrecision(3) + "k" : String(+v.toPrecision(6));
   function renderSqlChart() {
     const box = $("#sql-chart");
     const plan = chartPlan(lastResult);
@@ -5951,11 +5960,22 @@
     const Y = (v) => M.t + ih - ((v - y0) / (y1 - y0)) * ih;
     const g = [s("g", { class: "grid" }, ticks.map((t) => s("line", { x1: M.l, x2: M.l + iw, y1: Y(t), y2: Y(t) })))];
     const axis = s("g", { class: "axis" }, ticks.map((t) => s("text", { x: M.l - 8, y: Y(t) + 4, "text-anchor": "end" }, shortNum(t))), s("line", { class: "base", x1: M.l, x2: M.l + iw, y1: Y(0), y2: Y(0) }));
+    const font = `11px ${getComputedStyle(box).fontFamily}`; // that of .sql-chart .axis text
+    const wide = (text) => textMeter(font).measureText(text).width;
+    let end = -Infinity;
+    /** A label under the chart: inside its edges, and left out if it would touch the one before it. */
+    const under = (x, text) => {
+      const half = wide(text) / 2, at = Math.max(half + 1, Math.min(W - half - 1, x));
+      if (at - half < end + 6) return;
+      end = at + half;
+      axis.append(s("text", { class: "under", x: at, y: H - 12, "text-anchor": "middle" }, text));
+    };
     const marks = [];
     if (plan.kind === "bar") {
       const band = iw / rows.length, n = plan.series.length;
       const bw = Math.max(2, Math.min(40, (band * 0.72 - (n - 1) * 2) / n));
-      const every = Math.ceil(rows.length / Math.max(1, Math.floor(iw / 70)));
+      const names = rows.map((r) => xLabel(r[plan.x]).slice(0, 200));
+      const every = Math.max(1, Math.ceil((Math.min(110, Math.max(...names.map(wide))) + 8) / band)); // up to 110 pixels for a name, or its band
       rows.forEach((r, i) => {
         const left = M.l + i * band + (band - (bw * n + (n - 1) * 2)) / 2;
         plan.series.forEach((c, k) => {
@@ -5968,15 +5988,18 @@
             : `M${x},${top}V${bot - rad}Q${x},${bot} ${x + rad},${bot}H${x + bw - rad}Q${x + bw},${bot} ${x + bw},${bot - rad}V${top}Z`;
           marks.push(s("path", { class: "c-bar", d, fill: color(k) }, tip(`${xLabel(r[plan.x])}\n${c}: ${asText(r[c])}`)));
         });
-        if (i % every === 0) axis.append(s("text", { x: M.l + i * band + band / 2, y: H - 12, "text-anchor": "middle" }, xLabel(r[plan.x]).slice(0, 14)));
+        if (i % every === 0) under(M.l + i * band + band / 2, cutText(names[i], font, every * band - 8));
       });
     } else {
       const xs = rows.map(xv);
       const [a, b] = [Math.min(...xs), Math.max(...xs)];
       const X = (v) => M.l + (b === a ? iw / 2 : ((v - a) / (b - a)) * iw);
-      const xt = plan.time ? [0, 1, 2, 3, 4].map((k) => a + ((b - a) * k) / 4) : niceTicks(a, b, 5).filter((t) => t >= a && t <= b);
       const day = 864e5;
-      for (const t of xt) axis.append(s("text", { x: X(t), y: H - 12, "text-anchor": "middle" }, plan.time ? (b - a < 2 * day ? localStamp(new Date(t)).slice(11, 16) : localStamp(new Date(t)).slice(0, 10)) : shortNum(t)));
+      const when = (t) => (b - a < 2 * day ? localStamp(new Date(t)).slice(11, 16) : localStamp(new Date(t)).slice(0, 10));
+      if (plan.time) {
+        const gaps = Math.max(1, Math.min(4, Math.floor(iw / (wide(when(a)) + 24)))); // the last one is moved in from the edge
+        for (let k = 0; k <= gaps; k++) under(X(a + ((b - a) * k) / gaps), when(a + ((b - a) * k) / gaps));
+      } else for (const t of niceTicks(a, b, 5)) if (t >= a && t <= b) under(X(t), shortNum(t));
       plan.series.forEach((c, k) => {
         const pts = rows.map((r) => [X(xv(r)), numOf(r[c]), r]).filter((p) => p[1] !== null);
         if (plan.kind === "line") marks.push(s("path", { d: pts.map((p, i) => `${i ? "L" : "M"}${p[0]},${Y(p[1])}`).join(""), fill: "none", stroke: color(k), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));

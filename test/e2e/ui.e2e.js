@@ -3653,6 +3653,49 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("the labels of a chart keep apart and inside its edges, and long names are cut with an ellipsis", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const P = new EntitySchema({ name: "P", columns: { id: { type: Number, primary: true }, name: { type: String }, at: { type: "datetime" }, v: { type: "float" }, big: { type: "bigint" } } });
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [P], synchronize: true }).initialize();
+    await ds.getRepository("P").save(Array.from({ length: 40 }, (_, i) => ({ id: i + 1, name: i % 2 ? `user${i}@a-long-domain.example.com` : "日本語".repeat(6), at: new Date(1.7e12 + i * 3 * 864e5), v: Math.sin(i / 4) * 1e-7, big: String(9e17 + i * 1e16) })));
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const tab = await browser.newPage();
+    tab.on("pageerror", (e) => errors.push(e.message));
+    try {
+      for (const width of [1200, 390]) {
+        await tab.setViewportSize({ width, height: 700 });
+        await tab.goto("about:blank");
+        await tab.goto(`http://127.0.0.1:${studio.address().port}/#view=sql`);
+        await tab.waitForSelector("#sql-editor .cm-content, #sql-editor textarea");
+        for (const sql of ["select at, id from p", "select name, id from p", "select name, big from p limit 5", "select id, v from p"]) {
+          await tab.click("#sql-editor");
+          await tab.keyboard.press("Control+a");
+          await tab.keyboard.insertText(sql);
+          await tab.keyboard.press("Escape");
+          await Promise.all([tab.waitForResponse((r) => /\/api$/.test(r.url()) && /"sql"/.test(r.request().postData() || "")), tab.click("#sql-run")]);
+          await tab.waitForTimeout(150);
+          if (!(await tab.isVisible("#sql-chart svg"))) await tab.click("#sql-chart-btn");
+          await tab.waitForSelector("#sql-chart svg");
+          const seen = await tab.evaluate(() => {
+            const svg = document.querySelector("#sql-chart svg"), v = svg.getBoundingClientRect();
+            const all = [...svg.querySelectorAll(".axis text")].map((n) => ({ text: n.textContent, r: n.getBoundingClientRect(), y: Number(n.getAttribute("y")) }));
+            const last = Math.max(...all.map((x) => x.y)), under = all.filter((x) => x.y === last).sort((a, b) => a.r.left - b.r.left);
+            return { all: all.map((x) => x.text), under: under.length, cut: all.filter((x) => x.r.left < v.left - 0.5 || x.r.right > v.right + 0.5).map((x) => x.text), over: under.filter((x, i) => i && x.r.left < under[i - 1].r.right).map((x) => x.text) };
+          });
+          assert(seen.under >= 2 && !seen.cut.length && !seen.over.length, `${width}, ${sql}: ${JSON.stringify(seen)}`);
+          if (/, v /.test(sql)) assert(seen.all.includes("0") && !seen.all.some((t) => /e-2\d/.test(t)), `an axis across zero: ${seen.all}`);
+          if (/name, id/.test(sql)) assert(seen.all.some((t) => t.endsWith("…")), `a long name is cut with an ellipsis: ${seen.all}`);
+        }
+      }
+    } finally {
+      await tab.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

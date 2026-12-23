@@ -617,6 +617,9 @@ All notable changes to this project are listed here. The format follows
   import dialog ran off its box and, on a phone, off the screen with its button, and headings were cut. On a phone, the button that removes a filter
   could be off the screen as well.
 - **The pager stays usable beside the row panel** in a medium window: the button for the next page was cut off.
+- **Chart of a SQL result:** the last date was cut by the edge, and in a narrow window or with long names the labels
+  were written over each other. A name that is too long ends in an ellipsis,
+  and an axis across zero says 0, not -6.61744e-24.
 
 ## [2.2.2] - 2026-12-20
 

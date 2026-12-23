@@ -655,6 +655,7 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 .sql-chart svg { display: block; overflow: visible; }
 .sql-chart .grid line { stroke: var(--border); }
 .sql-chart .axis text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.sql-chart .axis text.under { font-variant-numeric: normal; } /* as wide as a canvas measures it */
 .sql-chart .axis .base { stroke: var(--border-2); }
 .sql-chart .hit { fill: transparent; }
 .sql-chart .hit:hover + .dot, .sql-chart .c-bar:hover { opacity: .85; }
