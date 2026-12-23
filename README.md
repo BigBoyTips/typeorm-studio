@@ -518,6 +518,10 @@ Anything else that gives you Node's request and response works too: the handler 
 a plain `(req, res)` function, and takes the path after the one it is mounted at from
 `req.url`.
 
+If your app is bundled, leave `typeorm-studio` out of the bundle, since it brings the
+files of its page along: `--external:typeorm-studio` in esbuild, `externals` in webpack,
+`serverExternalPackages` in Next.js.
+
 You can mount it before your app calls `AppDataSource.initialize()`: a request that comes
 early waits a moment for it.
 

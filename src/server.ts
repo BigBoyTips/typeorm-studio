@@ -510,6 +510,13 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
       const full = path.join(UI_DIR, file);
       const asset = full.startsWith(UI_DIR) ? await loadAsset(full) : null;
       if (!asset) {
+        // a bundler took Studio's code into the app's own file, away from its page
+        if (file === "index.html") {
+          console.error(`typeorm-studio: its page is not at ${full}. If your app is bundled, tell the bundler to leave typeorm-studio out (external)`);
+          res.writeHead(500, { "content-type": "text/plain; charset=utf-8", ...NOSNIFF });
+          res.end(req.method === "HEAD" ? undefined : "Studio can't find its own files. If your app is bundled, tell the bundler to leave typeorm-studio out (external): see its README");
+          return;
+        }
         res.writeHead(404).end("Not found");
         return;
       }

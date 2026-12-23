@@ -4954,3 +4954,28 @@ test("Studio can be mounted, and asked, before the app calls initialize(), and a
     await own.destroy();
   }
 });
+
+test("Studio's code without its page, as in a bundled app, says what to do", async () => {
+  const [fs, path, http] = ["fs", "path", "http"].map((m) => require(m));
+  const dir = fs.mkdtempSync(path.join(__dirname, "bundled-"));
+  const log = console.error, said = [];
+  let server;
+  try {
+    fs.cpSync(path.join(__dirname, "../dist"), path.join(dir, "dist"), { recursive: true });
+    const { createStudioHandler: bundled } = require(path.join(dir, "dist"));
+    server = await new Promise((done) => { const s = http.createServer(bundled(ds, { authenticated: true })).listen(0, "127.0.0.1", () => done(s)); });
+    console.error = (...a) => said.push(a.join(" "));
+    const get = (p) => fetch(`http://127.0.0.1:${server.address().port}${p}`);
+    const page = await get("/");
+    assert.equal(page.status, 500);
+    const text = await page.text();
+    assert.match(text, /leave typeorm-studio out/);
+    assert.ok(!text.includes(dir), "where it looked is for the log only");
+    assert.match(said.join(), /its page is not at .*index\.html/);
+    assert.equal((await get("/app.js")).status, 404);
+  } finally {
+    console.error = log;
+    server?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

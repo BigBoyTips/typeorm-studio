@@ -639,6 +639,8 @@ All notable changes to this project are listed here. The format follows
   it altered tables, and could drop columns with their data where the entities were those of another branch; with
   `dropSchema: true` it emptied the database, also with `--read-only`. These two and `migrationsRun` are now off, as in
   TypeORM's own CLI.
+- **In a bundled app,** where Studio's page can't be found, it says how to leave the package out of the bundle, instead of
+  "Not found".
 
 ## [2.2.2] - 2026-12-20
 
