@@ -720,6 +720,24 @@ All notable changes to this project are listed here. The format follows
   Before, there was only an error, which spoke of a search.
 - **Very long values don't freeze the page.** The grid and the results of the SQL view hold the first 1,000 characters of a value,
   the row preview the first 50,000 with a button for the rest. Copying, editing and exporting take the whole value, as before.
+- **The first rows don't wait for the comparison with the database**, which takes seconds with very many entities.
+- **A statement in the SQL view that gives millions of rows no longer ends the process.** `SELECT * FROM` a very large table filled
+  the memory, and an application with Studio in it went down with it. Studio keeps the first 100,000 rows of a statement
+  now, and says how many there were (PostgreSQL, MySQL and MariaDB through `mysql2`, SQL Server, SQLite).
+  The same goes for a procedure that is run in the Objects view on MySQL and SQL Server.
+- **Exports and SQL results with very large rows no longer end the process.** An export of 20,000 rows with some JSON was enough
+  where Node had 512 MB. Studio now holds rows for an eighth of the memory that Node may use, and 250 MB at most, and says how
+  many of them there are.
+- **Large MongoDB collections:** turning a page no longer counts all documents again, the rows don't wait for a slow count, and an
+  export holds only as many documents as fit in memory. `db.x.find()` says when there are more than the 1,000 it shows.
+- **Tables that store files open at once.** Every page came with the content of all its files: 25 rows of 10 MB took 16 seconds, and 50
+  couldn't be shown at all. Binary values of more than 100 KB now come as their size. The preview, copying and editing get the
+  content when they need it. PostgreSQL, MySQL, MariaDB, SQL Server and SQLite, for tables with a primary key.
+- **Saving many rows is much faster when the database is far away.** Each row was a statement of its own, or two. New rows on
+  PostgreSQL and MariaDB, one change to many rows, and deletions go together now: with 20 ms to the database, 300 rows
+  take 0.1 to 0.3 seconds instead of 7 to 13. Different edits take half as long.
+- API: a column that is in `sortOrder` twice counts once, as it is there first. With joined columns, the pages could repeat
+  rows and leave out others.
 
 ## [2.2.2] - 2026-12-20
 

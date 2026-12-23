@@ -22,7 +22,8 @@ logo are this project's own.
 
 ## Requirements
 
-- Node.js 20 or later
+- Node.js 20 or later. Bun and Deno work too (checked by hand with Bun 1.5 and Deno 2.9), in your application and
+  as `bunx --bun typeorm-studio …` or `deno run -A npm:typeorm-studio …`
 - TypeORM 0.3.31 or newer, or TypeORM 1.x (a peer dependency: Studio uses your
   project's copy). Older 0.3 releases have known SQL-injection advisories.
 - For a `.ts` data source: `ts-node` or `tsx` installed in your project
@@ -683,15 +684,15 @@ times without a zone are then in that zone, and otherwise in the server's.
 | procedure | payload | result |
 |---|---|---|
 | `introspect` | none | `{ driver, database, tables[], filterOperators[], capabilities }` |
-| `query` | `table, pageIndex, pageSize, offset?, sortOrder?, filter?, search?, joins?, count?, countWithin?, rows?` | `{ rows, filteredRowCount, sql, durationMs, counting? }`. With `countWithin` (ms), a count that takes longer is left out and `counting` is `true`: `rows: false` asks for it alone |
-| `export` | `table, sortOrder?, filter?, search?, joins?, limit?` | `{ columns, rows, total, truncated }` (at most 100,000 rows) |
+| `query` | `table, pageIndex, pageSize, offset?, sortOrder?, filter?, search?, joins?, count?, countWithin?, rows?, largeOver?` | `{ rows, filteredRowCount, sql, durationMs, counting? }`. With `countWithin` (ms), a count that takes longer is left out and `counting` is `true`: `rows: false` asks for it alone. With `largeOver` (bytes), larger binary values come as `{ "$studioLarge": <bytes> }` |
+| `export` | `table, sortOrder?, filter?, search?, joins?, limit?` | `{ columns, rows, total, truncated }` (at most 100,000 rows, fewer if they are very large) |
 | `view-sql` | same as `query` | `{ sql }`: the page's SELECT with its values written in; nothing is run (SQL databases) |
 | `insert` | `table, rows[], existing?` | `{ rows }`. Fails with `RowExists` if a primary key is already in the table, unless `existing` is `"update"` |
 | `update` | `table, updates[{ row (pk), changes, original? }]` | `{ rows }`. With `original` (the changed columns' values as loaded), a row that changed since fails the whole save with an `EditConflict` error. |
 | `delete` | `table, rows[] (pk), asLoaded?` | `{ affected }`. With `asLoaded: true`, `rows` hold the values as loaded, and nothing is deleted if one of them changed since (`EditConflict`). |
-| `save` | `table, rows[]?, existing?, updates[]?, deletes[]?, asLoaded?` | `{ inserted[], updated[], affected }`. New rows, edits and deletions (as in the three requests above) in one transaction, in this order: if one fails, nothing is saved. |
+| `save` | `table, rows[]?, existing?, updates[]?, deletes[]?, asLoaded?, largeOver?` | `{ inserted[], updated[], affected }`. New rows, edits and deletions (as in the three requests above) in one transaction, in this order: if one fails, nothing is saved. |
 | `rows-sql` | `table, rows[] (pk)` | `{ sql, rows }`: `INSERT` statements in the database's dialect (SQL databases only, at most 1,000 rows) |
-| `raw` | `sql`, `params?` (values for `:name` placeholders, bound by the driver), `runId?` (any text, with which `raw-cancel` can stop it) | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, durationMs, error }], error, note }` (`rows` and `rowCount` are the last statement's) |
+| `raw` | `sql`, `params?` (values for `:name` placeholders, bound by the driver), `runId?` (any text, with which `raw-cancel` can stop it) | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, truncated?, durationMs, error }], error, note }` (at most the first 100,000 rows of a statement, fewer if they are very large, then `truncated` is `true`; `rows` and `rowCount` are the last statement's) |
 | `raw-cancel` | `runId` | `{ cancelled }`. On PostgreSQL, MySQL, MariaDB and SQL Server the statement that runs is cancelled, elsewhere the ones after it don't run |
 | `count` | `tables?` | `{ [entity]: number }` |
 | `table-structure` | `table` | `{ primaryKey[], indexes[], uniques[], checks[], exclusions[], note? }`: read from the database catalog (MongoDB: the collection's indexes) |

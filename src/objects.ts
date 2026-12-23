@@ -1,4 +1,5 @@
 import { databaseMessage } from "./database-error";
+import { Budget, holding, mssqlSets } from "./raw-result";
 import type { DataSource, QueryRunner } from "typeorm";
 import { StudioError } from "./adapter";
 import { logStudioOperation } from "./insights";
@@ -698,7 +699,7 @@ function mysqlReader(ds: DataSource): CatalogReader {
         }
         for (const { p, i, variable } of outs) await runner.query(`SET ${variable} = ?`, [p.mode === "inout" ? value(i) : null]);
         const list = o.parameters.map((p, i) => (p.mode === "in" ? "?" : `@studio_out_${i}`));
-        const result: unknown = await runner.query(`CALL ${name}(${list.join(", ")})`, o.parameters.flatMap((p, i) => (p.mode === "in" ? [value(i)] : [])));
+        const result: unknown = await holding(runner, new Budget(), () => runner.query(`CALL ${name}(${list.join(", ")})`, o.parameters.flatMap((p, i) => (p.mode === "in" ? [value(i)] : []))));
         // [rows, rows, …, header], or only the header when nothing is selected
         const parts: unknown[] = Array.isArray(result) ? result : [result];
         const header = parts.find((x) => isRow(x) && "affectedRows" in x) as { affectedRows?: number } | undefined;
@@ -874,7 +875,9 @@ function mssqlReader(ds: DataSource): CatalogReader {
       let result: Result;
       try {
         if (ctx?.signal.aborted) throw ctx.signal.reason;
+        const read = ctx && mssqlSets(request, new Budget());
         result = await request.query(sql);
+        if (read) result = { ...result, recordsets: read() as unknown as Row[][] };
         logStudioOperation(sql, performance.now() - started, null);
       } catch (e) {
         logStudioOperation(sql, performance.now() - started, databaseMessage(e));
