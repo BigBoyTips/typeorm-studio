@@ -663,6 +663,8 @@ All notable changes to this project are listed here. The format follows
   cells, or unsaved changes.
 - **Copy buttons and menus on a page of `http://` that isn't localhost** (`http://192.168.1.20:5555`, say) did nothing,
   because the browser has no clipboard for pages there. They now copy in another way.
+- SQL Server 2025: a table can be sorted by a `vector` column, and filtered by its value. Both ended in an error of the
+  database.
 
 ## [2.2.2] - 2026-12-20
 

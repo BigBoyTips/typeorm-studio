@@ -5064,3 +5064,27 @@ test("opening Studio's link clears the cookies of earlier ones, all but the late
     server.close();
   }
 });
+
+test("a vector column of SQL Server 2025 can be sorted and filtered by its value", { skip: DB !== "mssql" }, async (t) => {
+  const [{ version }] = await ds.query("SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS INT) AS version");
+  if (version < 17) return t.skip("this SQL Server has no vectors");
+  const own = await new DataSource({ ...ds.options, entities: [new EntitySchema({ name: "VectorDoc", tableName: "vector_doc", columns: { id: { type: Number, primary: true }, place: { type: "vector", length: 3, nullable: true } } })], synchronize: false }).initialize();
+  await own.query("CREATE TABLE vector_doc (id INT PRIMARY KEY, place vector(3))");
+  try {
+    await own.getRepository("VectorDoc").save([{ id: 1, place: [1, 2.5, -3] }, { id: 2, place: null }, { id: 3, place: [0.5, 2, 3] }]);
+    const { createStudioDispatcher } = require("../dist");
+    const run = createStudioDispatcher(own);
+    const rows = async (extra) => {
+      const r = await run({ procedure: "query", table: "VectorDoc", pageIndex: 0, pageSize: 10, ...extra });
+      assert.ok(r.ok, r.error && r.error.message);
+      return r.result.rows.map((x) => x.id);
+    };
+    const by = (operator, value) => rows({ filter: { kind: "FilterGroup", id: "g", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column: "place", operator, value, after: "and" }] } });
+    assert.deepEqual(await rows({ sortOrder: [{ column: "place", direction: "desc" }] }), [3, 1, 2]);
+    assert.deepEqual(await by("=", "[1, 2.5, -3]"), [1]);
+    assert.deepEqual(await by("!=", "[1,2.5,-3]"), await by("is not null", "").then((x) => x.filter((id) => id !== 1)));
+  } finally {
+    await own.query("DROP TABLE vector_doc");
+    await own.destroy();
+  }
+});

@@ -684,7 +684,7 @@ export class TypeormStudioAdapter {
 
   /**
    * A column as something SQL Server can compare and sort. Its legacy text, ntext and xml types (also what
-   * simple-array and simple-json become there) refuse =, <, IN and ORDER BY; nvarchar(max) takes them all.
+   * simple-array and simple-json become there) and its vectors refuse =, <, IN and ORDER BY; nvarchar(max) takes them all.
    * Everything else is returned as it is.
    */
   private comparable({ col, ref }: ColumnRef): string {
@@ -705,7 +705,7 @@ export class TypeormStudioAdapter {
     } catch {
       return ref;
     }
-    if (t === "text" || t === "ntext" || t === "xml") return `CAST(${ref} AS NVARCHAR(MAX))`;
+    if (t === "text" || t === "ntext" || t === "xml" || t === "vector") return `CAST(${ref} AS NVARCHAR(MAX))`;
     if (t === "image") return `CAST(${ref} AS VARBINARY(MAX))`;
     return ref;
   }
@@ -1067,6 +1067,8 @@ export class TypeormStudioAdapter {
     // written the way the database writes it: (1, 2) is (1,2)
     if (this.byText(c)) return this.textCast(`CAST(:${p} AS ${name}${c.isArray ? "[]" : ""})`);
     if (t === "mssql" && name === "hierarchyid") return `hierarchyid::Parse(:${p})`;
+    // written the way the database writes it: [1.0000000e+000]
+    if (t === "mssql" && name === "vector") return `CAST(CAST(:${p} AS vector(${Number(c.length) || 255})) AS NVARCHAR(MAX))`;
     return `:${p}`;
   }
 
