@@ -22,7 +22,8 @@ logo are this project's own.
 
 ## Requirements
 
-- Node.js 20 or later
+- Node.js 20 or later. Bun and Deno work too (checked by hand with Bun 1.5 and Deno 2.9), in your application and
+  as `bunx --bun typeorm-studio …` or `deno run -A npm:typeorm-studio …`
 - TypeORM 0.3.31 or newer, or TypeORM 1.x (a peer dependency: Studio uses your
   project's copy). Older 0.3 releases have known SQL-injection advisories.
 - For a `.ts` data source: `ts-node` or `tsx` installed in your project
@@ -32,13 +33,21 @@ logo are this project's own.
 | Database | Status |
 |---|---|
 | SQLite (`better-sqlite3`) | Tested end to end |
-| PostgreSQL | Tested end to end (16) |
-| MariaDB | Tested end to end (10.11, through the MySQL driver) |
-| MySQL | Covered by the test suite |
-| SQL Server | Covered by the test suite |
-| MongoDB | Covered by its own test suite, with some differences (below) |
+| SQLite (`sql.js`) | Covered by the test suite |
+| PostgreSQL | Tested end to end (11 to 18) |
+| MariaDB | Tested end to end (10.6 to 12, through the MySQL driver) |
+| MySQL | Covered by the test suite (5.7 to 9) |
+| SQL Server | Covered by the test suite (2019 to 2025) |
+| MongoDB | Covered by its own test suite (4.4 to 8), with some differences (below) |
 
-Other databases TypeORM supports may work, but are untested.
+Oracle (23ai, through `oracledb`) and CockroachDB (24.3 and 26.4) work too, without the
+Objects view, and so does SQLite through `sqlite3`, though its SQL results show
+only one of several columns with the same name. These were checked by hand. In
+Oracle's scripts, a line with only `/` ends a PL/SQL block. TiDB works
+through the MySQL driver, and YugabyteDB through the PostgreSQL one. Other databases TypeORM supports may work, but are untested.
+
+PostgreSQL may be behind PgBouncer, also in transaction mode. The page is
+checked in Firefox and in the engines of Chrome, Edge and Safari.
 
 **MongoDB** gets a mongosh-style console instead of the SQL editor (for
 example `db.users.find({ age: { $gt: 30 } }).sort({ name: 1 })`; mongosh's
@@ -111,13 +120,13 @@ was made (the time it carries in its first 4 bytes).
     MongoDB also a missing field). For other types they mean Is null / Is not null.
   - **SQL WHERE clause** pills take a raw expression.
   - On a datetime column, a plain date such as `2026-01-31` means that whole
-    local day, as the grid shows it: *=* matches the day, *>* starts after it,
+    day, as the grid shows it: *=* matches the day, *>* starts after it,
     *<=* includes it. A full timestamp is compared as a moment.
   - **Relative dates**: on date and datetime columns a value can be `now`,
     `today`, `yesterday` or `tomorrow`, optionally with an offset in `min`, `h`,
     `d`, `w`, `mo` or `y`, for example *createdAt ≥ `today-7d`* or
     *expiresAt < `now+2h`*. Saved views and shared links that use them stay
-    current. Days start at local midnight on the machine running Studio.
+    current. Days start at midnight in the time zone that the grid shows.
 - **Search** across text columns, with matches highlighted. A slow search is
   cancelled after 5 s.
 - **Cell editors** open in a popover under the cell:
@@ -159,7 +168,8 @@ was made (the time it carries in its first 4 bytes).
   **Ctrl/⌘+A** selects every loaded cell. Click a column header (or press
   Ctrl+Space) to select the column's loaded rows; Shift+click stretches the
   selection over more columns. **Ctrl/⌘+C** and
-  **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets. Paste
+  **Ctrl/⌘+V** copy and paste ranges as TSV, to and from spreadsheets; with
+  rows ticked, Ctrl/⌘+C copies those. Paste
   several lines into an inserted row to add one new row per line; a header line
   maps values to columns by name.
   While a range is selected, the footer shows how many cells and values it
@@ -247,6 +257,7 @@ was made (the time it carries in its first 4 bytes).
   a column that doesn't exist) shows its message in place of the rows, with
   buttons to remove the SQL filters, clear all filters, or retry, and the
   failing filter pill turns red. Error messages stay until you dismiss them.
+- **Contrast themes** of Windows work: icons, selections and unsaved changes show in the theme's colours.
 - **Phones**: the sidebar is a drawer that opens from the toolbar button and
   closes once you pick a table.
 - **Duplicate rows**: copies the selected rows into draft rows. Primary keys,
@@ -270,11 +281,12 @@ was made (the time it carries in its first 4 bytes).
   export follow the same order. It is remembered per table.
 - **Saved views**: save the current filters, sort, search and hidden columns
   under a name (the dialog lists what will be kept), then reapply them from the **Views** menu. The button shows the
-  view you're on. Views are kept per table in the browser's local storage.
+  view you're on. Views are kept per table and database in the browser's local storage.
 - **Export** every row that matches the current filters, search and sort (not
   just the page you see) as CSV or JSON, with all columns, or only the columns
   you haven't hidden. **CSV for Excel** adds a UTF-8 byte-order mark, so Excel
-  shows accents and other non-ASCII text correctly. One export stops at
+  shows accents and other non-ASCII text correctly. Files have whole values,
+  such as the microseconds that the grid leaves out. One export stops at
   100,000 rows and says so.
 - **TypeORM code**: **Export → TypeORM find() code** writes the table's filters,
   sort order and page as a `repository.find({ where, order, relations, skip,
@@ -287,7 +299,8 @@ was made (the time it carries in its first 4 bytes).
   columns and page written in as values, into the SQL view to edit or run.
 - **Import** a CSV, TSV (header row first) or JSON (array of objects) file.
   Headers are matched to columns by database name or property path, and Studio
-  lists any it ignores. Rows are added as **draft rows**, so you can review and
+  lists any it ignores. Files from Excel work as they are: with commas,
+  semicolons or tabs, in UTF-8, UTF-16 or Windows-1252. Rows are added as **draft rows**, so you can review and
   edit them before **Save** writes them in one transaction. Empty cells use the
   column's default, and `NULL` sets a nullable column to NULL. Values for
   generated and managed columns (such as an auto-increment `id`) are skipped
@@ -299,7 +312,8 @@ was made (the time it carries in its first 4 bytes).
   refresh. The check reads and locks the rows in the save's transaction where
   the database can lock them.
 - **Writes go through TypeORM repositories**, so subscribers, generated values,
-  create/update date columns, cascades and transformers apply.
+  create/update date columns, cascades and transformers apply (TypeORM has no
+  transformers on MongoDB).
 
 ### Visualizer
 ![Visualizer](docs/screenshot-schema.png)
@@ -393,6 +407,9 @@ SQL (or Query) view with one click.
   Studio rolls it back and says so.
   **Shift+Ctrl/⌘+Enter** runs the statement under the cursor and selects it,
   so in a file of several statements you can run one without selecting it.
+- **Stop** appears while a statement runs, and asks the database to cancel it
+  (PostgreSQL, MySQL, MariaDB, SQL Server). The rest of the script doesn't run;
+  what came before it stays, unless that is in a transaction, which is rolled back.
 - **Explain** shows how the database would run each statement (or each one in
   the selection) without running it: the plan as text on PostgreSQL, MySQL and
   SQL Server, as a tree on SQLite, and as a table on MariaDB.
@@ -466,10 +483,19 @@ every start and keeps other programs and users on your machine out of Studio.
 | `-o, --open` | Open Studio in your browser once it is up, token included. Set `BROWSER` to use another program, or `BROWSER=none` to skip it. |
 | `-v, --version` | Print the version |
 
+Opening Studio leaves your schema as it is: like the TypeORM CLI, it turns off
+`synchronize`, `migrationsRun` and `dropSchema` of the data source, except for an
+in-memory SQLite database. See what `synchronize` would change under **Schema
+drift** in the Visualizer.
+
 `.ts` data sources load with `ts-node` when it is installed (it emits the
 decorator metadata TypeORM uses to infer column types), otherwise with `tsx`.
+Paths of your `tsconfig.json`, such as `src/users/user.entity` in a NestJS project,
+work with tsx, and with ts-node when `tsconfig-paths` is installed too.
 With tsx, give columns explicit types and use `Relation<T>` for circular
-relations.
+relations. ES module projects (`"type": "module"`) work with both.
+With TypeScript 7, which `ts-node` can't compile with, install Microsoft's
+`@typescript/typescript6` next to it: Studio lets `ts-node` use that.
 
 ### Embedded in your own server (also shows your app's queries)
 
@@ -479,9 +505,36 @@ import { createStudioHandler } from "typeorm-studio";
 import { AppDataSource } from "./data-source";
 
 const app = express();
-// Trailing slash: the UI loads its assets relative to this path.
 app.use("/admin/studio/", createStudioHandler(AppDataSource));
 ```
+
+In NestJS, with the data source of `@nestjs/typeorm`:
+
+```ts
+import { DataSource } from "typeorm";
+import { createStudioHandler } from "typeorm-studio";
+
+const app = await NestFactory.create(AppModule);
+app.use("/admin/studio/", createStudioHandler(app.get(DataSource)));
+```
+
+In Fastify, with [`@fastify/middie`](https://github.com/fastify/middie):
+
+```ts
+await app.register(middie);
+app.use("/admin/studio/", createStudioHandler(AppDataSource));
+```
+
+Anything else that gives you Node's request and response works too: the handler is
+a plain `(req, res)` function, and takes the path after the one it is mounted at from
+`req.url`.
+
+If your app is bundled, leave `typeorm-studio` out of the bundle, since it brings the
+files of its page along: `--external:typeorm-studio` in esbuild, `externals` in webpack,
+`serverExternalPackages` in Next.js.
+
+You can mount it before your app calls `AppDataSource.initialize()`: a request that comes
+early waits a moment for it.
 
 It works before or after `express.json()`. After it, that parser's size limit
 (100 kB unless you set one) also applies to what you save in Studio, so mounting
@@ -521,14 +574,26 @@ Without it, requests for that name get a 403 that names the option. Pass
 `allowedHosts: "all"` to switch the check off, but only behind a proxy that
 already checks the `Host` header.
 
+A proxy in front of Studio should pass on the browser's `Host` header. In nginx:
+
+```nginx
+location /admin/studio/ {
+  proxy_pass http://127.0.0.1:5555/;
+  proxy_set_header Host $http_host;
+}
+```
+
 ### Programmatic
 
 ```ts
 import { createStudioDispatcher } from "typeorm-studio";
 import { AppDataSource } from "./data-source";
 
+await AppDataSource.initialize();
 const studio = createStudioDispatcher(AppDataSource);
-const { result, queries } = await studio({ procedure: "query", table: "Post", pageIndex: 0, pageSize: 20 });
+const answer = await studio({ procedure: "query", table: "Post", pageIndex: 0, pageSize: 20 });
+if (answer.ok) console.log(answer.result, answer.queries);
+else console.error(answer.error.message);
 ```
 
 ## Security
@@ -613,18 +678,22 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 `{ procedure, … }`. Every reply is `{ ok, result | error, queries }`, where
 `queries` is the SQL the operation ran.
 
+Any request can have `timeZone`, a name such as `"Asia/Tokyo"` or `"UTC"`. Days (`2026-01-31`, `today`) and
+times without a zone are then in that zone, and otherwise in the server's.
+
 | procedure | payload | result |
 |---|---|---|
 | `introspect` | none | `{ driver, database, tables[], filterOperators[], capabilities }` |
-| `query` | `table, pageIndex, pageSize, offset?, sortOrder?, filter?, search?, joins?, count?` | `{ rows, filteredRowCount, sql, durationMs }` |
-| `export` | `table, sortOrder?, filter?, search?, joins?, limit?` | `{ columns, rows, total, truncated }` (at most 100,000 rows) |
+| `query` | `table, pageIndex, pageSize, offset?, sortOrder?, filter?, search?, joins?, count?, countWithin?, rows?, largeOver?` | `{ rows, filteredRowCount, sql, durationMs, counting? }`. With `countWithin` (ms), a count that takes longer is left out and `counting` is `true`: `rows: false` asks for it alone. With `largeOver` (bytes), larger binary values come as `{ "$studioLarge": <bytes> }` |
+| `export` | `table, sortOrder?, filter?, search?, joins?, limit?` | `{ columns, rows, total, truncated }` (at most 100,000 rows, fewer if they are very large) |
 | `view-sql` | same as `query` | `{ sql }`: the page's SELECT with its values written in; nothing is run (SQL databases) |
 | `insert` | `table, rows[], existing?` | `{ rows }`. Fails with `RowExists` if a primary key is already in the table, unless `existing` is `"update"` |
 | `update` | `table, updates[{ row (pk), changes, original? }]` | `{ rows }`. With `original` (the changed columns' values as loaded), a row that changed since fails the whole save with an `EditConflict` error. |
 | `delete` | `table, rows[] (pk), asLoaded?` | `{ affected }`. With `asLoaded: true`, `rows` hold the values as loaded, and nothing is deleted if one of them changed since (`EditConflict`). |
-| `save` | `table, rows[]?, existing?, updates[]?, deletes[]?, asLoaded?` | `{ inserted[], updated[], affected }`. New rows, edits and deletions (as in the three requests above) in one transaction, in this order: if one fails, nothing is saved. |
+| `save` | `table, rows[]?, existing?, updates[]?, deletes[]?, asLoaded?, largeOver?` | `{ inserted[], updated[], affected }`. New rows, edits and deletions (as in the three requests above) in one transaction, in this order: if one fails, nothing is saved. |
 | `rows-sql` | `table, rows[] (pk)` | `{ sql, rows }`: `INSERT` statements in the database's dialect (SQL databases only, at most 1,000 rows) |
-| `raw` | `sql`, `params?` (values for `:name` placeholders, bound by the driver) | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, durationMs, error }], error, note }` (`rows` and `rowCount` are the last statement's) |
+| `raw` | `sql`, `params?` (values for `:name` placeholders, bound by the driver), `runId?` (any text, with which `raw-cancel` can stop it) | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, truncated?, durationMs, error }], error, note }` (at most the first 100,000 rows of a statement, fewer if they are very large, then `truncated` is `true`; `rows` and `rowCount` are the last statement's) |
+| `raw-cancel` | `runId` | `{ cancelled }`. On PostgreSQL, MySQL, MariaDB and SQL Server the statement that runs is cancelled, elsewhere the ones after it don't run |
 | `count` | `tables?` | `{ [entity]: number }` |
 | `table-structure` | `table` | `{ primaryKey[], indexes[], uniques[], checks[], exclusions[], note? }`: read from the database catalog (MongoDB: the collection's indexes) |
 | `row-estimates` | none | `{ rows: { [entity]: number }, exact }`: from the catalog without scanning (PostgreSQL `reltuples`, InnoDB `TABLE_ROWS`, SQL Server partition rows, MongoDB `estimatedDocumentCount`); exact `COUNT(*)` on SQLite |
@@ -632,7 +701,7 @@ All requests are `POST /api` with `Content-Type: application/json` and body
 | `sql-schema` | none | `{ dialect, namespace }` |
 | `table-ddl` | `table` | `{ statements[], note }`: the CREATE TABLE (with indexes and foreign keys) or CREATE VIEW that TypeORM would run for the entity. Nothing is executed. SQL databases only. |
 | `sql-lint` | `sql` | `{ diagnostics[] }` |
-| `sql-explain` | `sql, analyze?` | `{ plans[{ statement, from, to, text, rows, note, error }] }` (at most 20 statements) |
+| `sql-explain` | `sql, analyze?, runId?` (`raw-cancel` stops an analysis) | `{ plans[{ statement, from, to, text, rows, note, error }] }` (at most 20 statements) |
 | `insights` | `since?, limit?, includeStudio?, reset?, sort?` (`total`, `avg`, `p95`, `max`, `count`, `rows`, `errors`, `lastSeen`) | `{ totalQueries, studioQueries, queries[] }` |
 | `schema-diff` | none | `{ inSync, up[], down[] }` |
 | `migrations` | none | `{ configured, migrations[] }` |
