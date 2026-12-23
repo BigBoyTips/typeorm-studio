@@ -7,7 +7,7 @@ import type { DataSource } from "typeorm";
 import { MAX_PAGE_SIZE, StudioError, TypeormStudioAdapter } from "./adapter";
 import { CapturedQuery, QueryInsights, studioContext } from "./insights";
 import { MongoStudioAdapter } from "./mongo";
-import { describeDbObject, dropDbObject, listDbObjects, runDbObject, saveDbObject, supportsDbObjects } from "./objects";
+import { callDbObject, describeDbObject, dropDbObject, listDbObjects, runDbObject, saveDbObject, supportsDbObjects } from "./objects";
 import { migrationStatus, schemaDiff } from "./schema";
 import type { ColumnFilter, ExportResult, FilterGroup, QueryDetails, SortOrderItem, StudioRequest, StudioResponse } from "./types";
 
@@ -45,6 +45,12 @@ export interface StudioHandlerOptions {
    * use Studio shouldn't see that code.
    */
   dbObjects?: boolean;
+  /**
+   * Stop a procedure or function run from the Objects view after this many milliseconds
+   * (default: no limit). The database is asked to cancel the statement; what it changed before
+   * then may be kept, unless the run was to be rolled back.
+   */
+  runTimeoutMs?: number;
   /**
    * Host names Studio answers to, as DNS-rebinding protection. By default only `localhost`,
    * `*.localhost` and IP addresses are accepted. List the names you serve Studio under
@@ -110,6 +116,8 @@ const LOCKED_PAGE = `<!doctype html><meta charset="utf-8"><title>TypeORM Studio<
 
 const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "insights", "schema-diff", "migrations", "db-objects", "db-object"]);
 
+const formatSeconds = (ms: number) => `${Math.round(ms / 100) / 10} s`;
+
 /** Most rows one `export` request returns; the result says when it stopped early. */
 export const EXPORT_MAX_ROWS = 100_000;
 
@@ -129,6 +137,24 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
   const assertDbObjects = () => {
     if (!dbObjects) throw new StudioError(options.dbObjects === false ? "Database objects are disabled" : `Database objects are not available for ${dataSource.options.type}`);
   };
+
+  /** Runs that can still be stopped, by the id their caller gave. */
+  const runs = new Map<string, AbortController>();
+  const runTimeout = Math.max(0, Math.floor(Number(options.runTimeoutMs) || 0));
+
+  async function runObject(req: Extract<StudioRequest, { procedure: "db-object-run" }>) {
+    const runId = typeof req.runId === "string" && req.runId ? req.runId.slice(0, 100) : null;
+    if (runId && runs.has(runId)) throw new StudioError("A run with this id is already going");
+    const controller = new AbortController();
+    if (runId) runs.set(runId, controller);
+    const timer = runTimeout ? setTimeout(() => controller.abort(new StudioError(`Stopped after ${formatSeconds(runTimeout)}`)), runTimeout) : null;
+    try {
+      return await runDbObject(dataSource, req.type, req.id, req.args, { rollback: req.rollback === true, signal: controller.signal });
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (runId) runs.delete(runId);
+    }
+  }
 
   async function handle(req: StudioRequest): Promise<unknown> {
     if (options.readOnly && !READ_ONLY_PROCEDURES.has(req.procedure)) {
@@ -202,7 +228,16 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         return saveDbObject(dataSource, req);
       case "db-object-run":
         assertDbObjects();
-        return runDbObject(dataSource, req.type, req.id, req.args);
+        return runObject(req);
+      case "db-object-run-cancel": {
+        assertDbObjects();
+        const run = typeof req.runId === "string" ? runs.get(req.runId) : undefined;
+        run?.abort(new StudioError("Cancelled"));
+        return { cancelled: !!run };
+      }
+      case "db-object-call":
+        assertDbObjects();
+        return callDbObject(dataSource, req.type, req.id, req.args);
       case "db-object-drop":
         assertDbObjects();
         return dropDbObject(dataSource, req.type, req.id, req.cascade === true);

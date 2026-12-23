@@ -722,10 +722,14 @@ pre.ddl { background: var(--bg-3); border: 0; border-radius: 8px; padding: 8px; 
 .ob-arg-name .ep-type { white-space: normal; overflow-wrap: anywhere; color: var(--muted); }
 .ob-args .unset::placeholder { font-style: italic; }
 .ob-run-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+.ob-arg-err { grid-column: 2 / -1; margin-top: -4px; }
+.ob-run-rollback { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.ob-messages { margin: 0; padding: 8px 10px; max-height: 160px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #ob-run-result:not(:empty) { margin-bottom: 12px; }
 #ob-run-result > * + * { margin-top: 8px; }
 .ob-result { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
 @media (max-width: 760px) {
   .ob-args { grid-template-columns: minmax(0, 1fr) 104px; }
   .ob-arg-name { grid-column: 1 / -1; }
+  .ob-arg-err { grid-column: 1 / -1; }
 }

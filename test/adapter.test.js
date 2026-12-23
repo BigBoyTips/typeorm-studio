@@ -3,7 +3,7 @@ require("reflect-metadata");
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { DataSource, EntitySchema } = require("typeorm");
-const { createStudioDispatcher } = require("../dist");
+const { createStudioDispatcher, RUN_MAX_ROWS } = require("../dist");
 const { splitStatements } = require("../dist/adapter");
 
 // TEST_DB=postgres|mysql|mariadb|mssql runs the same suite against a live server (see CONTRIBUTING.md, "Tests").
@@ -896,7 +896,7 @@ test("database objects", async (t) => {
       assert.ok((await call({ procedure: "count", tables: ["Book"] })).Book > 0);
 
       const closed = await run("procedure", "close_book", [v("1"), v(null)]);
-      if (DB === "postgres") assert.deepEqual(closed.sets, [[{ done: true }]]);
+      if (DB === "postgres") assert.deepEqual([closed.sets, closed.out], [[], [{ name: "done", value: true }]], "OUT values are output parameters");
       else {
         const [done, ...others] = closed.out;
         assert.deepEqual([done.name, String(done.value), others.length], DB === "mssql" ? ["@done", "yes", 0] : ["done", "1", 0]);
@@ -938,6 +938,129 @@ test("database objects", async (t) => {
         }
       } finally {
         await ds.query(`DROP ${type.toUpperCase()} many`);
+      }
+    });
+
+    await t.test("run: row limit, rollback, cancel, timeout, messages and call statements", { skip: DB === "sqlite" }, async () => {
+      const v = (value) => ({ value });
+      const def = { useDefault: true };
+      const pages = async () => Number((await ds.query(`SELECT pages FROM book WHERE id = 1`))[0].pages);
+      const setup = {
+        postgres: [
+          "CREATE FUNCTION studio_rows(n integer) RETURNS SETOF integer LANGUAGE sql AS $$ SELECT generate_series(1, n) $$",
+          "CREATE FUNCTION studio_bump(n integer) RETURNS integer LANGUAGE sql AS $$ UPDATE book SET pages = pages + n WHERE id <= 2 RETURNING 1 $$",
+          "CREATE PROCEDURE studio_bump_p(n integer) LANGUAGE sql AS $$ UPDATE book SET pages = pages + n WHERE id = 1 $$",
+          "CREATE PROCEDURE studio_wait() LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(30); END $$",
+          "CREATE PROCEDURE studio_say() LANGUAGE plpgsql AS $$ BEGIN RAISE NOTICE 'hello %', 1; END $$",
+          "CREATE FUNCTION studio_echo(s text) RETURNS text IMMUTABLE LANGUAGE sql AS $$ SELECT s $$",
+        ],
+        mssql: [
+          "CREATE FUNCTION studio_rows(@n int) RETURNS TABLE AS RETURN SELECT TOP (@n) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS i FROM sys.all_objects a CROSS JOIN sys.all_objects b",
+          "CREATE PROCEDURE studio_bump_p @n int AS UPDATE book SET pages = pages + @n WHERE id = 1",
+          "CREATE PROCEDURE studio_commit AS BEGIN UPDATE book SET pages = pages WHERE id = 1; COMMIT; END",
+          "CREATE PROCEDURE studio_wait AS WAITFOR DELAY '00:00:30'",
+          "CREATE PROCEDURE studio_say AS BEGIN PRINT 'hello 1'; RAISERROR('careful', 10, 1); END",
+          "CREATE FUNCTION studio_echo(@s nvarchar(50)) RETURNS nvarchar(50) AS BEGIN RETURN @s END",
+        ],
+      }[DB] || [
+        "CREATE PROCEDURE studio_rows(IN n INT) BEGIN WITH d AS (SELECT 0 AS x UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) SELECT a.x + b.x * 10 + c.x * 100 + e.x * 1000 AS i FROM d a, d b, d c, d e WHERE a.x + b.x * 10 + c.x * 100 + e.x * 1000 < n; END",
+        "CREATE PROCEDURE studio_bump_p(IN n INT) UPDATE book SET pages = pages + n WHERE id = 1",
+        "CREATE PROCEDURE studio_wait() UPDATE book SET pages = pages WHERE id = 1",
+        "CREATE PROCEDURE studio_say() SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT = 'hello 1'",
+        "CREATE FUNCTION studio_echo(s VARCHAR(50)) RETURNS VARCHAR(50) DETERMINISTIC RETURN s",
+      ];
+      const routines = setup.map((sql) => [/CREATE (\w+) (\w+)/.exec(sql)[1].toLowerCase(), /CREATE \w+ (\w+)/.exec(sql)[1]]);
+      for (const sql of setup) await ds.query(sql);
+      try {
+        const id = async (type, name) => (await named(type, name)).id;
+        const run = async (type, name, args, extra = {}) => call({ procedure: "db-object-run", type, id: await id(type, name), args, ...extra });
+        const rowsType = DB === "mysql" || DB === "mariadb" ? "procedure" : "function";
+
+        // at most RUN_MAX_ROWS rows per set, and a flag where there were more
+        const many = await run(rowsType, "studio_rows", [v("1500")]);
+        assert.equal(many.sets[0].length, RUN_MAX_ROWS);
+        assert.deepEqual(many.truncated, [true]);
+        const few = await run(rowsType, "studio_rows", [v("5")]);
+        assert.deepEqual([few.sets[0].length, few.truncated], [5, [false]]);
+
+        // what may change data, and what can be rolled back
+        const bump = await fresh("procedure", "studio_bump_p");
+        assert.deepEqual([bump.changesData, bump.canRollback], [true, DB === "postgres" || DB === "mssql"]);
+        const echo = await fresh("function", "studio_echo");
+        assert.equal(echo.changesData, DB === "mysql" || DB === "mariadb", "MySQL doesn't enforce what a function declares");
+
+        const start = await pages();
+        if (bump.canRollback) {
+          const r = await run("procedure", "studio_bump_p", [v("5")], { rollback: true });
+          assert.equal(r.rolledBack, true);
+          if (DB === "postgres") assert.equal(r.affected, 1, "counted within the transaction");
+          assert.equal(await pages(), start, "rolled back");
+        } else {
+          await assert.rejects(run("procedure", "studio_bump_p", [v("5")], { rollback: true }), /can't roll back/);
+        }
+        const kept = await run("procedure", "studio_bump_p", [v("5")]);
+        assert.equal(kept.rolledBack, false);
+        assert.equal(await pages(), start + 5, "kept");
+        await run("procedure", "studio_bump_p", [v("-5")]);
+        if (DB === "postgres") {
+          const f = await run("function", "studio_bump", [v("1")]);
+          assert.equal(f.affected, 2, "a function's changes are counted");
+          await run("function", "studio_bump", [v("-1")]);
+        }
+        if (DB === "mssql") {
+          await assert.rejects(run("procedure", "studio_commit", [], { rollback: true }), /ended Studio's transaction/);
+        }
+
+        // cancel and time out: the database is asked to stop the statement
+        let holder = null;
+        if (DB === "mysql" || DB === "mariadb") {
+          // a row lock to wait on: KILL QUERY lets an interrupted SLEEP return without an error
+          holder = ds.createQueryRunner();
+          await holder.connect();
+          await holder.startTransaction();
+          await holder.query("SELECT id FROM book WHERE id = 1 FOR UPDATE");
+        }
+        try {
+          const started = Date.now();
+          const going = run("procedure", "studio_wait", [], { runId: "r1" });
+          await new Promise((r) => setTimeout(r, 500));
+          await assert.rejects(run("procedure", "studio_wait", [], { runId: "r1" }), /already going/);
+          assert.deepEqual(await call({ procedure: "db-object-run-cancel", runId: "r1" }), { cancelled: true });
+          await assert.rejects(going, (e) => e.message === "Cancelled. What it changed before it stopped may have been kept.");
+          assert.ok(Date.now() - started < 10_000, "stopped well before it would have ended");
+          assert.deepEqual(await call({ procedure: "db-object-run-cancel", runId: "r1" }), { cancelled: false }, "the run is gone");
+
+          const limited = createStudioDispatcher(ds, { runTimeoutMs: 400 });
+          const r = await limited({ procedure: "db-object-run", type: "procedure", id: await id("procedure", "studio_wait"), args: [] });
+          assert.match(r.error.message, /^Stopped after 0\.4 s\./);
+        } finally {
+          if (holder) {
+            await holder.rollbackTransaction();
+            await holder.release();
+          }
+        }
+
+        // what the routine reported
+        const said = await run("procedure", "studio_say", []);
+        assert.deepEqual(said.messages, { postgres: ["hello 1"], mssql: ["hello 1", "careful"] }[DB] || ["Warning: hello 1"]);
+
+        // a call statement with the values typed in, which runs as written
+        const echoed = async (text) => {
+          const { sql } = await call({ procedure: "db-object-call", type: "function", id: echo.id, args: [v(text)] });
+          assert.ok(sql.includes(DB === "mssql" ? "N'" : "'"), sql);
+          return Object.values((await call({ procedure: "raw", sql })).rows[0])[0];
+        };
+        for (const text of ["it's", "back\\slash \\' and \\n", "né"]) assert.equal(await echoed(text), text);
+        const add = find("function", "add_pages", DB === "postgres" ? "(a integer, b integer)" : undefined);
+        const sum = async (args) => Number(Object.values((await call({ procedure: "raw", sql: (await call({ procedure: "db-object-call", type: "function", id: add.id, args })).sql })).rows[0])[0]);
+        assert.equal(await sum([v("3"), v("4")]), 7);
+        if (DB === "postgres") assert.equal(await sum([v("3"), def]), 5, "the default is written out");
+        const closeBook = (await call({ procedure: "db-object-call", type: "procedure", id: find("procedure", "close_book").id, args: [v("1"), v(DB === "postgres" ? "false" : DB === "mssql" ? "no" : null)] })).sql;
+        assert.ok(!/NULL/.test(closeBook.split("\n").find((l) => /1/.test(l)) ?? ""), closeBook);
+        await call({ procedure: "raw", sql: closeBook });
+        await assert.rejects(call({ procedure: "db-object-call", type: "function", id: add.id, args: [v("1")] }), /Expected 2 arguments/);
+      } finally {
+        for (const [type, name] of routines.reverse()) await ds.query(`DROP ${type.toUpperCase()} ${name}`);
       }
     });
 
