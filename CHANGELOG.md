@@ -645,6 +645,11 @@ All notable changes to this project are listed here. The format follows
   from another folder. Every table then said "no such table".
 - **Foreign keys declared with `@ForeignKey()`,** without a relation, are foreign keys in Studio too: with the link to the
   row, its name on hover, the picker, sample rows that fit, and a line in the diagram. So are those of a closure table.
+- **Lock edits is one database's own again.** With a data source set up by `url`, or with databases of the same name on two
+  servers, projects opened on the same address shared the switch: unlocking the development database unlocked production.
+  Hidden columns, saved views and the other table settings are now kept per database too, so a column hidden in one
+  project is no longer hidden in another that has a table of that name. What you had is taken over.
+- **The name of the database** shows at the bottom of the sidebar and in the tab's title with a `url` as well.
 
 ## [2.2.2] - 2026-12-20
 

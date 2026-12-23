@@ -23,6 +23,7 @@ import {
   changedColumns,
   notDeleted,
 } from "./adapter";
+import { connectionId } from "./connection-id";
 import { EntityIds } from "./entity-id";
 import { logStudioOperation } from "./insights";
 import { relativeDate, relativeDay } from "./relative-date";
@@ -190,6 +191,7 @@ export class MongoStudioAdapter {
     return {
       driver: ds.options.type,
       database: driver.database ?? null,
+      connection: connectionId(ds),
       tables,
       filterOperators: FILTER_OPERATORS,
     };

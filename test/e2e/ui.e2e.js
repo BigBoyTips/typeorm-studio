@@ -768,7 +768,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   });
 
   await step("joined columns that no longer exist are left out, and the table still opens", async () => {
-    const key = "typeorm-studio:joins";
+    const key = await page.evaluate(() => Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:joins:better-sqlite3:")));
     await go("#table=tag&view=table");
     const before = await page.evaluate((k) => localStorage.getItem(k), key);
     await page.evaluate((k) => localStorage.setItem(k, JSON.stringify({ Post: ["author.name", "author.gone", "gone.x"], User: ["gone.x"] })), key);
@@ -957,11 +957,11 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
       const menu = await page.textContent("#menu");
       for (const name of ["first tab", "second tab", "first tab again"]) assert(menu.includes(name), `${name}: ${menu}`);
       await page.keyboard.press("Escape");
-      const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("typeorm-studio:views")));
+      const stored = await page.evaluate(() => JSON.parse(localStorage.getItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:views:better-sqlite3:")))));
       assert(Object.values(stored).flat().some((v) => v.name === "of tag"), "another table's view");
     } finally {
       await other.close();
-      await page.evaluate(() => localStorage.removeItem("typeorm-studio:views"));
+      await page.evaluate(() => localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:views:better-sqlite3:"))));
       await page.reload();
       await page.waitForSelector("#grid tbody tr[data-r]");
     }
@@ -1613,7 +1613,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert((await widths()).id === fit.id, "kept after a reload");
     // one column, while another is pinned
     await page.click("#columns-btn"); await page.locator("#menu .m-item", { hasText: "Reset column widths" }).click();
-    assert((await widths()).id < fit.id && (await page.evaluate(() => !JSON.parse(localStorage.getItem("typeorm-studio:widths")).Post)), "reset");
+    assert((await widths()).id < fit.id && (await page.evaluate(() => !JSON.parse(localStorage.getItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:widths:better-sqlite3:")))).Post)), "reset");
     const base = await widths();
     const th = (name) => page.locator("#grid thead th", { has: page.locator(`.name:text-is("${name}")`) });
     await th("title").hover(); await th("title").locator('button[aria-label="Pin column"]').click();
@@ -2359,7 +2359,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(excel.subarray(0, 3).toString("hex") === "efbbbf", "BOM");
     assert(excel.toString("utf8").slice(1).startsWith("id,authorId,body,"), excel.toString("utf8").slice(0, 40));
     // hide two columns
-    await page.evaluate(() => localStorage.setItem("typeorm-studio:hidden", JSON.stringify({ Post: ["body", "createdAt"] })));
+    await page.evaluate(() => localStorage.setItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:hidden:better-sqlite3:")), JSON.stringify({ Post: ["body", "createdAt"] })));
     await page.reload();
     await page.waitForSelector("#grid td[data-r]");
     await page.click("#export-btn");
@@ -2371,7 +2371,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     const csv = (await grab("post.csv")).toString();
     assert(!csv.split("\n")[0].includes("body"), csv.split("\n")[0]);
     // put things back
-    await page.evaluate(() => { localStorage.removeItem("typeorm-studio:hidden"); localStorage.removeItem("typeorm-studio:export-visible"); });
+    await page.evaluate(() => { localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:hidden:better-sqlite3:"))); localStorage.removeItem("typeorm-studio:export-visible"); });
     await page.reload();
     await page.waitForSelector("#grid td[data-r]");
   });
@@ -2832,7 +2832,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await page.keyboard.press("Enter");
     assert(/Previewed edit/.test(await field("title").textContent()) && /unsaved/.test(await field("title").textContent()), await field("title").textContent());
     await page.click("#discard-btn");
-    await page.evaluate(() => localStorage.removeItem("typeorm-studio:hidden"));
+    await page.evaluate(() => localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:hidden:better-sqlite3:"))));
     // stays open after a reload, only beside tables, and closes with Esc
     await page.reload(); await page.waitForSelector("#rp-body .rp-field");
     await openView("console");
@@ -2845,7 +2845,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
   });
 
   await step("row preview: edit values in the panel, field to field, hidden columns, validation, save", async () => {
-    await page.evaluate(() => localStorage.setItem("typeorm-studio:hidden", JSON.stringify({ Post: ["body"] })));
+    await page.evaluate(() => localStorage.setItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:hidden:better-sqlite3:")), JSON.stringify({ Post: ["body"] })));
     await go("#table=post&view=table&sort=views:desc"); await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     const field = (name) => page.locator(`#rp-body .rp-field[data-col="${name}"]`);
     await cell(1, await colIndex("title")).click();
@@ -2875,7 +2875,7 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     assert(/Edited in the panel/.test(await field("title").textContent()) && !/unsaved/.test(await page.textContent("#rp-body")), "saved, same row still shown: " + await field("title").textContent());
     await page.reload(); await page.waitForSelector("#grid tbody tr[data-r]");
     assert(await page.locator("#grid td", { hasText: "Edited in the panel" }).count() === 1, "in the database");
-    await page.evaluate(() => localStorage.removeItem("typeorm-studio:hidden"));
+    await page.evaluate(() => localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith("typeorm-studio:hidden:better-sqlite3:"))));
     await page.click("#preview-btn"); await settle(400);
   });
 
@@ -3883,6 +3883,56 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
       await tab.close();
       studio.close();
       await ds.destroy();
+    }
+  });
+
+  await step("two databases on one address keep their own lock and table settings, and take over those of before", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const dir = require("fs").mkdtempSync(require("path").join(require("os").tmpdir(), "studio-two-"));
+    const col = { type: String, nullable: true };
+    const open = async (name, columns, port) => {
+      const ds = await new DataSource({ type: "better-sqlite3", database: `${dir}/${name}.sqlite`, synchronize: true, entities: [new EntitySchema({ name: "Member", columns: { id: { type: Number, primary: true }, ...columns } })] }).initialize();
+      await ds.getRepository("Member").save({ id: 1 });
+      const studio = await startStudio(ds, { port, host: "127.0.0.1", token: false, open: false, logger: false });
+      return { ds, studio, port: studio.address().port, stop: async () => { studio.close(); studio.closeAllConnections(); await ds.destroy(); } };
+    };
+    const tab = await (await browser.newContext()).newPage();
+    const heads = () => tab.$$eval("#grid thead th", (all) => all.map((h) => h.textContent).join(" "));
+    const show = async (at) => {
+      await tab.goto("about:blank");
+      await tab.goto(`http://127.0.0.1:${at.port}/#table=Member&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      return `${await tab.textContent("#conn")} | ${await heads()}`;
+    };
+    let now = await open("one", { email: col, points: col }, 0);
+    try {
+      const port = now.port;
+      // what the last version kept, for every database together
+      await tab.goto(`http://127.0.0.1:${port}/styles.css`);
+      await tab.evaluate(() => {
+        const keep = (k, v) => localStorage.setItem(`typeorm-studio:${k}`, JSON.stringify(v));
+        keep("hidden", { Member: ["email", "points"] });
+        keep("views", { Member: [{ name: "Mine", filter: null, sort: [], search: "", hidden: [], joins: [] }] });
+        keep("locked:better-sqlite3:", true);
+      });
+      const first = await show(now);
+      assert(/edits locked/.test(first) && !/email|points/.test(first), `settings of before: ${first}`);
+      await now.stop();
+      now = await open("two", { email: col, nick: col }, port);
+      const second = await show(now);
+      assert(/edits locked/.test(second) && /email/.test(second) && /nick/.test(second), `another project's hidden columns: ${second}`);
+      await tab.click("#more-btn");
+      await tab.click("#lock-toggle");
+      await tab.waitForFunction(() => !/locked/.test(document.querySelector("#conn").textContent));
+      await now.stop();
+      now = await open("one", { email: col, points: col }, port);
+      assert(/edits locked/.test(await show(now)), "unlocking one leaves the other locked");
+    } finally {
+      await tab.context().close();
+      await now.stop().catch(() => {});
+      require("fs").rmSync(dir, { recursive: true, force: true });
     }
   });
 

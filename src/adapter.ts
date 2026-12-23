@@ -1,6 +1,7 @@
 import { ExactJson, readJson, sentJson, trimEndOf } from "./exact-json";
 import { isExactMoment, jsonArrayText, parsePgArray, pgMoment, quoteNumbers } from "./pg-array";
 import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTableForeignKey, DataSource, EntityManager, EntityMetadata, ObjectLiteral, QueryRunner, SelectQueryBuilder, WhereExpressionBuilder } from "typeorm";
+import { connectionId, databaseName } from "./connection-id";
 import { inShare } from "./share";
 import type {
   TableStructure,
@@ -585,10 +586,10 @@ export class TypeormStudioAdapter {
     const tables = ds.entityMetadatas
       .map((m) => this.describe(m))
       .sort((a, b) => a.id.localeCompare(b.id));
-    const opts = ds.options as { database?: unknown };
     return {
       driver: ds.options.type,
-      database: typeof opts.database === "string" ? opts.database : null,
+      database: databaseName(ds),
+      connection: connectionId(ds),
       tables,
       filterOperators: FILTER_OPERATORS,
     };

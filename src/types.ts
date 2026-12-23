@@ -110,6 +110,8 @@ export interface StudioTable {
 export interface IntrospectResult {
   driver: string;
   database: string | null;
+  /** The same for as long as it is the same database on the same server: what the browser keeps settings by. */
+  connection: string;
   tables: StudioTable[];
   filterOperators: FilterOperator[];
 }

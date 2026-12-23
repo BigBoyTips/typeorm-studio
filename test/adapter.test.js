@@ -5011,3 +5011,31 @@ test("foreign keys declared by themselves, without a relation, are foreign keys:
     await own.destroy();
   }
 });
+
+test("the database has its name with a url too, and an id of its own that has no part of the password", async () => {
+  const { connectionId, databaseName } = require("../dist/connection-id");
+  const of = (options, driver = {}) => connectionId({ options, driver });
+  const url = "postgres://ann:s3cret@db.example:5432/app";
+  assert.equal(databaseName({ options: { type: "postgres", url }, driver: { database: "app" } }), "app");
+  assert.equal(databaseName({ options: { type: "sqljs" }, driver: {} }), null);
+  const id = of({ type: "postgres", url }, { database: "app" });
+  assert.match(id, /^[0-9a-f]{16}$/);
+  // the same database, whoever signs in and with what settings
+  assert.equal(of({ type: "postgres", url: "postgres://bob:p@ss@db.example:5432/app?sslmode=require" }, { database: "app" }), id);
+  const others = [
+    of({ type: "postgres", url: "postgres://ann:s3cret@prod.example:5432/app" }, { database: "app" }),
+    of({ type: "postgres", url: "postgres://ann:s3cret@db.example:5432/app2" }, { database: "app2" }),
+    of({ type: "postgres", host: "localhost", port: 5432, database: "app" }),
+    of({ type: "postgres", host: "localhost", port: 5433, database: "app" }),
+    of({ type: "postgres", replication: { master: { host: "a", database: "app" }, slaves: [] } }, { database: "app" }),
+    of({ type: "postgres", replication: { primary: { host: "b", database: "app" }, replicas: [] } }, { database: "app" }),
+    of({ type: "better-sqlite3", database: "a/dev.sqlite" }),
+    of({ type: "better-sqlite3", database: "b/dev.sqlite" }),
+  ];
+  assert.equal(new Set([id, ...others]).size, others.length + 1);
+  assert.equal(of({ type: "better-sqlite3", database: "dev.sqlite" }), of({ type: "better-sqlite3", database: `${process.cwd()}/dev.sqlite` }));
+
+  const result = await call({ procedure: "introspect" });
+  assert.match(result.connection, /^[0-9a-f]{16}$/);
+  if (DB !== "sqlite") assert.equal(result.database, ds.driver.database);
+});

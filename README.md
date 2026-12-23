@@ -275,7 +275,7 @@ was made (the time it carries in its first 4 bytes).
   export follow the same order. It is remembered per table.
 - **Saved views**: save the current filters, sort, search and hidden columns
   under a name (the dialog lists what will be kept), then reapply them from the **Views** menu. The button shows the
-  view you're on. Views are kept per table in the browser's local storage.
+  view you're on. Views are kept per table and database in the browser's local storage.
 - **Export** every row that matches the current filters, search and sort (not
   just the page you see) as CSV or JSON, with all columns, or only the columns
   you haven't hidden. **CSV for Excel** adds a UTF-8 byte-order mark, so Excel

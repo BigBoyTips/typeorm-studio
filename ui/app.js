@@ -90,12 +90,13 @@
     edits: new Map(), // row index -> { col: value }
     newRows: [],
     selected: new Set(),
-    pinned: store.get("pinned", {}),
-    widths: store.get("widths", {}),
-    hidden: store.get("hidden", {}), // entity id -> hidden grid column keys
-    colOrder: store.get("col-order", {}), // entity id -> "entity" (declared order) or column names in a custom order
-    views: store.get("views", {}), // entity id -> saved views [{ name, filter, sort, search, hidden, joins }]
-    joins: store.get("joins", {}), // entity id -> joined related columns, as "relation.column" paths
+    // what is kept for each table, per database (see loadTableSettings)
+    pinned: {},
+    widths: {},
+    hidden: {}, // entity id -> hidden grid column keys
+    colOrder: {}, // entity id -> "entity" (declared order) or column names in a custom order
+    views: {}, // entity id -> saved views [{ name, filter, sort, search, hidden, joins }]
+    joins: {}, // entity id -> joined related columns, as "relation.column" paths
     focus: null, // { r, c } display-row / visible-column indexes
     anchor: null,
     reqId: 0,
@@ -187,10 +188,36 @@
       return f && f.kind === "FilterGroup" && ok(f) ? f : null;
     } catch { return null; }
   }
-  /** The table last opened in the table view, per database: where a bare link opens next time. */
-  const lastTableKey = () => `last-table:${S.meta.driver}:${S.meta.database || ""}`;
+  /**
+   * Where a setting of this one database is kept: not of another that has the same name on another server.
+   * Before, that was by its name only, or by no name at all if it came from a url: `oldGet`.
+   */
+  const connKey = (k) => `${k}:${S.meta.driver}:${S.meta.connection}`;
+  const oldGet = (k, d) => store.get(`${k}:${S.meta.driver}:${S.meta.database || ""}`, store.get(`${k}:${S.meta.driver}:`, d));
+  const connGet = (k, d) => store.get(connKey(k), oldGet(k, d));
+  /**
+   * The settings of the tables go by the database's name: the same app's copy on another server has the same tables.
+   * SQLite files have names like database.sqlite in many projects.
+   */
+  const tablesKey = (k) => (/sqlite|sqljs/.test(S.meta.driver) ? connKey(k) : `${k}:${S.meta.driver}:${S.meta.database || ""}`);
+  function loadTableSettings() {
+    // The first time, those that were kept for all databases together, but not another project's table that has the same name
+    const known = (id, names) => {
+      const t = S.tables.get(id);
+      return t && names.every((n) => n.includes(".") || t.columns.some((c) => c.name === n) || t.relations.some((r) => n === `→${r.name}`));
+    };
+    const load = (k) => {
+      if (store.get(tablesKey(k), null) === null) {
+        const fits = ([id, v]) => known(id, k === "widths" ? Object.keys(v || {}) : Array.isArray(v) && k !== "views" ? v : []);
+        store.set(tablesKey(k), Object.fromEntries(Object.entries(store.get(k, {})).filter(fits)));
+      }
+      return store.get(tablesKey(k), {});
+    };
+    Object.assign(S, { pinned: load("pinned"), widths: load("widths"), hidden: load("hidden"), colOrder: load("col-order"), views: load("views"), joins: load("joins") });
+    vz.positions = load("viz");
+  }
   function writeHash(push = false) {
-    if (S.view === "table" && S.table) store.set(lastTableKey(), S.table);
+    if (S.view === "table" && S.table) store.set(connKey("last-table"), S.table); // where a link without a table opens next time
     const p = new URLSearchParams();
     if (S.schema) p.set("schema", S.schema);
     if (S.table && S.view === "table") setTable(p, T());
@@ -241,8 +268,7 @@
   /* ================================================================ */
   const T = () => S.tables.get(S.table);
   /** "Lock edits": the table view turns read-only in this browser, per database, until unlocked. */
-  const lockKey = () => `locked:${S.meta.driver}:${S.meta.database || ""}`;
-  const isLocked = () => !S.meta.readOnly && !!store.get(lockKey(), false);
+  const isLocked = () => !S.meta.readOnly && !!connGet("locked", false);
   const isReadOnly = () => !T() || T().readOnly || S.meta.readOnly || isLocked();
   function syncConn() {
     $("#conn").textContent = `${S.meta.driver}${S.meta.database ? " · " + S.meta.database : ""}${S.meta.readOnly ? " · read-only" : isLocked() ? " · edits locked" : ""}`;
@@ -250,7 +276,7 @@
   }
   function setLocked(on) {
     if (on && hasPending()) { toast("Save or discard your changes first", true); return; }
-    store.set(lockKey(), on);
+    store.set(connKey("locked"), on);
     syncConn();
     if (S.view === "table" && T()) render();
     toast(on ? "Edits locked: the tables are read-only in this browser" : "Edits unlocked");
@@ -291,7 +317,7 @@
   function setColumnOrder(order) {
     if (order === null) delete S.colOrder[S.table];
     else S.colOrder[S.table] = order;
-    store.setEntry("col-order", S.colOrder, S.table);
+    store.setEntry(tablesKey("col-order"), S.colOrder, S.table);
     S.focus = null;
     S.anchor = null;
     render();
@@ -345,7 +371,7 @@
     const valid = [...new Set(keys)].filter((k) => t && joinedColumn(t, k)).slice(0, MAX_JOINED);
     if (valid.length) S.joins[id] = valid;
     else delete S.joins[id];
-    store.setEntry("joins", S.joins, id);
+    store.setEntry(tablesKey("joins"), S.joins, id);
   }
   /** Change the joined columns of the open table and reload its rows. */
   function setJoins(keys) {
@@ -355,7 +381,7 @@
     if (removed.length) {
       const hidden = hiddenKeys().filter((k) => !removed.includes(k));
       if (hidden.length) S.hidden[S.table] = hidden; else delete S.hidden[S.table];
-      store.setEntry("hidden", S.hidden, S.table);
+      store.setEntry(tablesKey("hidden"), S.hidden, S.table);
       S.sort = S.sort.filter((x) => !removed.includes(x.column));
     }
     S.focus = null;
@@ -408,7 +434,7 @@
   const deletedColumn = (t = T()) => (t && t.columns.find((c) => c.isDeleteDate)) || null;
   /** Whether the open table leaves its soft-deleted rows out, as TypeORM's `find` does. MongoDB returns them always. */
   const canHideDeleted = () => !isMongo() && !!deletedColumn();
-  const deletedKey = (id) => `show-deleted:${S.meta.driver}:${S.meta.database || ""}:${id}`;
+  const deletedKey = (id) => `${tablesKey("show-deleted")}:${id}`;
   const showsDeleted = () => canHideDeleted() && store.get(deletedKey(S.table), false) === true;
   const isSoftDeleted = (dr) => { const c = dr && dr.kind === "row" && deletedColumn(); return !!c && (cellValue(dr, c.name) ?? null) !== null; };
   function setShowDeleted(on) {
@@ -715,8 +741,8 @@
     });
   }
   /** Tables pinned to the top of the sidebar, per database (the same table name means different things elsewhere). */
-  const pinsKey = () => `pinned-tables:${S.meta.driver}:${S.meta.database || ""}`;
-  const pinnedTables = () => new Set(store.get(pinsKey(), []));
+  const pinsKey = () => tablesKey("pinned-tables");
+  const pinnedTables = () => new Set(store.get(pinsKey(), oldGet("pinned-tables", [])));
   function togglePinTable(id) {
     const pins = pinnedTables();
     if (pins.has(id)) pins.delete(id); else pins.add(id);
@@ -2176,13 +2202,13 @@
     grid.classList.remove("measuring");
     const widths = (S.widths[S.table] ||= {});
     cols.forEach((gc, i) => { if (!only || gc.key === only) widths[gc.key] = Math.min(FIT_MAX, Math.max(FIT_MIN, Math.ceil(natural[i]) + 1)); });
-    store.setEntry("widths", S.widths, S.table);
+    store.setEntry(tablesKey("widths"), S.widths, S.table);
     wrap.scrollTo(...at);
     layoutColumns(); // also takes the rows out of view back out of the page
   }
   function resetWidths() {
     delete S.widths[S.table];
-    store.setEntry("widths", S.widths, S.table);
+    store.setEntry(tablesKey("widths"), S.widths, S.table);
     layoutColumns();
   }
   let resizedAt = 0;
@@ -2216,7 +2242,7 @@
           window.removeEventListener("mouseup", up);
           if (!moved) return; // a plain click: redrawing here would swallow a double-click
           resizedAt = Date.now(); // the click that ends a drag is not a click on the header
-          store.setEntry("widths", S.widths, S.table);
+          store.setEntry(tablesKey("widths"), S.widths, S.table);
           if ((S.pinned[S.table] || []).length) layoutColumns();
         };
         window.addEventListener("mousemove", move);
@@ -2227,7 +2253,7 @@
   function togglePin(key) {
     const pins = S.pinned[S.table] || [];
     S.pinned[S.table] = pins.includes(key) ? pins.filter((k) => k !== key) : [...pins, key];
-    store.setEntry("pinned", S.pinned, S.table);
+    store.setEntry(tablesKey("pinned"), S.pinned, S.table);
     S.focus = null;
     S.anchor = null;
     renderGrid();
@@ -2993,7 +3019,7 @@
   function setHidden(keys) {
     if (keys.length) S.hidden[S.table] = keys;
     else delete S.hidden[S.table];
-    store.setEntry("hidden", S.hidden, S.table);
+    store.setEntry(tablesKey("hidden"), S.hidden, S.table);
     S.focus = null;
     S.anchor = null;
     renderToolbar();
@@ -3125,7 +3151,7 @@
   /* ---------- saved views (filter, sort, search and hidden columns, per table) ---------- */
   const clone = (v) => JSON.parse(JSON.stringify(v));
   /** As stored now: another tab may have saved one. */
-  const savedViews = () => (S.views = store.get("views", S.views))[S.table] || [];
+  const savedViews = () => (S.views = store.get(tablesKey("views"), S.views))[S.table] || [];
   const viewKey = (v) => JSON.stringify([v.filter || emptyGroup(), v.sort || [], v.search || "", [...(v.hidden || [])].sort(), [...(v.joins || [])].sort()]);
   const currentView = () => ({ filter: S.filter, sort: S.sort, search: S.search, hidden: hiddenKeys(), joins: joinKeys() });
   const activeView = () => { const k = viewKey(currentView()); return savedViews().find((v) => viewKey(v) === k) || null; };
@@ -3143,7 +3169,7 @@
   function storeViews(list) {
     if (list.length) S.views[S.table] = list;
     else delete S.views[S.table];
-    store.setEntry("views", S.views, S.table);
+    store.setEntry(tablesKey("views"), S.views, S.table);
     renderToolbar();
   }
   /** Name the current view in a popover anchored to the Views button (Enter saves, Esc cancels). */
@@ -3193,7 +3219,7 @@
     const hidden = (v.hidden || []).filter((k) => keys.has(k));
     if (hidden.length) S.hidden[S.table] = hidden;
     else delete S.hidden[S.table];
-    store.setEntry("hidden", S.hidden, S.table);
+    store.setEntry(tablesKey("hidden"), S.hidden, S.table);
     S.filter = clone(v.filter || emptyGroup());
     S.sort = clone(v.sort || []);
     S.search = v.search || "";
@@ -4638,7 +4664,7 @@
   /* ================================================================ */
   /* VISUALIZER                                                       */
   /* ================================================================ */
-  const vz = { x: 40, y: 30, k: 1, positions: store.get("viz", {}), fitted: false, sel: null, dragged: false };
+  const vz = { x: 40, y: 30, k: 1, positions: {}, fitted: false, sel: null, dragged: false };
   function enterVisualizer() {
     renderErd();
     loadDrift(false);
@@ -4888,7 +4914,7 @@
         header.removeEventListener("pointermove", move);
         header.removeEventListener("pointerup", up);
         vz.positions[id] = { x: card.offsetLeft, y: card.offsetTop };
-        store.setEntry("viz", vz.positions, id);
+        store.setEntry(tablesKey("viz"), vz.positions, id);
       };
       header.addEventListener("pointermove", move);
       header.addEventListener("pointerup", up);
@@ -7094,6 +7120,7 @@
     wire();
     try {
       await bootMeta();
+      loadTableSettings();
     } catch (e) {
       toast(`Could not load the schema: ${e.message}`, true);
       return;
@@ -7111,7 +7138,7 @@
     readHash();
     if (!S.table && !location.hash.includes("table=")) {
       // a link without a table reopens the last one, if it still exists (and is in the linked schema)
-      const last = S.tables.get(store.get(lastTableKey(), ""));
+      const last = S.tables.get(connGet("last-table", ""));
       if (last && (!S.schema || schemaOf(last) === S.schema)) {
         S.table = last.id;
         S.schema = schemaOf(last);
