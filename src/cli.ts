@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import "reflect-metadata";
 import * as fs from "fs";
-import { register } from "module";
+import Module = require("module");
 import * as path from "path";
 import { spawn } from "child_process";
 import { pathToFileURL } from "url";
@@ -101,6 +101,12 @@ function describeLoadError(e: unknown): string {
     const from = err.requireStack?.[0];
     if (name) return `it needs "${name}", which is not installed or not found${from ? ` (required from ${from})` : ""}`;
   }
+  // TypeORM's own text asks for a setting that tsx pays no attention to
+  if (err.name === "ColumnTypeUndefinedError" && withTsx) {
+    const what = /^Column type for \S+ is not defined/.exec(err.message)?.[0] ?? err.message;
+    const instead = newTypeScript() ? `\`ts-node\` with \`${TYPESCRIPT_6}\`` : "`ts-node`";
+    return `${what}. Loaded with tsx, columns need their type, as in @Column("varchar"): tsx doesn't pass on the types of properties. Or install ${instead}, which does`;
+  }
   const at = e instanceof SyntaxError && err.stack ? /^(.+:\d+)\n/.exec(err.stack)?.[1] : undefined;
   return at ? `${err.name}: ${err.message} (at ${at})` : `${err.name === "Error" ? "" : err.name + ": "}${err.message}`;
 }
@@ -150,31 +156,136 @@ function isEsModule(file: string): boolean {
   }
 }
 
+let withTsx = false;
+
+function isInstalled(name: string): boolean {
+  try {
+    return !!projectRequire.resolve(name);
+  } catch {
+    return false;
+  }
+}
+
+const TYPESCRIPT_6 = "@typescript/typescript6";
+
+/**
+ * ts-node compiles through the API of TypeScript, which version 7 no longer has. Microsoft publishes version 6
+ * under another name for that: use it where the project has it and chose no compiler itself.
+ */
+function chooseCompiler() {
+  const compiles = (name: string) => {
+    try {
+      return typeof (projectRequire(name) as { transpileModule?: unknown }).transpileModule === "function";
+    } catch {
+      return false;
+    }
+  };
+  if (!process.env.TS_NODE_COMPILER && !compiles("typescript") && compiles(TYPESCRIPT_6)) process.env.TS_NODE_COMPILER = TYPESCRIPT_6;
+}
+
+/** The version of the project's TypeScript, if it is one that ts-node can't compile with. */
+function newTypeScript(): string | undefined {
+  try {
+    const { version = "" } = projectRequire("typescript") as { version?: string };
+    return Number(version.split(".")[0]) >= 7 ? version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Lets Node load the TypeScript of an ES module project ("type": "module"), as `typeorm-ts-node-esm` and
  * `tsx` do: the loaders for `require` refuse it, and TypeORM reads such a project's entity globs with `import`.
  */
 function registerEsModules(): boolean {
   try {
-    register(pathToFileURL(projectRequire.resolve("ts-node/esm")), pathToFileURL(process.cwd() + path.sep));
+    Module.register(pathToFileURL(projectRequire.resolve("ts-node/esm")), pathToFileURL(process.cwd() + path.sep));
     return true;
   } catch {
     try {
       (projectRequire("tsx/esm/api") as { register(): unknown }).register();
       projectRequire("tsx/cjs");
-      return true;
+      return (withTsx = true);
     } catch {
       return false; // neither is there, or in a version without it
     }
   }
 }
 
+/**
+ * ts-node compiles `import … from "src/users/user.entity"` and other `baseUrl` and `paths` of tsconfig.json
+ * as they are. With `tsconfig-paths` in the project, as in one that NestJS made, look there for what Node
+ * doesn't find by itself: a folder src/typeorm never stands in for the package.
+ */
+function registerTsconfigPaths(): boolean {
+  type Paths = { loadConfig(cwd: string): { resultType: string; absoluteBaseUrl: string; paths: Record<string, string[]>; addMatchAll?: boolean }; createMatchPath(...args: unknown[]): (name: string) => string | undefined };
+  let paths: Paths;
+  try {
+    paths = projectRequire("tsconfig-paths") as Paths;
+  } catch {
+    return false;
+  }
+  const config = paths.loadConfig(process.cwd());
+  if (config.resultType !== "success") return true;
+  const match = paths.createMatchPath(config.absoluteBaseUrl, config.paths, undefined, config.addMatchAll);
+  const loader = Module as unknown as { _resolveFilename(name: string, ...rest: unknown[]): string };
+  const resolve = loader._resolveFilename;
+  loader._resolveFilename = function (name, ...rest) {
+    try {
+      return resolve.call(this, name, ...rest);
+    } catch (e) {
+      const found = (e as { code?: string }).code === "MODULE_NOT_FOUND" && !/^[./]/.test(name) ? match(name) : undefined;
+      if (!found) throw e;
+      return resolve.call(this, found, ...rest);
+    }
+  };
+  return true;
+}
+
+/** A database that begins empty and ends with the process: its tables are there only if TypeORM makes them. */
+function inMemory(ds: DataSource): boolean {
+  const o = ds.options as { type: string; database?: unknown; location?: unknown };
+  return o.type === "sqljs" ? !o.location : /sqlite/.test(o.type) && o.database === ":memory:";
+}
+
+/**
+ * Opening a database to look at it must not change it: `dropSchema` would empty it and `synchronize` can drop
+ * columns, as when the entities are those of another branch. The TypeORM CLI turns the same options off.
+ */
+const CHANGES_SCHEMA = ["dropSchema", "synchronize", "migrationsRun"] as const;
+const turnedOff = new WeakMap<object, string[]>();
+function leaveSchema(ds: DataSource) {
+  if (ds.isInitialized || inMemory(ds)) return;
+  const on = CHANGES_SCHEMA.filter((name) => ds.options[name]);
+  if (!on.length) return;
+  turnedOff.set(ds, on);
+  ds.setOptions(Object.fromEntries(on.map((name) => [name, false])));
+}
+
+/** SQLite makes an empty file of a path that isn't there, as when a relative one is opened from another folder. */
+const newFiles = new WeakMap<object, string>();
+function noteNewFile(ds: DataSource) {
+  const { type, database } = ds.options as { type: string; database?: unknown };
+  if (!/^(better-)?sqlite3?$/.test(type) || typeof database !== "string" || !database || /^(:memory:$|file:)/.test(database)) return;
+  const file = path.resolve(database);
+  if (!fs.existsSync(file)) newFiles.set(ds, file);
+}
+
+/** Data sources whose driver reached the database: what fails after that is no matter of the connection. */
+const reached = new WeakSet<object>();
 /** Data sources that their own file has begun to initialize, as TypeORM's guide shows. */
 const starting = new WeakMap<object, Promise<unknown>>();
-/** Notes who calls `initialize()`: a second call fails, and `isInitialized` is set before the entities are read. */
+/** Goes before each `initialize()`, and notes who calls it: a second call fails, and `isInitialized` is set before the entities are read. */
 function noteInitialize(Source: typeof DataSource) {
   const { initialize } = Source.prototype;
   Source.prototype.initialize = function () {
+    leaveSchema(this);
+    if (!this.isInitialized) noteNewFile(this);
+    const { driver } = this, { connect } = driver;
+    driver.connect = async () => {
+      await connect.call(driver);
+      reached.add(this);
+    };
     const done = initialize.call(this);
     // a second call fails: the first is the one to wait for
     if (!starting.has(this)) {
@@ -188,19 +299,31 @@ function noteInitialize(Source: typeof DataSource) {
 /** Same lookup rule as the TypeORM CLI: any exported DataSource instance or promise of one, or the module itself. */
 async function loadDataSource(file: string): Promise<DataSource> {
   const full = path.resolve(process.cwd(), file);
+  if (/\.(c|m)?ts$/.test(full)) chooseCompiler();
   const esm = isEsModule(full) && registerEsModules();
+  let hint = "";
+  let tsNode = false;
   if (!esm && /\.(c|m)?ts$/.test(full)) {
     // Prefer ts-node: it honours emitDecoratorMetadata, which TypeORM relies on to infer column types.
     try {
       projectRequire("ts-node/register");
-    } catch {
+      tsNode = true;
+    } catch (e) {
       try {
         projectRequire("tsx/cjs");
+        withTsx = true;
       } catch {
-        throw new Error("Loading a .ts data source needs `tsx` or `ts-node` installed in your project.");
+        if (!isInstalled("ts-node/register")) throw new Error("Loading a .ts data source needs `tsx` or `ts-node` installed in your project.");
+        const version = newTypeScript();
+        throw new Error(
+          version
+            ? `ts-node can't compile ${file} with TypeScript ${version}. Install \`${TYPESCRIPT_6}\` next to it in your project, or \`tsx\`, or pass the compiled .js file.`
+            : `ts-node could not start: ${describeLoadError(e)}`,
+        );
       }
     }
   }
+  if (tsNode && !registerTsconfigPaths()) hint = ". If that is a path of your tsconfig.json, install `tsconfig-paths` in the project";
   if (!fs.existsSync(full)) throw new Error(`Data source file not found: ${file} (looked for ${full})`);
   if (fs.statSync(full).isDirectory()) throw new Error(`${file} is a folder. Give the file in it that exports your DataSource`);
   noteInitialize(DataSource);
@@ -226,7 +349,8 @@ async function loadDataSource(file: string): Promise<DataSource> {
     // `module.exports = dataSource` (CommonJS) makes the module itself the DataSource
     candidates = await Promise.all([mod, mod.default, ...Object.values(mod)]);
   } catch (e) {
-    throw new Error(`Could not load ${file}: ${describeLoadError(e)}`);
+    const reason = describeLoadError(e);
+    throw new Error(`Could not load ${file}: ${reason}${/^it needs "(?![./])/.test(reason) ? hint : ""}`);
   }
   const ds = candidates.find((v) => v instanceof DataSource || (v && (v as DataSource).constructor?.name === "DataSource"));
   if (!ds) throw new Error(`${file} does not export a DataSource`);
@@ -254,6 +378,7 @@ function describeTarget(ds: DataSource): string {
  * AggregateError (e.g. "localhost" refused on both ::1 and 127.0.0.1) has no message at all.
  */
 function describeConnectError(e: unknown, ds: DataSource): string {
+  if (reached.has(ds)) return `Connected to ${ds.options.type}, but the data source could not start: ${describeLoadError(e)}`;
   const inner = e instanceof AggregateError ? e.errors : [];
   const messages = [...new Set(inner.map((x) => (x as Error)?.message).filter(Boolean))];
   const message = (e as Error)?.message || messages.join("; ") || String(e);
@@ -323,8 +448,15 @@ async function main() {
   const host = args.host.includes(":") ? `[${args.host}]` : args.host;
   const query = token ? `?token=${token}` : "";
   console.log(
-    `TypeORM Studio is up on http://${host}:${port}/${query}  (${ds.entityMetadatas.length} entities, ${ds.options.type}${args.readOnly ? ", read-only" : ""})`,
+    `TypeORM Studio is up on http://${host}:${port}/${query}  (${ds.entityMetadatas.length} ${ds.entityMetadatas.length === 1 ? "entity" : "entities"}, ${ds.options.type}${args.readOnly ? ", read-only" : ""})`,
   );
+  const made = newFiles.get(ds);
+  if (made) console.warn(`Warning: there was no database file ${made}, so SQLite made an empty one. A relative path starts from the current directory (${process.cwd()}).`);
+  const off = turnedOff.get(ds);
+  if (off) {
+    const names = off.map((name) => `\`${name}\``).join(" and ");
+    console.log(`${names} of the data source ${off.length > 1 ? "are" : "is"} off in Studio, which leaves the schema as it is.${off.includes("synchronize") ? " Schema drift in the Visualizer shows what it would change." : ""}`);
+  }
   if (args.open) {
     // a wildcard address is not one a browser can open: use loopback on this machine
     const local = ["0.0.0.0", "::", "[::]"].includes(args.host) ? "127.0.0.1" : host;
