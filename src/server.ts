@@ -1,3 +1,5 @@
+import { databaseMessage } from "./database-error";
+import { canDrop, canStop, reader } from "./stop";
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as http from "http";
@@ -7,6 +9,7 @@ import type { DataSource } from "typeorm";
 import { inTurn } from "./turns";
 import { inZone } from "./zone";
 import { jsonReplacer, MAX_PAGE_SIZE, StudioError, TypeormStudioAdapter } from "./adapter";
+import { Budget } from "./raw-result";
 import { checkRequest } from "./check-request";
 import { CapturedQuery, INSIGHT_SORTS, QueryInsights, studioContext } from "./insights";
 import { MongoStudioAdapter } from "./mongo";
@@ -102,6 +105,19 @@ function sameSecret(given: string | undefined, token: string): boolean {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+const COOKIE = "typeorm_studio_";
+const COOKIES_KEPT = 10;
+
+/**
+ * The cookies of earlier Studios, all but the latest. Each start has a token and so a cookie of its own, and the browser
+ * sends them to everything on localhost, whatever the port, until an app there gets more than it takes.
+ */
+function oldCookies(header: string | undefined, own: string): string[] {
+  const names = (header ?? "").split(";").map((part) => part.split("=")[0].trim());
+  // a browser sends the oldest first
+  return names.filter((n) => n !== own && n.startsWith(COOKIE) && /^[0-9a-f]{12}$/.test(n.slice(COOKIE.length))).slice(0, -(COOKIES_KEPT - 1));
+}
+
 function cookieValue(header: string | undefined, name: string): string | undefined {
   for (const part of (header ?? "").split(";")) {
     const i = part.indexOf("=");
@@ -125,6 +141,9 @@ const LOCKED_PAGE = `<!doctype html><meta charset="utf-8"><title>TypeORM Studio<
 /** What writes, opens a transaction or changes the connection. See turns.ts. */
 const TAKES_TURNS = new Set<StudioRequest["procedure"]>(["insert", "update", "delete", "save", "raw", "sql-explain", "schema-diff", "db-object-save", "db-object-run", "db-object-call", "db-object-drop"]);
 
+/** Reads that can take long on a large table, and are cancelled when their request is. */
+const LEAVABLE = new Set<StudioRequest["procedure"]>(["count", "query", "export", "column-stats"]);
+
 const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "table-ddl", "insights", "schema-diff", "migrations", "db-objects", "db-object", "table-structure", "row-estimates", "column-stats", "rows-sql"]);
 
 const formatSeconds = (ms: number) => `${Math.round(ms / 100) / 10} s`;
@@ -134,6 +153,8 @@ const CONNECT_WAIT = 3000;
 
 /** Most rows one `export` request returns; the result says when it stopped early. */
 export const EXPORT_MAX_ROWS = 100_000;
+/** About the most that one page of an export reads. */
+const PAGE_BYTES = 10_000_000;
 
 /**
  * The "BFF" (backend-for-frontend) procedure dispatcher.
@@ -169,18 +190,25 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
   const runs = new Map<string, AbortController>();
   const runTimeout = Math.max(0, Math.floor(Number(options.runTimeoutMs) || 0));
 
-  async function runObject(req: Extract<StudioRequest, { procedure: "db-object-run" }>) {
-    const runId = typeof req.runId === "string" && req.runId ? req.runId.slice(0, 100) : null;
+  /** Run what `cancelRun` can stop while it runs, if its caller gave it a name. */
+  async function stoppable<T>(id: unknown, timeout: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const runId = typeof id === "string" && id ? id.slice(0, 100) : null;
     if (runId && runs.has(runId)) throw new StudioError("A run with this id is already going");
     const controller = new AbortController();
     if (runId) runs.set(runId, controller);
-    const timer = runTimeout ? setTimeout(() => controller.abort(new StudioError(`Stopped after ${formatSeconds(runTimeout)}`)), runTimeout) : null;
+    const timer = timeout ? setTimeout(() => controller.abort(new StudioError(`Stopped after ${formatSeconds(timeout)}`)), timeout) : null;
     try {
-      return await runDbObject(dataSource, req.type, req.id, req.args, { rollback: req.rollback === true, signal: controller.signal });
+      return await work(controller.signal);
     } finally {
       if (timer) clearTimeout(timer);
       if (runId) runs.delete(runId);
     }
+  }
+
+  function cancelRun(runId: unknown, reason: string) {
+    const run = typeof runId === "string" ? runs.get(runId.slice(0, 100)) : undefined;
+    run?.abort(new StudioError(reason));
+    return { cancelled: !!run };
   }
 
   async function handle(req: StudioRequest): Promise<unknown> {
@@ -206,6 +234,10 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
           capabilities: {
             sqlEditor: !options.readOnly,
             sqlLint: !options.readOnly,
+            /** The rows of a page can come before their count (`countWithin`). */
+            lateCount: mongo || canDrop(dataSource),
+            /** Stop a script of the SQL view while it runs (`raw-cancel`). */
+            sqlStop: !options.readOnly && canStop(dataSource),
             /** Explain in the SQL view: query plans, and whether Analyze (runs the statement, rolled back) is offered. */
             sqlExplain: !options.readOnly && !mongo && adapter.explainSupport() !== null,
             sqlExplainAnalyze: !options.readOnly && !mongo && adapter.explainSupport() === "analyze",
@@ -250,11 +282,13 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       case "save":
         return adapter.save(req.table, req);
       case "raw":
-        return adapter.raw(req.sql, req.params);
+        return stoppable<unknown>(req.runId, 0, (signal) => adapter.raw(req.sql, req.params, req.runId ? signal : undefined));
+      case "raw-cancel":
+        return cancelRun(req.runId, "Stopped");
       case "sql-schema":
         return adapter.sqlSchema();
       case "sql-explain":
-        return adapter.explainPlans(req.sql, req.analyze === true);
+        return stoppable(req.runId, 0, (signal) => adapter.explainPlans(req.sql, req.analyze === true, req.runId ? signal : undefined));
       case "table-ddl":
         if (adapter instanceof MongoStudioAdapter) throw new StudioError("CREATE TABLE is not available for MongoDB");
         return adapter.tableDdl(req.table);
@@ -281,13 +315,10 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         return saveDbObject(dataSource, req);
       case "db-object-run":
         assertDbObjects();
-        return runObject(req);
-      case "db-object-run-cancel": {
+        return stoppable(req.runId, runTimeout, (signal) => runDbObject(dataSource, req.type, req.id, req.args, { rollback: req.rollback === true, signal }));
+      case "db-object-run-cancel":
         assertDbObjects();
-        const run = typeof req.runId === "string" ? runs.get(req.runId) : undefined;
-        run?.abort(new StudioError("Cancelled"));
-        return { cancelled: !!run };
-      }
+        return cancelRun(req.runId, "Cancelled");
       case "db-object-call":
         assertDbObjects();
         return callDbObject(dataSource, req.type, req.id, req.args);
@@ -320,8 +351,11 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       for (const pk of table.primaryKeys) if (!sortOrder.some((s) => s.column === pk)) sortOrder.push({ column: pk, direction: "asc" });
     }
     const rows: Record<string, unknown>[] = [];
+    const budget = new Budget();
     let total = 0;
     let after: unknown = undefined;
+    // the next page is as large as rows of the size of the last ones allow
+    let pageSize = 100;
     for (let pageIndex = 0; rows.length < limit; pageIndex++) {
       const first = pageIndex === 0;
       let filter = req.filter;
@@ -330,18 +364,20 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         filter = { kind: "FilterGroup", id: "export", after: "and", filters: req.filter?.filters.length ? [{ ...req.filter, after: "and" }, next] : [next] };
       }
       const page = await adapter.query(
-        { table: req.table, filter, search: req.search, sortOrder: keyset ? [] : sortOrder, joins: req.joins, withDeleted: req.withDeleted, pageIndex: 0, pageSize: MAX_PAGE_SIZE },
-        { count: first, limit: keyset ? undefined : limit, whole: true },
+        { table: req.table, filter, search: req.search, sortOrder: keyset ? [] : sortOrder, joins: req.joins, withDeleted: req.withDeleted, pageIndex: 0, pageSize },
+        { count: first, limit: keyset ? undefined : limit, whole: true, budget: keyset ? undefined : budget },
       );
       if (first) total = page.filteredRowCount;
-      for (const row of page.rows) rows.push(row);
-      if (!keyset || page.rows.length < MAX_PAGE_SIZE) break;
+      const before = budget.left;
+      for (const row of page.rows) if (!keyset || budget.keeps(rows.length, row)) rows.push(row);
+      if (!keyset || budget.cut || page.rows.length < pageSize) break;
+      pageSize = Math.max(1, Math.min(MAX_PAGE_SIZE, Math.floor(PAGE_BYTES / ((before - budget.left) / pageSize))));
       after = page.rows[page.rows.length - 1][keyset];
     }
     if (rows.length > limit) rows.length = limit;
     const joined = [...new Set(req.joins ?? [])];
     // the count is a query of its own: rows that went or came since don't make the export incomplete
-    if (rows.length < limit) total = rows.length;
+    if (rows.length < limit && !budget.cut) total = rows.length;
     return { columns: [...table.columns.map((c) => c.name), ...joined], rows, total, truncated: total > rows.length };
   }
 
@@ -353,7 +389,7 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       return { ok: true, result, queries: ctx.log };
     } catch (e) {
       const err = e as Error & { query?: string; at?: SentRow };
-      return { ok: false, error: { name: err.name || "Error", message: err.message, query: err.query, at: err.at }, queries: ctx.log };
+      return { ok: false, error: { name: err.name || "Error", message: databaseMessage(err), query: err.query, at: err.at }, queries: ctx.log };
     }
   };
 }
@@ -416,7 +452,7 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
   const dispatch = createStudioDispatcher(dataSource, options);
   const token = options.token || null;
   // Named after the token, so two Studios on different localhost ports don't overwrite each other's cookie.
-  const cookieName = token ? `typeorm_studio_${crypto.createHash("sha256").update(token).digest("hex").slice(0, 12)}` : "";
+  const cookieName = token ? `${COOKIE}${crypto.createHash("sha256").update(token).digest("hex").slice(0, 12)}` : "";
   return async function handler(req: http.IncomingMessage, res: http.ServerResponse) {
     const url = new URL(req.url ?? "/", "http://localhost");
     // strip any mount prefix: everything after the last "/api" or static file name
@@ -445,7 +481,10 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
       url.searchParams.delete("token");
       res.writeHead(303, {
         location: here(req, url.search),
-        "set-cookie": `${cookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`,
+        "set-cookie": [
+          `${cookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`,
+          ...oldCookies(req.headers.cookie, cookieName).map((name) => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict`),
+        ],
         "cache-control": "no-store",
       });
       res.end();
@@ -463,7 +502,10 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
       }
       let body: StudioResponse;
       try {
-        body = await dispatch((await readRequest(req)) as StudioRequest);
+        const request = (await readRequest(req)) as StudioRequest;
+        const left = new AbortController();
+        res.once("close", () => { if (!res.writableEnded) left.abort(new StudioError("Nobody waits for this any more")); });
+        body = LEAVABLE.has(request?.procedure) ? await reader.run(left.signal, () => dispatch(request)) : await dispatch(request);
       } catch (e) {
         if (e instanceof BodyTooLarge) return fail(413, e.message, { connection: "close" });
         body = { ok: false, error: { name: "BadRequest", message: (e as Error).message } };
@@ -510,6 +552,13 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
       const full = path.join(UI_DIR, file);
       const asset = full.startsWith(UI_DIR) ? await loadAsset(full) : null;
       if (!asset) {
+        // a bundler took Studio's code into the app's own file, away from its page
+        if (file === "index.html") {
+          console.error(`typeorm-studio: its page is not at ${full}. If your app is bundled, tell the bundler to leave typeorm-studio out (external)`);
+          res.writeHead(500, { "content-type": "text/plain; charset=utf-8", ...NOSNIFF });
+          res.end(req.method === "HEAD" ? undefined : "Studio can't find its own files. If your app is bundled, tell the bundler to leave typeorm-studio out (external): see its README");
+          return;
+        }
         res.writeHead(404).end("Not found");
         return;
       }
