@@ -6,6 +6,8 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-24
+
 ### Added
 
 - **Saved queries** in the SQL and Query views: name the editor's query with
