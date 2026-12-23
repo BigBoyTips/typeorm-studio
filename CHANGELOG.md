@@ -736,6 +736,8 @@ All notable changes to this project are listed here. The format follows
 - **Saving many rows is much faster when the database is far away.** Each row was a statement of its own, or two. New rows on
   PostgreSQL and MariaDB, one change to many rows, and deletions go together now: with 20 ms to the database, 300 rows
   take 0.1 to 0.3 seconds instead of 7 to 13. Different edits take half as long.
+- API: a column that is in `sortOrder` twice counts once, as it is there first. With joined columns, the pages could repeat
+  rows and leave out others.
 
 ## [2.2.2] - 2026-12-20
 
