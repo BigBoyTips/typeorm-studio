@@ -198,7 +198,10 @@ test("in / is null / ObjectId equality", { skip }, async () => {
 test("full-table search covers text, enum, array and (for numeric needles) number fields", { skip }, async () => {
   assert.equal((await q({ search: "book 2" })).filteredRowCount, 11);
   assert.equal((await q({ search: "MANUAL" })).filteredRowCount, 10);
-  assert.equal((await q({ search: "290" })).filteredRowCount, 1);
+  // an _id is found too, and ids made one after the other share most of their digits: "290" can be among them
+  const has290 = (await q()).rows.filter((r) => r.pages === 290 || String(r._id).includes("290"));
+  assert.ok(has290.some((r) => r.pages === 290));
+  assert.equal((await q({ search: "290" })).filteredRowCount, has290.length);
 });
 
 test("raw filter clause takes a Mongo query document; server-side JS is refused", { skip }, async () => {
@@ -370,6 +373,76 @@ test("a new document never overwrites the one that has its _id", { skip }, async
   }
 });
 
+test("a save of several documents is stored as a whole or not at all", { skip }, async () => {
+  const { Long, Int32, Double, Decimal128, Binary, ObjectId } = require("mongodb");
+  let after = async () => {}; // runs once a document is stored, like a listener of the application
+  const Part = new EntitySchema({
+    name: "Part",
+    tableName: "studio_part",
+    columns: { _id: { type: "string", objectId: true, primary: true }, code: { type: String }, n: { type: Number, nullable: true } },
+  });
+  const own = await new DataSource({ type: "mongodb", url: URL, entities: [Part] }).initialize();
+  try {
+    own.subscribers.push({ listenTo: () => "Part", afterInsert: (e) => after(e.entity), afterUpdate: (e) => after(e.entity) });
+    const repo = own.getMongoRepository(Part);
+    const coll = own.mongoManager.queryRunner ?? own.driver.queryRunner;
+    const raw = coll.databaseConnection.db(own.driver.database).collection("studio_part");
+    await raw.deleteMany({});
+    await raw.createIndex({ code: 1 }, { unique: true });
+    const run = createStudioDispatcher(own);
+    const exact = async () => JSON.stringify(await raw.find({}, { promoteValues: false, promoteLongs: false, bsonRegExp: true, sort: { code: 1 } }).toArray(), (k, v) => (typeof v === "bigint" ? String(v) : v));
+    await raw.insertOne({ code: "taken", big: Long.fromString("9007199254740993"), int: new Int32(1), dbl: new Double(1), dec: new Decimal128("1.10"), bin: new Binary(Buffer.from([1, 2])), re: /a/i, at: new Date(5), deep: { l: [Long.fromNumber(2), null, "x"] } });
+    await raw.insertOne({ code: "b", n: new Int32(1) });
+    const before = await exact();
+    const insert = (codes) => run({ procedure: "insert", table: "Part", rows: codes.map((code) => ({ code, n: 5 })) });
+    const failed = await insert(["x", "y", "taken", "z"]);
+    assert.deepEqual(failed.error.at, { in: "rows", index: 2 }, "which row it is about");
+    assert.match(failed.error.message, /duplicate key/);
+    assert.doesNotMatch(failed.error.message, /could not be put back/);
+    assert.equal(await exact(), before, "nothing of the insert is left");
+
+    const rows = (await run({ procedure: "query", table: "Part", pageIndex: 0, pageSize: 10, sortOrder: [{ column: "code", direction: "desc" }] })).result.rows;
+    const edits = (codes) => rows.map((r, i) => ({ row: { _id: r._id }, changes: { code: codes[i], n: 9 }, original: { code: r.code, n: r.n } }));
+    assert.match((await run({ procedure: "update", table: "Part", updates: edits(["free", "free"]) })).error.message, /duplicate key/);
+    assert.equal(await exact(), before, "every value is back, with its type");
+
+    // stored, and then the application's listener throws
+    after = async () => { throw new Error("listener"); };
+    assert.equal((await insert(["x"])).error.message, "listener");
+    assert.equal((await run({ procedure: "update", table: "Part", updates: edits(["p", "q"]) })).error.message, "listener");
+    assert.equal(await exact(), before);
+
+    // what someone else changes in the meantime is not overwritten
+    let n = 0;
+    after = async () => { if (++n === 2) await raw.updateOne({ code: "p" }, { $set: { theirs: 1 } }).then(() => { throw new Error("listener"); }); };
+    const partly = await run({ procedure: "update", table: "Part", updates: edits(["p", "q"]) });
+    assert.match(partly.error.message, /^listener\. One document of this save may be stored already and could not be put back: _id/);
+    assert.deepEqual((await raw.find({}, { sort: { code: 1 } }).toArray()).map((d) => [d.code, d.theirs]), [["b", undefined], ["p", 1]]);
+
+    after = async () => {};
+    // new documents, edits and deletions in one request
+    const three = await exact();
+    const p = (await run({ procedure: "query", table: "Part", pageIndex: 0, pageSize: 10, search: "p" })).result.rows.find((r) => r.code === "p");
+    const save = (what) => run({ procedure: "save", table: "Part", ...what });
+    const change = (code, original) => [{ row: { _id: p._id }, changes: { code }, original }];
+    assert.match((await save({ rows: [{ code: "new" }], updates: change("b") })).error.message, /duplicate key/);
+    assert.equal((await save({ rows: [{ code: "new" }], updates: change("q", { code: "older" }) })).error.name, "EditConflict");
+    assert.match((await save({ rows: [{ code: "new" }], updates: change("q"), deletes: [{ ...p, code: "older" }], asLoaded: true })).error.message, /^Not deleted/);
+    assert.equal(await exact(), three, "nothing is saved");
+    const b = await raw.findOne({ code: "b" });
+    const all = (await save({ rows: [{ code: "new" }], updates: change("q"), deletes: [{ _id: String(b._id) }] })).result;
+    assert.deepEqual([all.inserted[0].code, all.updated[0].code, all.affected], ["new", "q", 1]);
+    assert.deepEqual((await raw.find({}, { sort: { code: 1 } }).toArray()).map((d) => d.code), ["new", "q"]);
+
+    const ok = await insert(["k1", "k2"]);
+    assert.deepEqual(ok.result.rows.map((r) => r.code), ["k1", "k2"]);
+    assert.ok(ObjectId.isValid(ok.result.rows[0]._id));
+    await raw.drop();
+  } finally {
+    await own.destroy();
+  }
+});
+
 test("!= leaves out documents without a value, as on the SQL databases", { skip }, async () => {
   const { rows: made } = await call({ procedure: "insert", table: "Book", rows: [{ title: "no pages", pages: null }] });
   // createDate fills it in: take it out, as in a document written by something else
@@ -478,4 +551,183 @@ test("column-stats aggregates a field under the filter", { skip }, async () => {
   assert.deepEqual(city.top.map((t) => [t.value, t.count]), [["Lima", 15], ["Oslo", 15]]);
   const meta = await call({ procedure: "column-stats", table: "Book", column: "meta" });
   assert.deepEqual([meta.nulls, meta.distinct, meta.top], [29, null, []]);
+
+  // the distinct values take too long: what one pass gives
+  const { MongoStudioAdapter } = require("../dist/mongo");
+  const adapter = new MongoStudioAdapter(ds);
+  const collection = adapter.collection;
+  let slow = 1;
+  adapter.collection = function (m) {
+    const real = collection.call(this, m);
+    const late = { toArray: () => Promise.reject(Object.assign(new Error("operation exceeded time limit"), { code: 50 })) };
+    return { aggregate: (...args) => (slow-- > 0 ? late : real.aggregate(...args)) };
+  };
+  const stats = () => adapter.columnStats({ table: "Book", column: "pages" });
+  assert.deepEqual(await stats(), { rows: 30, nulls: 0, distinct: null, min: 0, max: 290, top: [], partial: true });
+  slow = 2;
+  await assert.rejects(stats(), /^StudioError: Reading this column took longer than 5s/);
+});
+
+test("\"is one of\" takes whole days", { skip }, async () => {
+  const query = (operator, value) => call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 100, filter: { kind: "FilterGroup", id: "root", after: "and", filters: [f("created", operator, value)] } });
+  assert.equal((await query("in", "today, yesterday")).filteredRowCount + (await query("not in", "today, yesterday")).filteredRowCount, 30);
+  assert.ok((await query("in", "today, yesterday")).filteredRowCount > 0);
+  assert.equal((await query("in", "2001-02-03")).filteredRowCount, 0);
+  const one = (await query("in", "today, yesterday")).rows[0].created;
+  assert.ok((await query("in", ["2001-02-03", one])).filteredRowCount > 0, "a day and a moment");
+});
+
+test("a column's transformer is left out, as TypeORM does on MongoDB", { skip }, async () => {
+  const own = await new DataSource({ type: "mongodb", url: URL, entities: [new EntitySchema({
+    name: "Switch", tableName: "studio_switch",
+    columns: { _id: { type: String, objectId: true, primary: true, generated: true }, on: { type: Boolean, transformer: { to: (v) => (v ? "Y" : "N"), from: (v) => v === "Y" } } },
+  })] }).initialize();
+  const repo = own.getMongoRepository("Switch");
+  const run = async (req) => {
+    const r = await createStudioDispatcher(own)({ table: "Switch", ...req });
+    if (!r.ok) throw new Error(r.error.message);
+    return r.result;
+  };
+  try {
+    await repo.deleteMany({});
+    await repo.save({ on: true });
+    const page = (value) => run({ procedure: "query", pageIndex: 0, pageSize: 5, filter: value === undefined ? undefined : g([f("on", "=", value)]) });
+    const [row] = (await page()).rows;
+    assert.equal(row.on, true, "what the application stored and reads");
+    assert.equal((await page("true")).rows.length, 1);
+    assert.deepEqual((await run({ procedure: "column-stats", column: "on" })).top, [{ value: true, count: 1 }]);
+    await run({ procedure: "update", updates: [{ row, changes: { on: "false" }, original: { on: true } }] });
+    assert.equal((await repo.find())[0].on, false);
+  } finally {
+    await repo.deleteMany({});
+    await own.destroy();
+  }
+});
+
+test("documents are read alike whatever the application has its driver make of numbers and buffers", { skip }, async () => {
+  const { Int32, Double, Binary } = require("mongodb");
+  const own = await new DataSource({ type: "mongodb", url: URL, promoteValues: false, promoteBuffers: true, entities: [new EntitySchema({
+    name: "Wrapped", tableName: "studio_wrapped",
+    columns: { _id: { type: "string", objectId: true, primary: true, generated: true }, n: { type: Number }, ok: { type: Boolean }, more: { type: "json" } },
+  })] }).initialize();
+  const raw = own.driver.queryRunner.databaseConnection.db(own.driver.database).collection("studio_wrapped");
+  const run = async (req) => {
+    const r = await createStudioDispatcher(own)({ table: "Wrapped", ...req });
+    if (!r.ok) throw new Error(r.error.message);
+    return JSON.parse(JSON.stringify(r.result, jsonReplacer));
+  };
+  try {
+    await raw.deleteMany({});
+    await raw.insertMany([1, 2, 3].map((n) => ({ n: new Int32(n), ok: true, more: { bin: new Binary(Buffer.from([1, 2])), x: new Double(1.5) } })));
+    const page = await run({ procedure: "query", pageIndex: 0, pageSize: 2, sortOrder: [{ column: "n", direction: "asc" }], filter: g([f("n", ">", "1")]) });
+    assert.equal(page.filteredRowCount, 2);
+    assert.deepEqual(page.rows.map((r) => [r.n, r.ok, r.more]), [2, 3].map((n) => [n, true, { bin: { $binary: { base64: "AQI=", subType: "00" } }, x: 1.5 }]));
+    const [row] = page.rows;
+    await run({ procedure: "update", updates: [{ row, changes: { n: 5 }, original: { n: 2 } }] });
+    assert.deepEqual((await run({ procedure: "raw", sql: 'db.studio_wrapped.find({ n: 5 }, { _id: 0, n: 1 })' })).rows, [{ n: 5 }]);
+    const stats = await run({ procedure: "column-stats", column: "n" });
+    assert.deepEqual([stats.min, stats.max], [1, 5]);
+  } finally {
+    await raw.deleteMany({});
+    await own.destroy();
+  }
+});
+
+test("a document that fails the collection's validation: the rules are named", { skip }, async () => {
+  const own = await new DataSource({ type: "mongodb", url: URL, entities: [new EntitySchema({
+    name: "Ruled", tableName: "studio_ruled",
+    columns: { _id: { type: "objectId", objectId: true, primary: true }, title: { type: String, nullable: true }, pages: { type: Number, nullable: true }, size: { type: String, nullable: true }, more: { type: "json", nullable: true } },
+  })] }).initialize();
+  const db = own.driver.queryRunner.databaseConnection.db(own.driver.database);
+  const run = async (req) => createStudioDispatcher(own)({ table: "Ruled", ...req });
+  const validator = { $jsonSchema: { bsonType: "object", description: "a book", required: ["title"], properties: {
+    title: { bsonType: "string", minLength: 3 },
+    pages: { maximum: 10, description: "at most ten pages" },
+    more: { bsonType: "object", description: "the rest", required: ["z"], additionalProperties: false, properties: { z: { bsonType: "string" }, list: { items: { bsonType: "string" } } } },
+  } } };
+  try {
+    await db.collection("studio_ruled").drop().catch(() => {});
+    await db.createCollection("studio_ruled", { validator });
+    const added = await run({ procedure: "insert", rows: [{ title: "Good" }] });
+    assert.ok(added.ok, added.error?.message);
+    const { _id } = added.result.rows[0];
+    const refused = async (changes) => {
+      const r = await run({ procedure: "update", updates: [{ row: { _id: String(_id) }, changes, original: { title: "Good" } }] });
+      assert.equal(r.ok, false);
+      return r.error.message;
+    };
+    assert.equal(await refused({ title: "ab" }), "Document failed validation: title: minLength 3");
+    const several = await refused({ title: "ab", pages: "11", more: '{"list":["a",1],"q":1}' });
+    assert.match(several, /^Document failed validation: /);
+    assert.deepEqual(several.slice(28).split("; ").sort(), ["more.list[1]: bsonType \"string\"", "more.q isn't one of the fields allowed", "more.z is missing", "pages: at most ten pages", "title: minLength 3"]);
+    assert.match((await run({ procedure: "raw", sql: "db.studio_ruled.insertOne({ pages: 1 })" })).error.message, /^Document failed validation: title is missing$/);
+    await db.command({ collMod: "studio_ruled", validator: { $and: [{ pages: { $gt: 3 } }] } });
+    assert.equal(await refused({ pages: "2" }), 'Document failed validation: {"pages":{"$gt":3}}');
+  } finally {
+    await db.collection("studio_ruled").drop().catch(() => {});
+    await own.destroy();
+  }
+});
+
+test("table-structure: the fields of a text index, when a TTL index removes documents, and a view", { skip }, async () => {
+  const columns = { _id: { type: "objectId", objectId: true, primary: true }, title: { type: String, nullable: true } };
+  const own = await new DataSource({ type: "mongodb", url: URL, entities: [new EntitySchema({ name: "Indexed", tableName: "studio_indexed", columns }), new EntitySchema({ name: "Viewed", tableName: "studio_viewed", columns })] }).initialize();
+  const db = own.driver.queryRunner.databaseConnection.db(own.driver.database);
+  const structure = async (table) => (await createStudioDispatcher(own)({ procedure: "table-structure", table })).result;
+  try {
+    for (const name of ["studio_viewed", "studio_indexed"]) await db.collection(name).drop().catch(() => {});
+    await db.createCollection("studio_indexed");
+    await db.collection("studio_indexed").createIndex({ kind: 1, title: "text", body: "text" }, { name: "words" });
+    await db.collection("studio_indexed").createIndex({ at: 1 }, { name: "old", expireAfterSeconds: 7200 });
+    await db.createCollection("studio_viewed", { viewOn: "studio_indexed", pipeline: [] });
+    const [old, words] = (await structure("Indexed")).indexes;
+    assert.deepEqual(old, { name: "old", columns: ["at"], unique: false, expireAfterSeconds: 7200 });
+    assert.deepEqual([words.columns[0], ...words.columns.slice(1).sort()], ["kind", "body (text)", "title (text)"]);
+    const view = await structure("Viewed");
+    assert.deepEqual([view.indexes, view.note], [[], "A view has no indexes or constraints of its own."]);
+  } finally {
+    for (const name of ["studio_viewed", "studio_indexed"]) await db.collection(name).drop().catch(() => {});
+    await own.destroy();
+  }
+});
+
+test("large collections: a page without its count, a count that takes long, an export and a find that don't hold everything", { skip }, async () => {
+  const { MongoStudioAdapter } = require("../dist/mongo");
+  const { Budget } = require("../dist/raw-result");
+  const page = (more) => call({ procedure: "query", table: "Book", pageIndex: 0, pageSize: 5, ...more });
+  assert.equal((await call({ procedure: "introspect" })).capabilities.lateCount, true);
+  assert.deepEqual([(await page({ count: false })).filteredRowCount, (await page({ countWithin: 5000 })).filteredRowCount], [-1, 30]);
+  const only = await page({ rows: false });
+  assert.deepEqual([only.rows, only.filteredRowCount], [[], 30]);
+
+  const adapter = new MongoStudioAdapter(ds);
+  const { collection } = adapter;
+  adapter.collection = function (m) {
+    const real = collection.call(this, m);
+    const late = (_filter, options) => Promise.reject(Object.assign(new Error("operation exceeded time limit"), { code: 50, options }));
+    return new Proxy(real, { get: (c, k) => (k === "countDocuments" ? late : typeof c[k] === "function" ? c[k].bind(c) : c[k]) });
+  };
+  const late = await adapter.query({ table: "Book", pageIndex: 0, pageSize: 5, countWithin: 100 });
+  assert.deepEqual([late.rows.length, late.filteredRowCount, late.counting], [5, -1, true]);
+  await assert.rejects(adapter.query({ table: "Book", pageIndex: 0, pageSize: 5 }), "without countWithin it is an error");
+
+  const { max } = Budget;
+  const coll = ds.mongoManager.mongoQueryRunner.databaseConnection.db().collection("studio_many_docs");
+  try {
+    await coll.insertMany(Array.from({ length: 1005 }, (_, i) => ({ i })));
+    const all = await call({ procedure: "raw", sql: "db.studio_many_docs.find()" });
+    assert.deepEqual([all.rows.length, all.rowCount], [1000, 1000]);
+    assert.match(all.note, /more than 1,000 documents/);
+    const limited = await call({ procedure: "raw", sql: "db.studio_many_docs.find().limit(1005)" });
+    assert.deepEqual([limited.rows.length, limited.note], [1005, undefined]);
+    Budget.max = 2000;
+    const cut = await call({ procedure: "raw", sql: "db.studio_many_docs.find().limit(1005)" });
+    assert.ok(cut.rows.length > 5 && cut.rows.length < 200 && /too much memory/.test(cut.note), `${cut.rows.length} ${cut.note}`);
+    const part = await call({ procedure: "export", table: "Book" });
+    assert.ok(part.rows.length > 0 && part.rows.length < 30, `${part.rows.length} rows`);
+    assert.deepEqual([part.total, part.truncated], [30, true]);
+  } finally {
+    Budget.max = max;
+    await coll.drop().catch(() => {});
+  }
 });
