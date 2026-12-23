@@ -1,9 +1,10 @@
 /**
  * Relative dates in filter values: `now`, `today`, `yesterday`, `tomorrow`, optionally followed
  * by an offset such as `-7d`, `+2h` or `- 3 months`. Saved views and shared links that use them
- * stay current. Days start at local midnight on the machine running Studio, which is normally
- * the machine whose browser shows it.
+ * stay current. Days start at midnight in the time zone of the request (see zone.ts).
  */
+import { momentOf, wallOf } from "./zone";
+
 const UNITS: Record<string, "min" | "h" | "d" | "w" | "mo" | "y"> = {
   min: "min", mins: "min", minute: "min", minutes: "min",
   h: "h", hr: "h", hrs: "h", hour: "h", hours: "h",
@@ -12,7 +13,7 @@ const UNITS: Record<string, "min" | "h" | "d" | "w" | "mo" | "y"> = {
   mo: "mo", mon: "mo", month: "mo", months: "mo",
   y: "y", yr: "y", yrs: "y", year: "y", years: "y",
 };
-const RELATIVE = /^\s*(now|today|yesterday|tomorrow)\s*(?:([+-])\s*(\d{1,6})\s*([a-z]+))?\s*$/i;
+const RELATIVE = /^\s*(now|today|yesterday|tomorrow)(?:\s*([+-])\s*(\d{1,6})\s*([a-z]+))?\s*$/i;
 
 /** Words a relative date may start with, for hints in the UI and errors. */
 export const RELATIVE_DATE_HINT = "now, today, yesterday, tomorrow, optionally ± an offset such as today-7d or now-2h";
@@ -26,26 +27,29 @@ export function relativeDate(input: unknown, dateOnly = false, now: Date = new D
   const m = RELATIVE.exec(input);
   if (!m) return undefined;
   const base = m[1].toLowerCase();
-  const d = new Date(now.getTime());
+  let d = wallOf(now); // on the clock: its UTC fields
   if (base !== "now") {
-    d.setHours(0, 0, 0, 0);
-    if (base === "yesterday") d.setDate(d.getDate() - 1);
-    if (base === "tomorrow") d.setDate(d.getDate() + 1);
+    d.setUTCHours(0, 0, 0, 0);
+    if (base === "yesterday") d.setUTCDate(d.getUTCDate() - 1);
+    if (base === "tomorrow") d.setUTCDate(d.getUTCDate() + 1);
   }
   if (m[2]) {
     const unit = UNITS[m[4].toLowerCase()];
     if (!unit) throw new Error(`Unknown unit "${m[4]}" in "${input.trim()}": use min, h, d, w, mo or y`);
     const n = Number(m[3]) * (m[2] === "-" ? -1 : 1);
-    if (unit === "min") d.setMinutes(d.getMinutes() + n);
-    else if (unit === "h") d.setHours(d.getHours() + n);
-    else if (unit === "d") d.setDate(d.getDate() + n);
-    else if (unit === "w") d.setDate(d.getDate() + 7 * n);
-    else if (unit === "mo") d.setMonth(d.getMonth() + n);
-    else d.setFullYear(d.getFullYear() + n);
+    // two hours ago is two hours, also when the clock has changed since
+    if (unit === "min" || unit === "h") {
+      const at = new Date((base === "now" ? now : momentOf(d)).getTime() + n * (unit === "h" ? 3_600_000 : 60_000));
+      if (!dateOnly) return at;
+      d = wallOf(at);
+    } else if (unit === "d") d.setUTCDate(d.getUTCDate() + n);
+    else if (unit === "w") d.setUTCDate(d.getUTCDate() + 7 * n);
+    else if (unit === "mo") d.setUTCMonth(d.getUTCMonth() + n);
+    else d.setUTCFullYear(d.getUTCFullYear() + n);
   }
-  if (!dateOnly) return d;
+  if (!dateOnly) return base === "now" && !m[2] ? new Date(now.getTime()) : momentOf(d);
   const p = (x: number) => String(x).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
 }
 
 /** The local calendar date (`YYYY-MM-DD`) of a relative date that names a day, such as `today` or `yesterday-7d`; undefined for a moment, such as `now` or `today+2h`. */
