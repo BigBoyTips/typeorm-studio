@@ -45,8 +45,8 @@ npm run studio:mongo
 npm test
 ```
 
-This runs the backend suite on an in-memory SQLite database. The same suite
-runs against a live server when `TEST_DB` is set:
+This runs the backend suite on an in-memory SQLite database, once through
+`better-sqlite3` and once through `sql.js`. The same suite runs against a live server when `TEST_DB` is set:
 
 | Script | Database | Connection variable (default) |
 |---|---|---|

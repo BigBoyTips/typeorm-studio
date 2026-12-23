@@ -25,6 +25,13 @@ function checkFilter(f: unknown, depth = 0): void {
 
 const isStrings = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === "string");
 
+/** The texts a procedure can't do without. */
+const TEXTS: [string, RegExp][] = [
+  ["table", /^(query|view-sql|export|insert|update|delete|save|rows-sql|table-structure|column-stats|table-ddl)$/],
+  ["column", /^column-stats$/],
+  ["sql", /^(raw|sql-lint|sql-explain|db-object-save)$/],
+];
+
 /**
  * Checks the shape of a request before anything uses it, so a mistake in a script or a damaged link
  * is answered with what is wrong and not with "x is not iterable". Names and values are checked
@@ -34,6 +41,10 @@ export function checkRequest(req: StudioRequest): void {
   if (!isObject(req)) throw new StudioError("A request must be a JSON object with a `procedure`");
   const r = req as Record<string, unknown>;
   const has = (key: string) => r[key] !== undefined && r[key] !== null;
+  // only where they are used: what a procedure doesn't know is ignored
+  const procedure = String(r.procedure);
+  for (const [key, where] of TEXTS) if (where.test(procedure) && typeof r[key] !== "string") throw new StudioError(`\`${key}\` must be text`);
+  if (procedure === "insights" && has("sort") && typeof r.sort !== "string") throw new StudioError("`sort` must be text");
   if (has("filter")) checkFilter(r.filter);
   if (has("search") && typeof r.search !== "string") throw new StudioError("`search` must be text");
   if (has("joins") && !isStrings(r.joins)) throw new StudioError("`joins` must be a list of column paths, such as [\"author.name\"]");
@@ -42,6 +53,7 @@ export function checkRequest(req: StudioRequest): void {
     throw new StudioError("`sortOrder` must be a list such as [{ column: \"id\", direction: \"asc\" }]");
   }
   if (has("asLoaded") && typeof r.asLoaded !== "boolean") throw new StudioError("`asLoaded` must be true or false");
+  if (has("timeZone") && typeof r.timeZone !== "string") throw new StudioError("`timeZone` must be a name such as \"Europe/Paris\" or \"UTC\"");
   if (has("withDeleted") && typeof r.withDeleted !== "boolean") throw new StudioError("`withDeleted` must be true or false");
   const save = r.procedure === "save";
   if ((["insert", "delete", "rows-sql"].includes(String(r.procedure)) || (save && has("rows"))) && !(Array.isArray(r.rows) && r.rows.every(isObject))) {
