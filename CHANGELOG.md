@@ -611,6 +611,8 @@ All notable changes to this project are listed here. The format follows
 - **PostgreSQL arrays whose transformer gives an object or a text**, such as a `{"x":1,"y":2}`, can be edited, filtered
   for and duplicated. "Invalid array" was the answer to what the table itself showed.
 - **Tables with ids and values that are classes** of the application are read up to four times as fast.
+- **Diagram: long names stay in their card.** The type of an enum column left one letter of the column's name, and a long
+  table name pushed the button that opens the table out of the card. The exported picture wrote them over each other. In the table's details, long names of related tables ran out of the panel.
 
 ## [2.2.2] - 2026-12-20
 

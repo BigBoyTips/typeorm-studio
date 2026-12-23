@@ -4685,11 +4685,11 @@
       const p = vz.positions[t.id] || auto[t.id];
       const cols = [...t.columns].sort((a, b) => (b.isPrimary - a.isPrimary));
       const card = el("div", { class: "erd", "data-id": t.id, style: { left: p.x + "px", top: p.y + "px" } },
-        el("header", {}, el("span", { text: titleOf(t) }), el("button", { class: "open", title: `Open ${titleOf(t)}`, "aria-label": `Open ${titleOf(t)}`, onclick: () => openTable(t.id) }, ico("open"))),
-        cols.map((c) => el("div", { class: "row" + (c.isPrimary ? " pk" : "") + (c.fk ? " fk" : ""), "data-col": c.name, title: c.fk ? `→ ${c.fk.entity}.${c.fk.column}` : c.dbType || c.type },
+        el("header", {}, el("span", { text: titleOf(t), title: titleOf(t) }), el("button", { class: "open", title: `Open ${titleOf(t)}`, "aria-label": `Open ${titleOf(t)}`, onclick: () => openTable(t.id) }, ico("open"))),
+        cols.map((c) => el("div", { class: "row" + (c.isPrimary ? " pk" : "") + (c.fk ? " fk" : ""), "data-col": c.name, title: `${c.name} ${c.dbType || c.type}${c.fk ? `\n→ ${c.fk.entity}.${c.fk.column}` : ""}` },
           el("span", { class: "marks" }, c.nullable ? el("span", { class: "key nul", text: "?" }) : null, c.isPrimary ? el("span", { class: "key pk" }) : null, c.fk ? el("span", { class: "key fk" }) : null),
           el("span", { class: "n", text: c.name }),
-          el("span", { class: "t", text: c.dbType || c.type }))),
+          el("span", { class: "t" + ((c.dbType || c.type).length > 11 ? " long" : ""), text: c.dbType || c.type }))),
         t.relations.length ? el("div", { class: "rels", text: relText(t) }) : null);
       card.addEventListener("mouseenter", () => hl(t.id, true));
       card.addEventListener("mouseleave", () => hl(t.id, false));
@@ -4920,6 +4920,16 @@
       const c = css(node);
       return `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" fill="${c.color}" font-size="${c.fontSize}" font-weight="${c.fontWeight}" dominant-baseline="central"${extra}>${xmlEsc(str)}</text>`;
     };
+    // cut where the card cuts it
+    const cut = (node) => {
+      const c = css(node), str = node.textContent, max = node.getBoundingClientRect().width / k + 1;
+      const ctx = (wrapText.ctx ||= document.createElement("canvas").getContext("2d"));
+      ctx.font = `${c.fontWeight} ${c.fontSize} ${c.fontFamily}`;
+      if (ctx.measureText(str).width <= max) return str;
+      let n = str.length - 1;
+      while (n > 1 && ctx.measureText(str.slice(0, n) + "…").width > max) n--;
+      return str.slice(0, n) + "…";
+    };
     // relation lines and their labels, already in the stage's coordinates
     const lines = $("#viz-lines");
     for (const p of lines.querySelectorAll("path")) {
@@ -4950,7 +4960,7 @@
       const head = card.querySelector("header");
       const hb = at(head);
       const hc = css(head);
-      g.push(text(head.querySelector("span").textContent, 12, hb.y + hb.h / 2, head.querySelector("span")));
+      g.push(text(cut(head.querySelector("span")), 12, hb.y + hb.h / 2, head.querySelector("span")));
       g.push(`<line x1="0" x2="${w}" y1="${(hb.y + hb.h).toFixed(1)}" y2="${(hb.y + hb.h).toFixed(1)}" stroke="${hc.borderBottomColor}" stroke-dasharray="3 3"/>`);
       for (const row of card.querySelectorAll(".row")) {
         const rb = at(row);
@@ -4963,8 +4973,8 @@
           g.push(`<text x="${(kb.x + kb.w / 2).toFixed(1)}" y="${cy.toFixed(1)}" fill="${kc.color}" font-size="9" font-weight="700" text-anchor="middle" dominant-baseline="central">${mark}</text>`);
         }
         const n = row.querySelector(".n"), t = row.querySelector(".t");
-        g.push(text(n.textContent, at(n).x, cy, n));
-        g.push(text(t.textContent, w - 10, cy, t, ' text-anchor="end"'));
+        g.push(text(cut(n), at(n).x, cy, n));
+        g.push(text(cut(t), w - 10, cy, t, ' text-anchor="end"'));
       }
       const rels = card.querySelector(".rels");
       if (rels) {

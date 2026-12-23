@@ -3519,6 +3519,57 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     await tab.close();
   });
 
+  await step("the diagram keeps long names of tables, columns and enum types inside their card", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const kind = { type: "simple-enum", enum: ["a", "b"] };
+    const Long = new EntitySchema({ name: "Long", tableName: "publishable_api_key_sales_channel_of_a_shop", columns: { id: { type: Number, primary: true }, status: kind, fulfillment_status_of_order: kind, no_notification_for_order: { type: "datetime" }, ok: { type: Boolean } }, relations: { the_channel_before_this_one: { type: "many-to-one", target: "Long", nullable: true } } });
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [Long], synchronize: true }).initialize();
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const tab = await browser.newPage();
+    tab.on("pageerror", (e) => errors.push(e.message));
+    try {
+      await tab.goto(`http://127.0.0.1:${studio.address().port}/#view=visualizer`);
+      await tab.waitForSelector("#viz-stage .erd .row");
+      const seen = await tab.evaluate(() => {
+        const card = document.querySelector("#viz-stage .erd"), box = card.getBoundingClientRect(), k = box.width / card.offsetWidth;
+        const inside = (n) => { const r = n.getBoundingClientRect(); return r.left >= box.left && r.right <= box.right + 0.5; };
+        return {
+          open: inside(card.querySelector(".open")), head: card.querySelector("header").scrollHeight <= 36,
+          rows: Object.fromEntries([...card.querySelectorAll(".row")].map((r) => { const n = r.querySelector(".n"), t = r.querySelector(".t"); return [r.dataset.col, { cut: n.scrollWidth > n.clientWidth, n: n.getBoundingClientRect().width / k, t: t.getBoundingClientRect().width / k, inside: inside(t) }]; })),
+        };
+      });
+      assert(seen.open && seen.head, "the header: " + JSON.stringify(seen));
+      for (const [c, r] of Object.entries(seen.rows)) assert(r.inside && (!r.cut || r.n > 60) && r.t > 15, `${c}: ${JSON.stringify(r)}`);
+      assert(!seen.rows.status.cut, "a short name is whole beside a long type");
+      await tab.click("#viz-stage .erd .row");
+      await tab.waitForSelector("#erd-panel .ep-list .ep-link");
+      const out = await tab.evaluate(() => {
+        const edge = document.querySelector("#erd-panel").getBoundingClientRect().right;
+        return [...document.querySelectorAll("#erd-panel .ep-link, #erd-panel .ep-link *, #erd-panel .ep-type")].filter((n) => { const r = n.getBoundingClientRect(); return r.right > edge || n.scrollWidth > n.clientWidth + 1; }).map((n) => n.textContent);
+      });
+      assert(!out.length, "the table's details run out of the panel: " + out.join(" | "));
+      await tab.click("#viz-export");
+      const [dl] = await Promise.all([tab.waitForEvent("download"), tab.click('#menu [data-format="svg"]')]);
+      const over = await tab.evaluate((svg) => {
+        const host = document.createElement("div");
+        host.innerHTML = svg;
+        document.body.append(host);
+        // the name and the type of a row are written on one line: none may run into the next
+        const rows = new Map();
+        for (const t of host.querySelectorAll("text:not([text-anchor=middle])")) { const y = Math.round(t.getBBox().y); rows.set(y, [...(rows.get(y) || []), t.getBBox()]); }
+        host.remove();
+        return [...rows.values()].filter((r) => r.length > 1 && r[0].x + r[0].width > r[1].x + 1).length;
+      }, fs.readFileSync(await dl.path(), "utf8"));
+      assert(over === 0, `${over} names run into the type in the exported diagram`);
+    } finally {
+      await tab.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

@@ -528,16 +528,18 @@ kbd { font-family: var(--sans); font-size: 11px; font-weight: 600; border: 1px s
 .erd { position: absolute; width: 200px; padding-bottom: 4px; background: var(--bg); border: 1px solid transparent; border-radius: 12px; box-shadow: var(--shadow-card); font-size: 12px; cursor: default; }
 .erd.hl { border-color: var(--accent); }
 .erd header { display: flex; align-items: center; height: 36px; padding: 0 12px; border-bottom: 1px dashed var(--border-2); font-weight: 700; cursor: var(--cur-move); }
-.erd header .open { margin-left: auto; border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0; display: inline-flex; }
+.erd header span { min-width: 0; margin-right: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.erd header .open { flex: none; margin-left: auto; border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0; display: inline-flex; }
 .erd header .open:hover { color: var(--fg); }
 .erd .row { display: flex; align-items: center; gap: 6px; padding: 3px 10px; height: 20px; }
-.erd .row .marks { display: inline-flex; gap: 2px; width: 32px; }
+.erd .row .marks { flex: none; display: inline-flex; gap: 2px; width: 32px; }
 .erd .row .key { width: 13px; height: 13px; font-size: 9px; }
 .erd .row .key::after { width: 8px; height: 8px; }
-.erd .row .n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.erd .row .n { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .erd .row.pk .n { color: var(--accent-text); }
 .erd .row.fk .n { color: var(--fk); }
-.erd .row .t { color: var(--muted); font-size: 11px; }
+.erd .row .t { flex: none; margin-left: auto; color: var(--muted); font-size: 11px; }
+.erd .row .t.long { flex: 1 1 0; min-width: 62px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* an enum's type gives way to the column's name */
 .erd .rels { border-top: 1px dashed var(--border); padding: 4px 10px 6px; color: var(--muted); font-size: 11px; }
 .viz-zoom { position: absolute; left: 14px; bottom: 14px; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg); box-shadow: var(--shadow-z8); }
 .viz-zoom .icon-btn { border: 0; border-bottom: 1px solid var(--border); border-radius: 0; width: 32px; height: 30px; font-size: 17px; box-shadow: none; }
@@ -573,12 +575,12 @@ kbd { font-family: var(--sans); font-size: 11px; font-weight: 600; border: 1px s
 .ep-col-name { font-size: 13px; font-weight: 600; color: var(--fg); overflow-wrap: anywhere; }
 .ep-col.pk .ep-col-name { color: var(--accent-text); }
 .ep-col.fk .ep-col-name { color: var(--fk); }
-.ep-type { padding-top: 1px; font-size: 12px; color: var(--faint); white-space: nowrap; }
+.ep-type { max-width: 130px; padding-top: 1px; font-size: 12px; color: var(--faint); text-align: right; overflow-wrap: anywhere; }
 .ep-note { font-size: 12px; line-height: 1.4; color: var(--fg-2); }
 .ep-desc { margin: 0 0 14px; font-size: 13px; line-height: 1.5; color: var(--fg-2); }
 .ep-meta { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ep-ref { font-size: 12px; color: var(--muted); }
-.ep-ref .ep-link { display: inline; padding: 0; border: 0; background: none; color: var(--fk); font: inherit; font-weight: 600; cursor: pointer; }
+.ep-ref .ep-link { display: inline; padding: 0; border: 0; background: none; color: var(--fk); font: inherit; font-weight: 600; text-align: left; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
 .ep-ref .ep-link:hover { text-decoration: underline; }
 .ep-list .ep-link { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; text-align: left; font-size: 13px; color: var(--fg); cursor: pointer; }
 .ep-list .ep-link:hover { background: var(--bg-3); }
@@ -586,7 +588,8 @@ kbd { font-family: var(--sans); font-size: 11px; font-weight: 600; border: 1px s
 .ep-list .ep-link.off:hover { background: transparent; }
 .ep-list .ep-link .ico { margin-left: auto; color: var(--muted); flex: none; }
 .ep-list .ep-link.off .ico { display: none; }
-.ep-rel-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ep-rel-name { font-weight: 600; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.ep-list .ep-link .muted { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .ep-kind { flex: none; padding: 0 5px; border-radius: 5px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 700; line-height: 18px; }
 #drift-panel h2 { font-size: 15px; font-weight: 700; margin: 14px 0 8px; }
 #drift-panel h2:first-child { margin-top: 0; }
