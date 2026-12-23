@@ -5517,3 +5517,57 @@ test("a query of the page is cancelled once the page doesn't wait for it any mor
     await own.destroy();
   }
 });
+
+test("the rows of a page don't wait for a slow count", async () => {
+  const entity = new EntitySchema({ name: "StudioMany", tableName: "studio_many", columns: { id: { type: Number, primary: true }, name: { type: String } } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [entity] }).initialize();
+  const all = async (...sql) => { for (const s of sql) await own.query(s); };
+  const can = ["postgres", "mysql", "mariadb"].includes(DB);
+  const drop = ["DROP VIEW IF EXISTS studio_many", "DROP TABLE IF EXISTS studio_many_rows", ...(DB === "postgres" ? ["DROP FUNCTION IF EXISTS studio_wait()"] : [])];
+  try {
+    await all(...drop, "CREATE TABLE studio_many_rows (id int PRIMARY KEY, name varchar(20))", `INSERT INTO studio_many_rows VALUES ${Array.from({ length: 300 }, (_, i) => `(${i + 1}, 'n${i % 3}')`)}`);
+    if (DB === "postgres") await all("CREATE FUNCTION studio_wait() RETURNS boolean LANGUAGE plpgsql VOLATILE AS 'BEGIN PERFORM pg_sleep(0.005); RETURN true; END'");
+    await all(`CREATE VIEW studio_many AS SELECT id, name FROM studio_many_rows${DB === "postgres" ? " WHERE studio_wait()" : can ? " WHERE SLEEP(0.005) = 0" : ""}`);
+    const run = createStudioDispatcher(own);
+    assert.equal((await run({ procedure: "introspect" })).result.capabilities.lateCount, can);
+    const query = async (more) => {
+      const r = await run({ procedure: "query", table: "StudioMany", pageIndex: 0, pageSize: 5, ...more });
+      assert.ok(r.ok, r.error?.message);
+      return { ...r.result, queries: r.queries };
+    };
+    const first = await query({ countWithin: 300 });
+    assert.equal(first.rows.length, 5);
+    assert.deepEqual([first.filteredRowCount, first.counting, first.queries.length], can ? [-1, true, 1] : [300, undefined, 2], "the count that was dropped isn't listed");
+    if (can) {
+      // also where Studio may use one connection only
+      const small = await new DataSource({ ...CONNECTIONS[DB], entities: [entity], poolSize: 2 }).initialize();
+      const r = await createStudioDispatcher(small)({ procedure: "query", table: "StudioMany", pageIndex: 0, pageSize: 5, countWithin: 300 }).finally(() => small.destroy());
+      assert.deepEqual([r.result?.rows.length, r.result?.counting], [5, true], r.error?.message);
+      // with one connection in all there is none to cancel on: the application would wait for it
+      const one = await new DataSource({ ...CONNECTIONS[DB], entities: [entity], poolSize: 1 }).initialize();
+      try {
+        const only = createStudioDispatcher(one);
+        const { capabilities } = (await only({ procedure: "introspect" })).result;
+        assert.deepEqual([capabilities.lateCount, capabilities.sqlStop], [false, false]);
+        const all = await only({ procedure: "query", table: "StudioMany", pageIndex: 0, pageSize: 5, countWithin: 100 });
+        assert.deepEqual([all.result?.filteredRowCount, all.result?.counting], [300, undefined], all.error?.message);
+        const started = Date.now();
+        await one.query("SELECT 1");
+        assert.ok(Date.now() - started < 1000, "the application goes on at once");
+      } finally {
+        await one.destroy();
+      }
+      const active = DB === "postgres" ? "SELECT count(*) AS n FROM pg_stat_activity WHERE state = 'active' AND query LIKE '%studio_many%' AND pid <> pg_backend_pid()" : "SELECT COUNT(*) AS n FROM information_schema.processlist WHERE info LIKE '%studio_many%' AND id <> CONNECTION_ID()";
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(Number((await own.query(active))[0].n), 0, "and doesn't go on");
+    }
+    const count = await query({ rows: false });
+    assert.deepEqual([count.rows, count.filteredRowCount, count.queries.length], [[], 300, 1]);
+    const found = await query({ countWithin: 20_000, filter: g([f("name", "=", "n1")]) });
+    assert.deepEqual([found.filteredRowCount, found.counting, found.queries.length], [100, undefined, 2]);
+    assert.equal((await query({ rows: false, search: "n2" })).filteredRowCount, 100);
+  } finally {
+    await all(...drop);
+    await own.destroy();
+  }
+});

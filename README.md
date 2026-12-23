@@ -683,7 +683,7 @@ times without a zone are then in that zone, and otherwise in the server's.
 | procedure | payload | result |
 |---|---|---|
 | `introspect` | none | `{ driver, database, tables[], filterOperators[], capabilities }` |
-| `query` | `table, pageIndex, pageSize, offset?, sortOrder?, filter?, search?, joins?, count?` | `{ rows, filteredRowCount, sql, durationMs }` |
+| `query` | `table, pageIndex, pageSize, offset?, sortOrder?, filter?, search?, joins?, count?, countWithin?, rows?` | `{ rows, filteredRowCount, sql, durationMs, counting? }`. With `countWithin` (ms), a count that takes longer is left out and `counting` is `true`: `rows: false` asks for it alone |
 | `export` | `table, sortOrder?, filter?, search?, joins?, limit?` | `{ columns, rows, total, truncated }` (at most 100,000 rows) |
 | `view-sql` | same as `query` | `{ sql }`: the page's SELECT with its values written in; nothing is run (SQL databases) |
 | `insert` | `table, rows[], existing?` | `{ rows }`. Fails with `RowExists` if a primary key is already in the table, unless `existing` is `"update"` |

@@ -714,6 +714,8 @@ All notable changes to this project are listed here. The format follows
   **Analyze** can be stopped too.
 - **A query that nobody waits for is cancelled** on PostgreSQL, MySQL and MariaDB: when the page is closed, or asks for
   another table, sort or filter by then. On a large table such queries piled up, and after some the next one was refused.
+- **The rows of a very large table don't wait for their count** on PostgreSQL, MySQL and MariaDB. If counting takes long, the
+  page shows the rows and "1–50 of … rows", and fills the number in when it is there.
 
 ## [2.2.2] - 2026-12-20
 

@@ -2,14 +2,21 @@ import { AsyncLocalStorage } from "async_hooks";
 import type { DataSource, QueryRunner } from "typeorm";
 import { studioContext } from "./insights";
 import { isOnlyConnection } from "./session";
+import { poolSize } from "./share";
 
 /** Where a script can be stopped: the database has a way to ask, and another connection to ask on. */
 export function canStop(ds: DataSource): boolean {
   const { type } = ds.options;
+  if (type === "mssql") return true; // on the connection itself
+  // The others need a second connection to ask on. In a pool of one, the request would wait for the statement to end.
+  if (poolSize(ds) < 2) return false;
   // node-postgres counts the connections of its pool; what has only one, like PGlite, doesn't
   if (type === "postgres") return typeof (ds.driver as { master?: { totalCount?: unknown } }).master?.totalCount === "number";
-  return type === "mysql" || type === "mariadb" || type === "mssql";
+  return type === "mysql" || type === "mariadb";
 }
+
+/** Where a query of the page can be dropped, see whileWaited(). */
+export const canDrop = (ds: DataSource) => ds.options.type !== "mssql" && canStop(ds);
 
 /** The request waits for a connection when the pool has none left. The one it is about must be given back meanwhile. */
 const MAX_WAIT_MS = 2000;
@@ -43,6 +50,7 @@ export const canceller = (ds: DataSource, runner: QueryRunner) =>
 
 async function findCanceller(ds: DataSource, runner: QueryRunner): Promise<((text: string) => Promise<unknown>) | null> {
   const { type } = ds.options;
+  if (!canStop(ds)) return null;
   if (type === "postgres") {
     if (isOnlyConnection(ds, await runner.connect())) return null;
     const [{ pid }] = (await runner.query("SELECT pg_backend_pid() AS pid")) as { pid: number }[];
@@ -65,7 +73,7 @@ export const reader = new AsyncLocalStorage<AbortSignal>();
  */
 export async function whileWaited<T>(ds: DataSource, runner: QueryRunner, work: () => Promise<T>): Promise<T> {
   const signal = reader.getStore();
-  if (!signal) return work();
+  if (!signal || !canDrop(ds)) return work();
   if (signal.aborted) throw signal.reason;
   const conn = (await runner.connect()) as { processID?: unknown; threadId?: unknown; destroy?: () => void; end?: () => unknown };
   const { type } = ds.options;

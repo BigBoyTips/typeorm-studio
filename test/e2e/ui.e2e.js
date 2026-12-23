@@ -4156,6 +4156,55 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("a count that takes long: the rows come first, pages can be turned meanwhile, and then the number is there", async () => {
+    const tab = await browser.newPage();
+    try {
+      let answer, counts = 0, fail = false;
+      // SQLite counts at once: a database that takes its time is played here
+      await tab.route("**/api", async (route) => {
+        const body = route.request().postDataJSON();
+        if (body.procedure !== "introspect" && body.procedure !== "query") return route.continue();
+        const json = await (await route.fetch()).json();
+        if (body.procedure === "introspect") json.result.capabilities.lateCount = true;
+        else if (body.rows === false) {
+          counts++;
+          await new Promise((r) => (answer = r));
+          if (fail) return route.fulfill({ json: { ok: false, error: { name: "Error", message: "no" } } }).catch(() => {});
+        } else if (body.countWithin) Object.assign(json.result, { filteredRowCount: -1, counting: true });
+        await route.fulfill({ json }).catch(() => {}); // the page may have let go of it
+      });
+      await tab.goto(`${BASE}#table=post&view=table&size=25`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const told = () => tab.textContent("#row-count");
+      const says = (re) => tab.waitForFunction((x) => new RegExp(x).test(document.querySelector("#row-count").textContent), re);
+      const size = Number(await tab.textContent("#pg-size-label").then((t) => parseInt(t, 10)));
+      assert((await told()) === `1–${size} of … rows`, await told());
+      assert(await tab.isDisabled("#pg-last") && (await tab.textContent("#pg-total")) === "…", "the last page isn't known");
+      await tab.click("#pg-next");
+      await says(`^${size + 1}–`);
+      assert(counts === 1, "one count for all pages");
+      answer();
+      await says("of [\\d,]+ rows");
+      assert(await tab.isEnabled("#pg-last") && /^\d/.test(await tab.textContent("#pg-total")), "the last page is known");
+      const total = (await told()).split(" of ")[1];
+      // another filter is another count, and a page far past the end waits for it
+      await tab.evaluate((n) => (location.hash = `table=post&view=table&page=9999&size=${n}`), size);
+      await tab.waitForFunction(() => Number(document.querySelector("#pg-input").value) < 9999);
+      assert((await told()).endsWith(total) || counts > 1, await told());
+      // one that fails says so
+      fail = true;
+      await tab.click("#pg-first");
+      await says("^1–");
+      await tab.click("#refresh-btn");
+      await says("of … rows");
+      answer();
+      await tab.waitForFunction(() => /couldn't be counted/.test(document.querySelector("#row-count").title));
+      assert(/ of many rows$/.test(await told()), await told());
+    } finally {
+      await tab.close();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

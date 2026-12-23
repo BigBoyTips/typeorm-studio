@@ -193,11 +193,21 @@ export interface QueryDetails {
    * search can page and re-sort without it.
    */
   count?: boolean;
+  /**
+   * The most milliseconds that the rows wait for the count, once they are there. If it takes longer, the count is
+   * dropped, and the reply says `counting: true` with a filteredRowCount of -1: ask for it with `rows: false`.
+   * Without effect in a search, and where the `lateCount` capability is false.
+   */
+  countWithin?: number;
+  /** `false`: only the count, and no rows. */
+  rows?: false;
 }
 
 export interface QueryResult {
   rows: Record<string, unknown>[];
   filteredRowCount: number;
+  /** The count took longer than `countWithin`. */
+  counting?: true;
   sql: string;
   durationMs: number;
 }

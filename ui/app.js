@@ -121,6 +121,7 @@
     loadingMore: false,
     loadError: null, // message of the last failed page load, shown in the grid
     countKey: null, // table, filter and search that S.total was counted for
+    counting: null, // { key, abort } of a count that is on its way: S.total is only what is known to be there until then
     log: [],
   };
   function emptyGroup() { return { kind: "FilterGroup", id: "root", after: "and", filters: [] }; }
@@ -1060,7 +1061,7 @@
    * `keep`: with infinite scroll, load as many rows as there are now ("more": and the next page),
    * so that you stay where you are.
    */
-  async function load({ append = false, keepCount = false, keep = false } = {}) {
+  async function load({ append = false, keepCount = false, keep = false, waitForCount = false } = {}) {
     const t = T();
     if (!t) return renderEmptyTable();
     if (!append) relCounts.clear(); // rows may have been added or removed since
@@ -1068,7 +1069,8 @@
     S.loading?.abort(); // the rows it asked for won't be shown: the server can drop that query
     const { signal } = (S.loading = new AbortController());
     const countKey = JSON.stringify([S.table, S.filter, S.search, showsDeleted()]);
-    const reuseCount = (append || keepCount) && S.countKey === countKey;
+    if (S.counting && (S.counting.key !== countKey || S.counting.failed || !(append || keepCount))) stopCounting();
+    const reuseCount = (append || keepCount) && (S.countKey === countKey || !!S.counting);
     let appendFrom = -1;
     const page = append ? Math.floor(S.rows.length / S.size) : S.infinite ? 0 : S.page;
     // the next page starts with the last row there is, to see that nothing moved in between
@@ -1094,6 +1096,7 @@
         joins: joinKeys().length ? joinKeys() : undefined,
         withDeleted: showsDeleted() || undefined,
         count: reuseCount ? false : undefined,
+        countWithin: S.caps.lateCount && !reuseCount && !waitForCount ? 800 : undefined,
       };
       const r = await call("query", query, { signal });
       for (let full = r.rows.length === PAGE_MAX; full && r.rows.length < want && id === S.reqId; ) {
@@ -1123,8 +1126,17 @@
         S.countKey = countKey;
         if (!S.search && !S.filter.filters.length) noteExactRows(S.table, S.total);
       }
+      if (r.counting) countLater(countKey, query);
+      if (S.counting) {
+        // until then there is a next page if this one is full
+        const upTo = (S.infinite ? 0 : S.page * S.size) + S.rows.length;
+        const more = append ? !ended : r.rows.length >= query.pageSize;
+        if (more) S.total = upTo + 1;
+        else if (!S.rows.length && upTo) return load({ waitForCount: true }); // past the end, which only the count tells
+        else endCounting(countKey, upTo);
+      }
       if (ended) S.total = S.rows.length; // whatever was counted before
-      miscounted = reuseCount && (S.infinite ? 0 : S.page * S.size) + S.rows.length > S.total;
+      miscounted = reuseCount && !S.counting && (S.infinite ? 0 : S.page * S.size) + S.rows.length > S.total;
       if (S.loadError) { S.loadError = null; renderFilterBar(); }
       if (!S.infinite && S.page > 0 && !r.rows.length && S.total > 0) {
         S.page = Math.max(0, Math.ceil(S.total / S.size) - 1);
@@ -1134,6 +1146,7 @@
     } catch (e) {
       if (id !== S.reqId) return;
       S.countKey = null;
+      stopCounting();
       if (append) toast(e.message, true);
       else {
         // shown in place of the rows, so a failed query never reads as "no rows"
@@ -1232,20 +1245,52 @@
     $("#import-btn").classList.toggle("hidden", ro);
     $("#table-note").textContent = T().readOnly ? (T().kind === "view" ? "read-only view" : "read-only (no primary key)") : S.meta.readOnly ? "read-only" : "";
   }
+  /** Ask for the count that a page of rows didn't wait for. It goes on while other pages of the same rows are looked at. */
+  function countLater(key, query) {
+    const ctl = new AbortController();
+    S.counting = { key, abort: () => ctl.abort() };
+    call("query", { ...query, pageIndex: 0, offset: undefined, joins: undefined, sortOrder: [], countWithin: undefined, rows: false }, { signal: ctl.signal }).then(
+      (r) => { if (!ctl.signal.aborted) { endCounting(key, r.filteredRowCount); shownCount(); } },
+      () => { if (!ctl.signal.aborted) { S.counting = { key, abort() {}, failed: true }; shownCount(); } },
+    );
+  }
+  function stopCounting() {
+    S.counting?.abort();
+    S.counting = null;
+  }
+  function endCounting(key, total) {
+    stopCounting();
+    S.total = total;
+    S.countKey = key;
+    if (!S.search && !S.filter.filters.length) noteExactRows(S.table, total);
+  }
+  /** The count came after the rows: write it where they are told. */
+  function shownCount() {
+    if (S.view !== "table") return;
+    renderPager();
+    $("#grid").setAttribute("aria-rowcount", String(S.counting ? -1 : S.total + S.newRows.length + 1));
+  }
   function renderPager() {
     const pages = Math.max(1, Math.ceil(S.total / S.size));
     $("#pg-input").value = String(S.infinite ? 1 : S.page + 1);
-    $("#pg-total").textContent = S.infinite ? "1" : pages.toLocaleString();
+    $("#pg-total").textContent = S.infinite ? "1" : S.counting ? "…" : pages.toLocaleString();
     const inf = S.infinite;
     $("#pg-first").disabled = inf || S.page <= 0;
     $("#pg-prev").disabled = inf || S.page <= 0;
     $("#pg-next").disabled = inf || S.page >= pages - 1;
-    $("#pg-last").disabled = inf || S.page >= pages - 1;
+    $("#pg-last").disabled = inf || S.page >= pages - 1 || !!S.counting;
     $("#pg-input").disabled = inf;
     $("#pg-size-label").replaceChildren(String(S.size), el("span", { class: "pg-size-words", text: " rows per page" }));
     $("#infinite").checked = inf;
     const shown = S.rows.length;
     syncDeletedButton();
+    if (S.counting && shown) {
+      const first = inf ? 1 : S.page * S.size + 1;
+      $("#row-count").textContent = `${inf ? shown.toLocaleString() : `${first.toLocaleString()}–${(first + shown - 1).toLocaleString()}`} of ${S.counting.failed ? "many" : "…"} rows`;
+      $("#row-count").title = S.counting.failed ? "They couldn't be counted" : "The database is still counting the rows";
+      return;
+    }
+    $("#row-count").title = "";
     $("#row-count").textContent = S.total === 1 && shown === 1 ? "1 row" : S.total ? (inf ? `${shown.toLocaleString()} of ${S.total.toLocaleString()} rows` : `${(S.page * S.size + 1).toLocaleString()}–${(S.page * S.size + shown).toLocaleString()} of ${S.total.toLocaleString()} rows`) : "";
   }
 
@@ -1342,7 +1387,7 @@
     grid.setAttribute("role", "grid");
     grid.setAttribute("aria-multiselectable", "true");
     grid.setAttribute("aria-label", T() ? titleOf(T()) : "Rows");
-    grid.setAttribute("aria-rowcount", String(S.total >= 0 ? S.total + S.newRows.length + 1 : -1));
+    grid.setAttribute("aria-rowcount", String(S.total >= 0 && !S.counting ? S.total + S.newRows.length + 1 : -1));
     grid.setAttribute("aria-colcount", String(cols.length + 1));
     syncHeadCheck();
     renderWindow(...visibleRange(view), true);
@@ -1981,7 +2026,7 @@
     $(`#grid tbody tr[data-r="${r}"]`)?.classList.add("previewed");
 
     const at = S.newRows.length ? r - S.newRows.length : r;
-    const where = dr.kind === "new" ? "New row, not saved yet" : `Row ${((S.infinite ? 0 : S.page * S.size) + at + 1).toLocaleString()} of ${S.total.toLocaleString()}${isSoftDeleted(dr) ? " · soft-deleted" : ""}`;
+    const where = dr.kind === "new" ? "New row, not saved yet" : `Row ${((S.infinite ? 0 : S.page * S.size) + at + 1).toLocaleString()}${S.counting ? "" : ` of ${S.total.toLocaleString()}`}${isSoftDeleted(dr) ? " · soft-deleted" : ""}`;
     // buttons keep the focus when the panel is redrawn for the next row
     const held = document.activeElement && document.activeElement.closest("#rp-head") ? document.activeElement.getAttribute("aria-label") : null;
     $("#rp-head").replaceChildren(
@@ -2043,10 +2088,11 @@
   function renderTableInfo() {
     const t = T();
     // the grid redraws the panel on every focus move: rebuild only when what it shows changed
-    const key = `${t.id}|${S.total}`;
+    const count = S.counting ? 0 : S.total;
+    const key = `${t.id}|${count}`;
     if (panel.info === key) return;
     panel.info = key;
-    const d = tableDetails(t, (id) => openTable(id), [S.total ? plural(S.total, "row") : null]);
+    const d = tableDetails(t, (id) => openTable(id), [count ? plural(count, "row") : null]);
     $("#rp-head").replaceChildren(
       el("div", { class: "rp-title" }, el("h2", { class: "rp-name", text: titleOf(t) }), el("span", { class: "muted small", text: d.subtitle })),
       el("button", { class: "icon-btn sm", title: "Preview rows instead", "aria-label": "Preview rows", onclick: () => togglePanelMode("row") }, ico("panel")),
@@ -3470,7 +3516,8 @@
   const visibleDataColumns = () => gridColumns().filter((g) => g.col).map((g) => g.col.name);
   function openExportMenu() {
     const m = $("#menu");
-    const what = S.filter.filters.length || S.search ? `${plural(S.total, "matching row")}` : `all ${plural(S.total, "row")}`;
+    const some = S.filter.filters.length || S.search;
+    const what = S.counting ? (some ? "the matching rows" : "all rows") : some ? plural(S.total, "matching row") : `all ${plural(S.total, "row")}`;
     const shown = visibleDataColumns().length;
     const hidden = dataColumns().length - shown;
     // offered only while columns are hidden; the choice is remembered
@@ -7094,7 +7141,7 @@
     $("#refresh-btn").onclick = () => T() && confirmDiscard() && (resetPending(), load());
     $("#auto-refresh-btn").onclick = openAutoRefreshMenu;
 
-    const goPage = (p) => { if (!confirmDiscard()) return; const pages = Math.max(1, Math.ceil(S.total / S.size)); S.page = Math.min(pages - 1, Math.max(0, p)); resetPending(); writeHash(); load({ keepCount: true }); };
+    const goPage = (p) => { if (!confirmDiscard()) return; const pages = S.counting ? Infinity : Math.max(1, Math.ceil(S.total / S.size)); S.page = Math.min(pages - 1, Math.max(0, p)); resetPending(); writeHash(); load({ keepCount: true }); };
     $("#pg-first").onclick = () => goPage(0);
     $("#pg-prev").onclick = () => goPage(S.page - 1);
     $("#pg-next").onclick = () => goPage(S.page + 1);

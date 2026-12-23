@@ -4,7 +4,7 @@ import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTable
 import { connectionId, databaseName } from "./connection-id";
 import { inShare } from "./share";
 import { databaseMessage } from "./database-error";
-import { canceller, whenStopped, whileWaited } from "./stop";
+import { canceller, canDrop, reader, whenStopped, whileWaited } from "./stop";
 import { readIndexKeys, type IndexKeys } from "./index-keys";
 import type {
   TableStructure,
@@ -27,7 +27,7 @@ import type {
   SaveDetails,
   SentRow,
 } from "./types";
-import { logStudioOperation } from "./insights";
+import { type CapturedQuery, logStudioOperation, studioContext } from "./insights";
 import { codeOnly, hasCode, hasDelimiter, skipToken, splitBatches, splitStatements } from "./sql-text";
 import { EntityIds } from "./entity-id";
 import { endSession, isOnlyConnection, oracleSession, mssqlSession } from "./session";
@@ -1646,6 +1646,7 @@ export class TypeormStudioAdapter {
     };
     const countQb = count ? counting() : null;
 
+    const countWithin = canDrop(this.dataSource) ? Math.min(Number(d.countWithin) || 0, 60_000) : 0;
     const started = Date.now();
     try {
       const run = async (runner?: QueryRunner) => {
@@ -1656,19 +1657,33 @@ export class TypeormStudioAdapter {
           const rows = await qb.getRawMany();
           return [rows, await countQb?.getRawOne<{ count: string | number }>()] as const;
         }
+        if (countQb && countWithin > 0) {
+          const page = this.primary((r) => qb.setQueryRunner(r).getRawMany()); // first: Studio's share may be one connection
+          const counted = this.droppable((r) => countQb.setQueryRunner(r).getRawOne<{ count: string | number }>());
+          const rows = await page.catch((e) => { counted.drop(); throw e; });
+          return [rows, await counted.within(countWithin)] as const;
+        }
         return Promise.all([
           this.primary((r) => qb.setQueryRunner(r).getRawMany()),
           countQb ? this.primary((r) => countQb.setQueryRunner(r).getRawOne<{ count: string | number }>()) : undefined,
         ]);
       };
-      const [rows, countRow] = d.search?.trim() ? await this.guarded(run) : await run();
+      const search = !!d.search?.trim();
+      if (d.rows === false && countQb) {
+        const only = (r?: QueryRunner) => (r ? countQb.setQueryRunner(r) : countQb).getRawOne<{ count: string | number }>();
+        const got = await (search ? this.guarded(only) : this.primary(only));
+        return { rows: [], filteredRowCount: Number(got?.count ?? 0), sql: countQb.getQuery(), durationMs: Date.now() - started };
+      }
+      const [rows, countRow] = search ? await this.guarded(run) : await run();
+      const late = !search && countRow === null;
       return {
         rows: await inTurns(rows, (r) => {
           const row = this.hydrate(m, r);
           abridged.forEach((c, i) => { row[c.databaseName] = this.wholeValue(c, i, row[c.databaseName], r) ?? row[c.databaseName]; });
           return this.withJoined(row, r, shown);
         }),
-        filteredRowCount: countQb ? Number(countRow?.count ?? 0) : -1,
+        filteredRowCount: countQb && !late ? Number(countRow?.count ?? 0) : -1,
+        ...(late ? { counting: true as const } : {}),
         sql: qb.getQuery(),
         durationMs: Date.now() - started,
       };
@@ -1698,6 +1713,29 @@ export class TypeormStudioAdapter {
         await runner.release();
       }
     });
+  }
+
+  /** A query that can be dropped, by which it is cancelled. It is listed with the others of its request only if it isn't. */
+  private droppable<T>(fn: (runner: QueryRunner) => Promise<T>) {
+    const dropped = new AbortController(), log: CapturedQuery[] = [];
+    const outer = reader.getStore(), request = studioContext.getStore();
+    const drop = () => dropped.abort(new StudioError("Dropped"));
+    if (outer?.aborted) drop();
+    outer?.addEventListener("abort", drop, { once: true });
+    const work = studioContext.run({ studio: true, log }, () => reader.run(dropped.signal, () => this.primary(fn))).finally(() => outer?.removeEventListener("abort", drop));
+    work.catch(() => undefined);
+    return {
+      drop,
+      /** What it gives, or null if that takes longer than this many milliseconds from now: it is dropped then. */
+      within: async (ms: number): Promise<T | null> => {
+        let timer: NodeJS.Timeout | undefined;
+        const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), ms)));
+        const got = await Promise.race([work, late]).finally(() => clearTimeout(timer));
+        if (got === null) drop();
+        else request?.log?.push(...log);
+        return got;
+      },
+    };
   }
 
   /**

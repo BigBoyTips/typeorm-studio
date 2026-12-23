@@ -1,5 +1,5 @@
 import { databaseMessage } from "./database-error";
-import { canStop, reader } from "./stop";
+import { canDrop, canStop, reader } from "./stop";
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as http from "http";
@@ -231,6 +231,8 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
           capabilities: {
             sqlEditor: !options.readOnly,
             sqlLint: !options.readOnly,
+            /** The rows of a page can come before their count (`countWithin`). */
+            lateCount: canDrop(dataSource),
             /** Stop a script of the SQL view while it runs (`raw-cancel`). */
             sqlStop: !options.readOnly && canStop(dataSource),
             /** Explain in the SQL view: query plans, and whether Analyze (runs the statement, rolled back) is offered. */
