@@ -712,6 +712,8 @@ All notable changes to this project are listed here. The format follows
 - **A statement that takes too long can be stopped** in the SQL view: **Stop** appears while it runs, on PostgreSQL, MySQL,
   MariaDB and SQL Server. Before, it went on, with one of the application's connections, even after the page was closed.
   **Analyze** can be stopped too.
+- **A query that nobody waits for is cancelled** on PostgreSQL, MySQL and MariaDB: when the page is closed, or asks for
+  another table, sort or filter by then. On a large table such queries piled up, and after some the next one was refused.
 
 ## [2.2.2] - 2026-12-20
 

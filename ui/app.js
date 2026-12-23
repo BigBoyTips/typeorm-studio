@@ -141,14 +141,15 @@
     return { name: "NotFromStudio", message };
   }
   /** `quiet`: a lookup Studio makes on its own (a foreign key's label, a count), left out of the Console. */
-  async function call(procedure, payload = {}, { quiet = false } = {}) {
+  async function call(procedure, payload = {}, { quiet = false, signal } = {}) {
     let body;
     try {
-      const res = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure, timeZone: zoneName(), ...payload }) });
+      const res = await fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ procedure, timeZone: zoneName(), ...payload }), signal });
       const text = await res.text();
       try { body = JSON.parse(text); } catch { /* not from Studio */ }
       if (typeof body?.ok !== "boolean" || (!body.ok && typeof body.error?.message !== "string")) body = { ok: false, error: notFromStudio(res, procedure) };
     } catch (e) {
+      if (signal?.aborted) throw e; // not waited for any more
       body = { ok: false, error: { name: "NetworkError", message: "Studio server is not reachable: " + e.message + (WRITES.has(procedure) ? ". It may have done this before the connection was lost: refresh to see, before you try again" : "") } };
     }
     if (LOGGED.has(procedure) && !quiet) logOp(procedure, body);
@@ -1064,6 +1065,8 @@
     if (!t) return renderEmptyTable();
     if (!append) relCounts.clear(); // rows may have been added or removed since
     const id = ++S.reqId;
+    S.loading?.abort(); // the rows it asked for won't be shown: the server can drop that query
+    const { signal } = (S.loading = new AbortController());
     const countKey = JSON.stringify([S.table, S.filter, S.search, showsDeleted()]);
     const reuseCount = (append || keepCount) && S.countKey === countKey;
     let appendFrom = -1;
@@ -1092,9 +1095,9 @@
         withDeleted: showsDeleted() || undefined,
         count: reuseCount ? false : undefined,
       };
-      const r = await call("query", query);
+      const r = await call("query", query, { signal });
       for (let full = r.rows.length === PAGE_MAX; full && r.rows.length < want && id === S.reqId; ) {
-        const more = (await call("query", { ...query, offset: r.rows.length, count: false })).rows;
+        const more = (await call("query", { ...query, offset: r.rows.length, count: false }, { signal })).rows;
         const have = new Set(r.rows.map(placeKey));
         r.rows.push(...more.filter((row) => !have.has(placeKey(row))));
         full = more.length === PAGE_MAX;

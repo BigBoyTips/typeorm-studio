@@ -4,7 +4,7 @@ import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTable
 import { connectionId, databaseName } from "./connection-id";
 import { inShare } from "./share";
 import { databaseMessage } from "./database-error";
-import { canceller, whenStopped } from "./stop";
+import { canceller, whenStopped, whileWaited } from "./stop";
 import { readIndexKeys, type IndexKeys } from "./index-keys";
 import type {
   TableStructure,
@@ -1693,7 +1693,7 @@ export class TypeormStudioAdapter {
     return inShare(this.dataSource, async () => {
       const runner = this.dataSource.createQueryRunner("master");
       try {
-        return await fn(runner);
+        return await whileWaited(this.dataSource, runner, () => fn(runner));
       } finally {
         await runner.release();
       }
@@ -1721,7 +1721,7 @@ export class TypeormStudioAdapter {
         await runner.startTransaction();
         await runner.query(`SET LOCAL statement_timeout = ${SEARCH_TIMEOUT_MS}`);
         await runner.query(`SET LOCAL lock_timeout = ${SEARCH_LOCK_TIMEOUT_MS}`);
-        const out = await fn(runner);
+        const out = await whileWaited(this.dataSource, runner, () => fn(runner));
         await runner.commitTransaction();
         return out;
       } catch (e) {
@@ -1746,7 +1746,7 @@ export class TypeormStudioAdapter {
       };
       try {
         await set(true);
-        return await fn(runner);
+        return await whileWaited(this.dataSource, runner, () => fn(runner));
       } catch (e) {
         throw timeoutError(e);
       } finally {

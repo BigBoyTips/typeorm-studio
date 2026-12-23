@@ -5477,3 +5477,43 @@ test("a script is stopped while it runs, and its connection goes on for nobody",
     await busy.destroy();
   }
 });
+
+test("a query of the page is cancelled once the page doesn't wait for it any more", { skip: !["postgres", "mysql", "mariadb"].includes(DB) }, async () => {
+  const slow = DB === "postgres" ? "SELECT 1 AS id, pg_sleep(20)::text AS name" : "SELECT 1 AS id, SUM(BENCHMARK(20000000, MD5(a.table_name))) AS name FROM information_schema.tables a";
+  const entity = new EntitySchema({ name: "StudioSlow", tableName: "studio_slow", columns: { id: { type: Number, primary: true }, name: { type: String } } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [entity] }).initialize();
+  const server = require("http").createServer(require("../dist").createStudioHandler(own, { token: false }));
+  try {
+    await own.query("DROP VIEW IF EXISTS studio_slow");
+    await own.query(`CREATE VIEW studio_slow AS ${slow}`);
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${server.address().port}/api`;
+    const ask = (request, signal) => fetch(url, { method: "POST", signal, headers: { "content-type": "application/json" }, body: JSON.stringify(request) }).then((r) => r.json());
+    const running = async () => Number((await own.query(DB === "postgres"
+      ? "SELECT count(*) AS n FROM pg_stat_activity WHERE state = 'active' AND query LIKE '%studio_slow%' AND pid <> pg_backend_pid()"
+      : "SELECT COUNT(*) AS n FROM information_schema.processlist WHERE info LIKE '%studio_slow%' AND id <> CONNECTION_ID()"))[0].n);
+    for (const more of [{ count: false }, {}, { search: "x" }]) {
+      const leave = new AbortController();
+      const answer = ask({ procedure: "query", table: "StudioSlow", pageIndex: 0, pageSize: 5, ...more }, leave.signal).catch((e) => e.name);
+      for (let i = 0; i < 40 && !(await running()); i++) await new Promise((r) => setTimeout(r, 50));
+      assert.ok(await running(), "it runs");
+      const left = Date.now();
+      leave.abort();
+      assert.equal(await answer, "AbortError");
+      while (await running()) {
+        assert.ok(Date.now() - left < 3000, `still running: ${JSON.stringify(more)}`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
+    // the connections are as they were, for whoever has them next
+    const limits = DB === "postgres" ? "SHOW statement_timeout" : "SHOW SESSION VARIABLES WHERE Variable_name IN ('max_execution_time', 'max_statement_time')";
+    const all = await Promise.all(Array.from({ length: 10 }, () => own.query(limits)));
+    assert.deepEqual(new Set(all.map((r) => Number(Object.values(r[0]).pop()))), new Set([0]));
+    assert.equal((await ask({ procedure: "raw", sql: "SELECT 1 AS n" })).ok, true);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+    await own.query("DROP VIEW IF EXISTS studio_slow");
+    await own.destroy();
+  }
+});

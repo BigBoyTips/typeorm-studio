@@ -4126,6 +4126,36 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("other rows asked for while a query runs: the page lets go of the first one, and says nothing of it", async () => {
+    const tab = await browser.newPage();
+    try {
+      let hold = false, held = 0;
+      await tab.route("**/api", async (route) => {
+        if (hold && route.request().postDataJSON().procedure === "query") {
+          hold = false;
+          held++;
+          return; // never answered
+        }
+        await route.continue();
+      });
+      const gone = [];
+      tab.on("requestfailed", (r) => gone.push(r.postDataJSON()));
+      await tab.goto(`${BASE}#table=post&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const sort = (by) => tab.evaluate((x) => (location.hash = `table=post&view=table&sort=${x}`), by);
+      hold = true;
+      await sort("title:asc");
+      for (let i = 0; i < 100 && !held; i++) await tab.waitForTimeout(20);
+      assert(held === 1 && !gone.length, "the first one waits");
+      await sort("id:desc");
+      await tab.waitForFunction(() => !document.querySelector("#refresh-btn").disabled);
+      assert(gone.length === 1 && gone[0].sortOrder[0].column === "title", `let go: ${JSON.stringify(gone)}`);
+      assert(!(await tab.locator("#toast").textContent()).trim() && !(await tab.locator("#grid-wrap").textContent()).includes("reachable"), "no message");
+    } finally {
+      await tab.close();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

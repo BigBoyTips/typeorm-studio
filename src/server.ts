@@ -1,5 +1,5 @@
 import { databaseMessage } from "./database-error";
-import { canStop } from "./stop";
+import { canStop, reader } from "./stop";
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as http from "http";
@@ -139,6 +139,9 @@ const LOCKED_PAGE = `<!doctype html><meta charset="utf-8"><title>TypeORM Studio<
 
 /** What writes, opens a transaction or changes the connection. See turns.ts. */
 const TAKES_TURNS = new Set<StudioRequest["procedure"]>(["insert", "update", "delete", "save", "raw", "sql-explain", "schema-diff", "db-object-save", "db-object-run", "db-object-call", "db-object-drop"]);
+
+/** Reads that can take long on a large table, and are cancelled when their request is. */
+const LEAVABLE = new Set<StudioRequest["procedure"]>(["count", "query", "export", "column-stats"]);
 
 const READ_ONLY_PROCEDURES = new Set(["introspect", "count", "query", "export", "sql-schema", "table-ddl", "insights", "schema-diff", "migrations", "db-objects", "db-object", "table-structure", "row-estimates", "column-stats", "rows-sql"]);
 
@@ -489,7 +492,10 @@ export function createStudioHandler(dataSource: DataSource, options: StudioHandl
       }
       let body: StudioResponse;
       try {
-        body = await dispatch((await readRequest(req)) as StudioRequest);
+        const request = (await readRequest(req)) as StudioRequest;
+        const left = new AbortController();
+        res.once("close", () => { if (!res.writableEnded) left.abort(new StudioError("Nobody waits for this any more")); });
+        body = LEAVABLE.has(request?.procedure) ? await reader.run(left.signal, () => dispatch(request)) : await dispatch(request);
       } catch (e) {
         if (e instanceof BodyTooLarge) return fail(413, e.message, { connection: "close" });
         body = { ok: false, error: { name: "BadRequest", message: (e as Error).message } };
