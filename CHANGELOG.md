@@ -641,6 +641,8 @@ All notable changes to this project are listed here. The format follows
   TypeORM's own CLI.
 - **In a bundled app,** where Studio's page can't be found, it says how to leave the package out of the bundle, instead of
   "Not found".
+- **The CLI warns when SQLite made a new, empty database** because the file wasn't there, as when a relative path is opened
+  from another folder. Every table then said "no such table".
 
 ## [2.2.2] - 2026-12-20
 

@@ -219,6 +219,15 @@ function leaveSchema(ds: DataSource) {
   ds.setOptions(Object.fromEntries(on.map((name) => [name, false])));
 }
 
+/** SQLite makes an empty file of a path that isn't there, as when a relative one is opened from another folder. */
+const newFiles = new WeakMap<object, string>();
+function noteNewFile(ds: DataSource) {
+  const { type, database } = ds.options as { type: string; database?: unknown };
+  if (!/^(better-)?sqlite3?$/.test(type) || typeof database !== "string" || !database || /^(:memory:$|file:)/.test(database)) return;
+  const file = path.resolve(database);
+  if (!fs.existsSync(file)) newFiles.set(ds, file);
+}
+
 /** Data sources whose driver reached the database: what fails after that is no matter of the connection. */
 const reached = new WeakSet<object>();
 /** Data sources that their own file has begun to initialize, as TypeORM's guide shows. */
@@ -228,6 +237,7 @@ function noteInitialize(Source: typeof DataSource) {
   const { initialize } = Source.prototype;
   Source.prototype.initialize = function () {
     leaveSchema(this);
+    if (!this.isInitialized) noteNewFile(this);
     const { driver } = this, { connect } = driver;
     driver.connect = async () => {
       await connect.call(driver);
@@ -389,6 +399,8 @@ async function main() {
   console.log(
     `TypeORM Studio is up on http://${host}:${port}/${query}  (${ds.entityMetadatas.length} entities, ${ds.options.type}${args.readOnly ? ", read-only" : ""})`,
   );
+  const made = newFiles.get(ds);
+  if (made) console.warn(`Warning: there was no database file ${made}, so SQLite made an empty one. A relative path starts from the current directory (${process.cwd()}).`);
   const off = turnedOff.get(ds);
   if (off) {
     const names = off.map((name) => `\`${name}\``).join(" and ");

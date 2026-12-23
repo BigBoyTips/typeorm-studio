@@ -162,3 +162,20 @@ test("opening a database leaves its schema and its rows as they are, whatever th
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a SQLite file that wasn't there is named, with the folder its path starts from", { skip }, () => {
+  // inside this package, so that its typeorm is found
+  const dir = fs.mkdtempSync(path.join(__dirname, "own-"));
+  try {
+    const file = path.join(dir, "data-source.js");
+    fs.writeFileSync(file, 'const { DataSource } = require("typeorm");\nmodule.exports = new DataSource({ type: "better-sqlite3", database: process.env.STUDIO_TEST_DB, entities: [] });\n');
+    const script = `process.argv.splice(1, 1, ${JSON.stringify(CLI)}); const log = console.log; console.log = (...a) => { log(...a); setTimeout(process.exit, 50); }; require(${JSON.stringify(CLI)});`;
+    const load = (db) => spawnSync(process.execPath, ["-e", script, "-", "-d", file, "--no-token", "-p", "0"], { cwd: dir, encoding: "utf8", timeout: 20000, env: { ...process.env, STUDIO_TEST_DB: db } }).stderr;
+    const first = load("data.db");
+    assert.ok(first.includes(`there was no database file ${path.join(fs.realpathSync(dir), "data.db")}, so SQLite made an empty one`), first);
+    assert.doesNotMatch(load("data.db"), /no database file/);
+    assert.doesNotMatch(load(":memory:"), /no database file/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
