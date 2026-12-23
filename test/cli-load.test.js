@@ -129,3 +129,36 @@ test("with ts-node, the paths of tsconfig.json lead to the project's files, and 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("opening a database leaves its schema and its rows as they are, whatever the data source is set to", { skip }, () => {
+  // inside this package, so that its typeorm is found
+  const dir = fs.mkdtempSync(path.join(__dirname, "own-"));
+  const Database = require("better-sqlite3");
+  try {
+    const file = path.join(dir, "data.db");
+    const db = new Database(file);
+    db.exec("CREATE TABLE p (id integer PRIMARY KEY NOT NULL, old text); INSERT INTO p VALUES (1, 'precious'); CREATE TABLE theirs (a text); INSERT INTO theirs VALUES ('x')");
+    const state = () => JSON.stringify([db.prepare("SELECT name, sql FROM sqlite_master ORDER BY name").all(), db.prepare("SELECT * FROM p").all(), db.prepare("SELECT * FROM theirs").all()]);
+    const before = state();
+    const script = `process.argv.splice(1, 1, ${JSON.stringify(CLI)}); const log = console.log; console.log = (...a) => { log(...a); if (/off in Studio/.test(a[0])) process.exit(); }; require(${JSON.stringify(CLI)});`;
+    const load = (name, options, own) => {
+      fs.writeFileSync(path.join(dir, name), `const { DataSource, EntitySchema } = require("typeorm");
+        class Late { async up(r) { await r.query("CREATE TABLE late (a text)"); } async down() {} }
+        Object.defineProperty(Late, "name", { value: "Late1700000000000" });
+        const ds = new DataSource({ type: "better-sqlite3", database: ${JSON.stringify(file)}, migrations: [Late], ${options}, entities: [new EntitySchema({ name: "P", columns: { id: { type: Number, primary: true }, extra: { type: String, nullable: true } } })] });
+        ${own ? "ds.initialize();" : ""} module.exports = ds;`);
+      return spawnSync(process.execPath, ["-e", script, "-", "-d", path.join(dir, name), "--no-token", "-p", "0"], { cwd: __dirname, encoding: "utf8", timeout: 20000 });
+    };
+    for (const own of [false, true]) {
+      let r = load(`sync${own}.js`, "synchronize: true", own);
+      assert.match(r.stdout, /^`synchronize` of the data source is off in Studio, .*Schema drift/m, r.stderr);
+      assert.equal(state(), before);
+      r = load(`drop${own}.js`, "dropSchema: true, migrationsRun: true", own);
+      assert.match(r.stdout, /^`dropSchema` and `migrationsRun` of the data source are off/m, r.stderr);
+      assert.equal(state(), before);
+    }
+    db.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

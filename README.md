@@ -474,6 +474,11 @@ every start and keeps other programs and users on your machine out of Studio.
 | `-o, --open` | Open Studio in your browser once it is up, token included. Set `BROWSER` to use another program, or `BROWSER=none` to skip it. |
 | `-v, --version` | Print the version |
 
+Opening Studio leaves your schema as it is: like the TypeORM CLI, it turns off
+`synchronize`, `migrationsRun` and `dropSchema` of the data source, except for an
+in-memory SQLite database. See what `synchronize` would change under **Schema
+drift** in the Visualizer.
+
 `.ts` data sources load with `ts-node` when it is installed (it emits the
 decorator metadata TypeORM uses to infer column types), otherwise with `tsx`.
 Paths of your `tsconfig.json`, such as `src/users/user.entity` in a NestJS project,

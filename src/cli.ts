@@ -199,14 +199,35 @@ function registerTsconfigPaths(): boolean {
   return true;
 }
 
+/** A database that begins empty and ends with the process: its tables are there only if TypeORM makes them. */
+function inMemory(ds: DataSource): boolean {
+  const o = ds.options as { type: string; database?: unknown; location?: unknown };
+  return o.type === "sqljs" ? !o.location : /sqlite/.test(o.type) && o.database === ":memory:";
+}
+
+/**
+ * Opening a database to look at it must not change it: `dropSchema` would empty it and `synchronize` can drop
+ * columns, as when the entities are those of another branch. The TypeORM CLI turns the same options off.
+ */
+const CHANGES_SCHEMA = ["dropSchema", "synchronize", "migrationsRun"] as const;
+const turnedOff = new WeakMap<object, string[]>();
+function leaveSchema(ds: DataSource) {
+  if (ds.isInitialized || inMemory(ds)) return;
+  const on = CHANGES_SCHEMA.filter((name) => ds.options[name]);
+  if (!on.length) return;
+  turnedOff.set(ds, on);
+  ds.setOptions(Object.fromEntries(on.map((name) => [name, false])));
+}
+
 /** Data sources whose driver reached the database: what fails after that is no matter of the connection. */
 const reached = new WeakSet<object>();
 /** Data sources that their own file has begun to initialize, as TypeORM's guide shows. */
 const starting = new WeakMap<object, Promise<unknown>>();
-/** Notes who calls `initialize()`: a second call fails, and `isInitialized` is set before the entities are read. */
+/** Goes before each `initialize()`, and notes who calls it: a second call fails, and `isInitialized` is set before the entities are read. */
 function noteInitialize(Source: typeof DataSource) {
   const { initialize } = Source.prototype;
   Source.prototype.initialize = function () {
+    leaveSchema(this);
     const { driver } = this, { connect } = driver;
     driver.connect = async () => {
       await connect.call(driver);
@@ -368,6 +389,11 @@ async function main() {
   console.log(
     `TypeORM Studio is up on http://${host}:${port}/${query}  (${ds.entityMetadatas.length} entities, ${ds.options.type}${args.readOnly ? ", read-only" : ""})`,
   );
+  const off = turnedOff.get(ds);
+  if (off) {
+    const names = off.map((name) => `\`${name}\``).join(" and ");
+    console.log(`${names} of the data source ${off.length > 1 ? "are" : "is"} off in Studio, which leaves the schema as it is.${off.includes("synchronize") ? " Schema drift in the Visualizer shows what it would change." : ""}`);
+  }
   if (args.open) {
     // a wildcard address is not one a browser can open: use loopback on this machine
     const local = ["0.0.0.0", "::", "[::]"].includes(args.host) ? "127.0.0.1" : host;

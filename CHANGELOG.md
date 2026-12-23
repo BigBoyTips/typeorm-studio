@@ -635,6 +635,10 @@ All notable changes to this project are listed here. The format follows
 - **The CLI follows the `baseUrl` and `paths` of `tsconfig.json`** with ts-node when the project has `tsconfig-paths`, as those
   made by NestJS do. And a data source that fails after it connected, for instance over an entity, is no longer reported as
   "Could not connect".
+- **The CLI no longer changes your schema.** It opened the data source with its options as they are: with `synchronize: true`
+  it altered tables, and could drop columns with their data where the entities were those of another branch; with
+  `dropSchema: true` it emptied the database, also with `--read-only`. These two and `migrationsRun` are now off, as in
+  TypeORM's own CLI.
 
 ## [2.2.2] - 2026-12-20
 
