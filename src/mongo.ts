@@ -22,6 +22,7 @@ import {
   RowExists,
   inTurns,
   pageOf,
+  sortTerms,
   changedColumns,
   notDeleted,
 } from "./adapter";
@@ -576,7 +577,7 @@ export class MongoStudioAdapter {
     const filter: Doc = parts.length === 0 ? {} : parts.length === 1 ? parts[0] : { $and: parts };
 
     const sort: Doc = {};
-    for (const s of d.sortOrder ?? []) sort[this.column(m, s.column).databasePath] = s.direction === "desc" ? -1 : 1;
+    for (const s of sortTerms(d.sortOrder)) sort[this.column(m, s.column).databasePath] = s.direction === "desc" ? -1 : 1;
     // Stable pagination: fall back to the primary key (_id).
     for (const pk of m.primaryColumns) if (!(pk.databasePath in sort)) sort[pk.databasePath] = 1;
 

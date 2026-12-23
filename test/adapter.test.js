@@ -5658,11 +5658,9 @@ test("rows that are large: as many as fit are kept, in scripts and exports, and 
     const kept = await ask(rows());
     assert.ok(kept.rows.length > 100 && kept.rows.length < 200, `${kept.rows.length} rows`);
     assert.deepEqual([kept.total, kept.truncated, kept.rows.map((r) => r.id)], [300, true, kept.rows.map((_, i) => i)]);
-    if (["postgres", "mysql", "mariadb"].includes(DB)) {
-      const sorted = await ask(rows(true));
-      assert.ok(sorted.rows.length > 100 && sorted.rows.length < 200, `${sorted.rows.length} rows`);
-      assert.deepEqual([sorted.total, sorted.truncated], [300, true]);
-    }
+    const sorted = await ask(rows(true));
+    assert.ok(sorted.rows.length > 100 && sorted.rows.length < 200, `${sorted.rows.length} rows`);
+    assert.deepEqual([sorted.total, sorted.truncated], [300, true]);
     // a script shares it, and each result keeps its first row
     const sql = "SELECT id, body FROM studio_large ORDER BY id";
     const { results } = await ask({ procedure: "raw", sql: `${sql};\n${sql};\nSELECT 5 AS five;\nUPDATE studio_large SET body = 'y' WHERE id < 3` });
@@ -5842,4 +5840,20 @@ test("many rows in few statements: each keeps its own key, and an error names it
     for (const q of drop) await own.query(q);
     await own.destroy();
   }
+});
+
+test("a column that is sorted by twice counts once, on every page and in exports", async () => {
+  const sortOrder = [{ column: "pages", direction: "asc" }, { column: "pages", direction: "desc" }];
+  const all = async (more) => {
+    const rows = [];
+    for (let pageIndex = 0; ; pageIndex++) {
+      const page = (await call({ procedure: "query", table: "Book", pageIndex, pageSize: 7, sortOrder, ...more })).rows;
+      rows.push(...page);
+      if (page.length < 7) return rows.map((r) => r.pages);
+    }
+  };
+  const plain = await all();
+  assert.deepEqual(plain, (await all({ sortOrder: sortOrder.slice(0, 1) })));
+  assert.deepEqual(await all({ joins: ["author.name"] }), plain);
+  assert.deepEqual((await call({ procedure: "export", table: "Book", sortOrder })).rows.map((r) => r.pages), plain);
 });
