@@ -5607,7 +5607,7 @@ test("a statement with very many rows: the first 100,000 are kept, and all are c
 });
 
 test("a procedure that gives very many rows: not all of them are held, and its other results are there", { skip: !["mysql", "mariadb", "mssql"].includes(DB) }, async () => {
-  const { callCapped } = require("../dist/raw-result");
+  const { Budget, holding } = require("../dist/raw-result");
   const n = 100_005;
   const digits = "(SELECT 0 AS d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
   const at = "a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 10000 * f.d + 100000 * g.d";
@@ -5625,7 +5625,7 @@ test("a procedure that gives very many rows: not all of them are held, and its o
     if (DB === "mssql") return;
     const runner = ds.createQueryRunner();
     try {
-      assert.deepEqual((await callCapped(runner, "CALL studio_many_rows(@x)", [])).slice(0, 2).map((s) => s.length), [100_000, 1]);
+      assert.deepEqual((await holding(runner, new Budget(), () => runner.query("CALL studio_many_rows(@x)"))).slice(0, 2).map((s) => s.length), [100_000, 1]);
       assert.equal((await runner.query(many)).length, n, "the application's own queries are left alone");
     } finally {
       await runner.release();
@@ -5633,4 +5633,227 @@ test("a procedure that gives very many rows: not all of them are held, and its o
   } finally {
     await ds.query(drop);
   }
+});
+
+test("rows that are large: as many as fit are kept, in scripts and exports, and the rest is told", async () => {
+  const { Budget } = require("../dist/raw-result");
+  const entity = new EntitySchema({ name: "StudioLarge", tableName: "studio_large", columns: { id: { type: Number, primary: true }, body: { type: String, length: 4000 } } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [entity] }).initialize();
+  const { max } = Budget;
+  const drop = "DROP TABLE IF EXISTS studio_large";
+  try {
+    await own.query(drop);
+    await own.query("CREATE TABLE studio_large (id int PRIMARY KEY, body varchar(4000))");
+    for (let i = 0; i < 6; i++) await own.query(`INSERT INTO studio_large VALUES ${Array.from({ length: 50 }, (_, x) => `(${i * 50 + x}, '${"x".repeat(2000)}')`)}`);
+    const run = createStudioDispatcher(own);
+    const ask = async (req) => {
+      const r = await run(req);
+      assert.ok(r.ok, r.error?.message);
+      return r.result;
+    };
+    const rows = (order) => ({ procedure: "export", table: "StudioLarge", ...(order ? { sortOrder: [{ column: "body", direction: "asc" }] } : {}) });
+    const whole = await ask(rows());
+    assert.deepEqual([whole.rows.length, whole.total, whole.truncated], [300, 300, false]);
+    Budget.max = 300_000; // about 150 rows
+    const kept = await ask(rows());
+    assert.ok(kept.rows.length > 100 && kept.rows.length < 200, `${kept.rows.length} rows`);
+    assert.deepEqual([kept.total, kept.truncated, kept.rows.map((r) => r.id)], [300, true, kept.rows.map((_, i) => i)]);
+    const sorted = await ask(rows(true));
+    assert.ok(sorted.rows.length > 100 && sorted.rows.length < 200, `${sorted.rows.length} rows`);
+    assert.deepEqual([sorted.total, sorted.truncated], [300, true]);
+    // a script shares it, and each result keeps its first row
+    const sql = "SELECT id, body FROM studio_large ORDER BY id";
+    const { results } = await ask({ procedure: "raw", sql: `${sql};\n${sql};\nSELECT 5 AS five;\nUPDATE studio_large SET body = 'y' WHERE id < 3` });
+    const [first, second, five, update = { rows: [], rowCount: 3 }] = results; // SQL Server lists results, not statements
+    assert.ok(first.rows.length > 50 && first.rows.length < 100, `${first.rows.length} rows`);
+    assert.deepEqual([first.rowCount, first.truncated, second.rows.length, second.rowCount, second.truncated], [300, true, 1, 300, true]);
+    assert.deepEqual([Number(five.rows[0].five), five.truncated, update.rows.length, update.rowCount, update.truncated], [5, undefined, 0, 3, undefined]);
+  } finally {
+    Budget.max = max;
+    await own.query(drop);
+    await own.destroy();
+  }
+});
+
+test("files come as their size when asked to, and are never saved as that", async () => {
+  const type = { postgres: "bytea", mysql: "longblob", mariadb: "longblob", mssql: "varbinary", sqlite: "blob", sqljs: "blob" }[DB];
+  const entity = new EntitySchema({
+    name: "StudioFile", tableName: "studio_file",
+    columns: { id: { type: Number, primary: true }, name: { type: String, length: 50 }, data: { type, nullable: true, ...(DB === "mssql" ? { length: "MAX" } : {}) } },
+    relations: { folder: { type: "many-to-one", target: "StudioFolder", joinColumn: { name: "folder_id" }, nullable: true } },
+  });
+  const folder = new EntitySchema({ name: "StudioFolder", tableName: "studio_folder", columns: { id: { type: Number, primary: true }, name: { type: String, length: 50 } } });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [entity, folder] }).initialize();
+  const drop = ["DROP TABLE IF EXISTS studio_file", "DROP TABLE IF EXISTS studio_folder"];
+  const big = Buffer.alloc(3000, 7), small = Buffer.from([1, 2, 3]);
+  try {
+    for (const q of [...drop, "CREATE TABLE studio_folder (id int PRIMARY KEY, name varchar(50))", `CREATE TABLE studio_file (id int PRIMARY KEY, name varchar(50), data ${DB === "mssql" ? "varbinary(max)" : type}, folder_id int)`]) await own.query(q);
+    await own.getRepository("StudioFolder").insert({ id: 1, name: "docs" });
+    await own.getRepository("StudioFile").insert([{ id: 1, name: "a", data: big, folder: { id: 1 } }, { id: 2, name: "b", data: small }, { id: 3, name: "c", data: null }]);
+    const run = createStudioDispatcher(own);
+    const ask = async (req) => {
+      const r = await run(req);
+      assert.ok(r.ok, r.error?.message);
+      return JSON.parse(JSON.stringify(r.result, require("../dist/adapter").jsonReplacer));
+    };
+    const page = { procedure: "query", table: "StudioFile", pageIndex: 0, pageSize: 10 };
+    const data = (r) => r.rows.map((x) => x.data);
+    const whole = [{ $binary: big.toString("base64") }, { $binary: "AQID" }, null];
+    assert.deepEqual(data(await ask(page)), whole, "all of it, unless asked otherwise");
+    const cut = [{ $studioLarge: 3000 }, whole[1], null];
+    for (const more of [{}, { joins: ["folder.name"] }, { search: "a", filter: g([f("id", "<", 9)]) }, { sortOrder: [{ column: "name", direction: "asc" }] }]) {
+      const got = await ask({ ...page, ...more, largeOver: 1000 });
+      assert.deepEqual(data(got)[0], cut[0], JSON.stringify(more));
+      assert.deepEqual(Object.keys(got.rows[0]).filter((k) => /studio/i.test(k)), []);
+    }
+    assert.deepEqual(data(await ask({ ...page, largeOver: 1000 })), cut);
+
+    const stored = async () => (await own.getRepository("StudioFile").findOneBy({ id: 1 })).data;
+    for (const req of [
+      { procedure: "update", table: "StudioFile", updates: [{ row: { id: 1 }, changes: { data: cut[0] } }] },
+      { procedure: "insert", table: "StudioFile", rows: [{ id: 4, name: "d", data: cut[0] }] },
+    ]) {
+      const r = await run(req);
+      assert.match(r.error?.message ?? "", /^Nothing was saved: the content of data wasn't loaded/);
+    }
+    assert.ok(big.equals(Buffer.from(await stored())));
+    // a save answers with the size as well, and what was inserted can be taken back by it
+    const added = await ask({ procedure: "save", table: "StudioFile", largeOver: 1000, rows: [{ id: 5, name: "e", data: { $binary: big.toString("base64") } }], updates: [{ row: { id: 1 }, changes: { name: "z" } }] });
+    assert.deepEqual([added.inserted[0].data, added.updated[0].data, added.updated[0].name], [cut[0], cut[0], "z"]);
+    const undo = (size) => run({ procedure: "save", table: "StudioFile", deletes: [{ ...added.inserted[0], data: { $studioLarge: size } }], asLoaded: true });
+    assert.equal((await undo(2999)).ok, false);
+    assert.equal((await undo(3000)).ok, true);
+    // a change to the file, found out by its size
+    const clear = { procedure: "save", table: "StudioFile", updates: [{ row: { id: 1 }, changes: { data: null }, original: { data: { $studioLarge: 2999 } } }] };
+    assert.equal((await run(clear)).ok, false);
+    assert.ok(big.equals(Buffer.from(await stored())));
+    clear.updates[0].original.data.$studioLarge = 3000;
+    await ask(clear);
+    assert.equal(await stored(), null);
+  } finally {
+    for (const q of drop) await own.query(q);
+    await own.destroy();
+  }
+});
+
+test("many rows in few statements: each keeps its own key, and an error names its row", { skip: /sqlite|sqljs/.test(DB) }, async () => {
+  const statements = [];
+  const logger = { logQuery: (q) => void statements.push(q), logQueryError() {}, logQuerySlow() {}, logSchemaBuild() {}, logMigration() {}, log() {} };
+  const entity = new EntitySchema({
+    name: "StudioCrowd", tableName: "studio_crowd",
+    columns: { id: { type: Number, primary: true, generated: true }, code: { type: String, length: 20 }, n: { type: Number, nullable: true }, v: { type: Number, version: true } },
+  });
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [entity], logging: true, logger }).initialize();
+  const id = { postgres: "serial PRIMARY KEY", mssql: "int IDENTITY PRIMARY KEY" }[DB] ?? "int AUTO_INCREMENT PRIMARY KEY";
+  const drop = ["DROP TABLE IF EXISTS studio_crowd", ...(DB === "postgres" ? ["DROP FUNCTION IF EXISTS studio_skip()"] : [])];
+  const run = createStudioDispatcher(own);
+  const send = async (req) => {
+    statements.length = 0;
+    return run({ procedure: "save", table: "StudioCrowd", ...req });
+  };
+  const ok = async (req) => {
+    const r = await send(req);
+    assert.ok(r.ok, r.error?.message);
+    return r.result;
+  };
+  const writes = (verb) => statements.filter((q) => q.startsWith(verb)).length;
+  const all = () => own.getRepository("StudioCrowd").find({ order: { id: "ASC" } });
+  try {
+    for (const q of drop) await own.query(q);
+    await own.query(`CREATE TABLE studio_crowd (id ${id}, code varchar(20) NOT NULL UNIQUE, n int, v int NOT NULL)`);
+    const rows = Array.from({ length: 250 }, (_, i) => ({ code: `c${i}`, ...(i === 120 ? {} : { n: i }) }));
+    const { inserted } = await ok({ rows });
+    assert.deepEqual(inserted.map((r) => [r.code, r.n, r.v]), rows.map((r) => [r.code, r.n ?? null, 1]));
+    assert.deepEqual((await all()).map((r) => [r.id, r.code]), inserted.map((r) => [r.id, r.code]), "each row has the key it was said to have");
+    if (["postgres", "mariadb"].includes(DB)) assert.ok(writes("INSERT") <= 6, `${writes("INSERT")} statements`);
+
+    // the same change to all
+    const edit = (change, some = inserted) => some.map((r) => ({ row: { id: r.id }, changes: change, original: Object.fromEntries(Object.keys(change).map((k) => [k, r[k]])) }));
+    const { updated } = await ok({ updates: edit({ n: 7 }) });
+    assert.deepEqual([updated.length, updated.every((r) => r.n === 7 && r.v === 2), writes("UPDATE")], [250, true, 2]);
+    // somebody else changed one
+    await own.query("UPDATE studio_crowd SET n = 8 WHERE code = 'c30'");
+    const conflict = await send({ updates: edit({ n: 9 }, updated) });
+    assert.match(conflict.error?.message ?? "", new RegExp(`a row of StudioCrowd changed since you loaded it: .*${inserted[30].id}`));
+    assert.equal((await all()).filter((r) => r.n === 9).length, 0);
+    await own.query("UPDATE studio_crowd SET n = 7 WHERE code = 'c30'");
+
+    // an error names the row, and nothing is kept
+    const twice = await send({ rows: [...Array.from({ length: 60 }, (_, i) => ({ code: `d${i}` })), { code: "c5" }, { code: "e" }] });
+    assert.deepEqual([twice.ok, twice.error.at], [false, { in: "rows", index: 60 }]);
+    const both = await send({ rows: [{ code: "g" }, { code: "c5" }, { code: "h", n: "no number" }] });
+    assert.deepEqual([both.ok, both.error.at], [false, { in: "rows", index: 1 }], "of two bad rows the first is named");
+    const same = await send({ updates: edit({ code: "same" }, updated.slice(0, 3)) });
+    assert.deepEqual([same.ok, same.error.at], [false, { in: "updates", index: 1 }]);
+    assert.equal((await all()).length, 250);
+
+    if (DB === "postgres") {
+      // a trigger that leaves out rows: no other row may get their key
+      await own.query("CREATE FUNCTION studio_skip() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.code LIKE 'skip%' THEN RETURN NULL; END IF; RETURN NEW; END $$");
+      await own.query("CREATE TRIGGER studio_skip BEFORE INSERT OR UPDATE ON studio_crowd FOR EACH ROW EXECUTE FUNCTION studio_skip()");
+      const r = await send({ rows: [{ code: "f1" }, { code: "skip" }, { code: "f2" }] });
+      const now = await all();
+      if (r.ok) for (const x of r.result.inserted) assert.ok(!x || now.some((y) => y.id === x.id && y.code === x.code), JSON.stringify(x));
+      else assert.equal(now.length, 250);
+      await own.query("UPDATE studio_crowd SET code = 'skipped' WHERE code = 'c9'").catch(() => {});
+      await own.query("DROP TRIGGER studio_skip ON studio_crowd");
+    }
+
+    // an import with one key twice: the last row counts
+    const [x, y] = updated.slice(-2).map((r) => r.id);
+    await ok({ existing: "update", rows: [{ id: x, code: "one" }, { id: y, code: "two" }, { id: x, code: "three" }] });
+    assert.deepEqual((await all()).filter((r) => r.id === x || r.id === y).map((r) => r.code), ["three", "two"]);
+
+    if (/mysql|mariadb/.test(DB)) {
+      // a deadlock ends the whole transaction: nothing may go on after it
+      await own.query("DROP TABLE IF EXISTS studio_other");
+      await own.query("CREATE TABLE studio_other (id int PRIMARY KEY, v int)");
+      await own.query("INSERT INTO studio_other VALUES (1, 0)");
+      await own.query("CREATE TRIGGER studio_touch BEFORE UPDATE ON studio_crowd FOR EACH ROW UPDATE studio_other SET v = v + 1 WHERE id = 1");
+      const app = own.createQueryRunner();
+      try {
+        await app.connect();
+        await app.query("START TRANSACTION");
+        await app.query("UPDATE studio_other SET v = 5 WHERE id = 1");
+        await app.query(`INSERT INTO studio_other VALUES ${Array.from({ length: 300 }, (_, i) => `(${i + 10}, 1)`)}`); // the transaction with more to undo survives
+        const some = updated.slice(0, 3);
+        const saving = send({ rows: [{ code: "before" }], updates: edit({ n: 99 }, some) });
+        await new Promise((r) => setTimeout(r, 400)); // it waits for the application now, and the application then for it
+        await app.query(`UPDATE studio_crowd SET n = 1 WHERE id = ${some[1].id}`);
+        const refused = await saving;
+        await app.query("COMMIT");
+        assert.match(refused.error?.message ?? "", /[Dd]eadlock/);
+        const now = await all();
+        assert.deepEqual([now.some((r) => r.code === "before"), now.filter((r) => r.n === 99).length], [false, 0]);
+      } finally {
+        await app.query("ROLLBACK").catch(() => {});
+        await app.release();
+        await own.query("DROP TRIGGER studio_touch");
+        await own.query("DROP TABLE studio_other");
+      }
+    }
+
+    const { affected } = await ok({ deletes: updated.slice(0, 210).map((r) => ({ id: r.id })) });
+    assert.deepEqual([affected, writes("DELETE")], [210, 2]);
+    assert.ok((await all()).every((r) => !updated.slice(0, 210).some((x) => x.id === r.id)));
+  } finally {
+    for (const q of drop) await own.query(q);
+    await own.destroy();
+  }
+});
+
+test("a column that is sorted by twice counts once, on every page and in exports", async () => {
+  const sortOrder = [{ column: "pages", direction: "asc" }, { column: "pages", direction: "desc" }];
+  const all = async (more) => {
+    const rows = [];
+    for (let pageIndex = 0; ; pageIndex++) {
+      const page = (await call({ procedure: "query", table: "Book", pageIndex, pageSize: 7, sortOrder, ...more })).rows;
+      rows.push(...page);
+      if (page.length < 7) return rows.map((r) => r.pages);
+    }
+  };
+  const plain = await all();
+  assert.deepEqual(plain, (await all({ sortOrder: sortOrder.slice(0, 1) })));
+  assert.deepEqual(await all({ joins: ["author.name"] }), plain);
+  assert.deepEqual((await call({ procedure: "export", table: "Book", sortOrder })).rows.map((r) => r.pages), plain);
 });
