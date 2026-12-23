@@ -193,11 +193,23 @@ export interface QueryDetails {
    * search can page and re-sort without it.
    */
   count?: boolean;
+  /**
+   * The most milliseconds that the rows wait for the count, once they are there. If it takes longer, the count is
+   * dropped, and the reply says `counting: true` with a filteredRowCount of -1: ask for it with `rows: false`.
+   * Without effect in a search, and where the `lateCount` capability is false.
+   */
+  countWithin?: number;
+  /** `false`: only the count, and no rows. */
+  rows?: false;
+  /** Binary values of more bytes than this come as `{ $studioLarge: <bytes> }`, without their content (SQL databases). */
+  largeOver?: number;
 }
 
 export interface QueryResult {
   rows: Record<string, unknown>[];
   filteredRowCount: number;
+  /** The count took longer than `countWithin`. */
+  counting?: true;
   sql: string;
   durationMs: number;
 }
@@ -360,6 +372,8 @@ export interface ColumnStats {
   max?: unknown;
   /** The most common values, most frequent first (at most 10); left out for JSON and binary columns. */
   top: { value: unknown; count: number }[];
+  /** `distinct` and `top` are left out because they took too long. */
+  partial?: true;
 }
 
 /** What each part means: see the `insert`, `update` and `delete` requests. */
@@ -369,6 +383,8 @@ export interface SaveDetails {
   updates?: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[];
   deletes?: Record<string, unknown>[];
   asLoaded?: boolean;
+  /** As for `query`, in the rows of the reply. */
+  largeOver?: number;
 }
 
 /** `timeZone`: the zone that days (`2026-01-31`, `today`) and times without a zone are in, such as "Asia/Tokyo". Else the server's. */
@@ -431,6 +447,8 @@ export type StudioRequest = { timeZone?: string } & (
       procedure: "sql-explain";
       sql: string;
       analyze?: boolean;
+      /** As for `raw`: `raw-cancel` stops an analysis with it. */
+      runId?: string;
     }
   | { procedure: "insights"; since?: number; limit?: number; includeStudio?: boolean; reset?: boolean; sort?: InsightSort }
   | { procedure: "schema-diff" }
@@ -496,6 +514,8 @@ export interface RawStatementResult {
   rows: Record<string, unknown>[];
   /** Rows returned, or rows affected for a statement that returns none. */
   rowCount: number;
+  /** There are more than 100,000 rows, or more than fit in memory: `rows` has the first ones, and `rowCount` counts all. */
+  truncated?: true;
   durationMs: number;
   error: string | null;
 }
@@ -505,6 +525,7 @@ export interface RawResult {
   columns: string[];
   rows: Record<string, unknown>[];
   rowCount: number;
+  truncated?: true;
   durationMs: number;
   /** Every statement that ran, in order, up to and including one that failed. */
   results: RawStatementResult[];
