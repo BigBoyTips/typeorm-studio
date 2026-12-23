@@ -47,7 +47,7 @@
             </span>
           </div>
           <div class="tables-search hidden" id="tables-search-wrap">
-            <input id="tables-search" type="search" placeholder="Search tables…" autocomplete="off" aria-label="Search tables" />
+            <input id="tables-search" type="search" placeholder="Search tables…" autocomplete="off" aria-label="Search tables" autocapitalize="off" autocorrect="off" spellcheck="false" />
           </div>
           <nav class="side-links" id="tables"></nav>
         </div>
@@ -68,7 +68,7 @@
             <div class="search-box" id="search-box">
               <button class="icon-btn" id="search-btn" aria-label="Search rows" title="Search rows"><span class="ico ico-search"></span></button>
               <div class="search-field hidden" id="search-field">
-                <input id="search" type="text" placeholder="Search…" autocomplete="off" aria-label="Search rows" />
+                <input id="search" type="text" placeholder="Search…" autocomplete="off" aria-label="Search rows" autocapitalize="off" autocorrect="off" spellcheck="false" />
                 <button class="icon-btn bare" id="search-clear" aria-label="Clear search"><span class="ico ico-x"></span></button>
               </div>
             </div>
@@ -137,7 +137,7 @@
             <span class="legend"><span class="key nul">?</span>Nullable</span>
             <span class="legend"><span class="key fk"></span>Foreign Key</span>
             <span class="spacer"></span>
-            <label class="viz-find" title="Find a table or column (Ctrl/⌘ + F)"><span class="ico ico-search"></span><input id="viz-find" type="search" placeholder="Find table or column" aria-label="Find a table or column" autocomplete="off" spellcheck="false" /><span id="viz-find-count" class="muted small" aria-live="polite"></span></label>
+            <label class="viz-find" title="Find a table or column (Ctrl/⌘ + F)"><span class="ico ico-search"></span><input id="viz-find" type="search" placeholder="Find table or column" aria-label="Find a table or column" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" /><span id="viz-find-count" class="muted small" aria-live="polite"></span></label>
             <button class="btn" id="viz-export" aria-haspopup="menu" aria-expanded="false" title="Export the diagram as SVG or PNG"><span class="ico ico-download"></span> Export</button>
             <button class="btn" id="drift-btn">Schema drift <span class="badge hidden" id="drift-badge"></span></button>
           </header>
@@ -162,7 +162,7 @@
         <section id="view-console" class="view hidden">
           <header class="toolbar">
             <button class="icon-btn sidebar-toggle" aria-label="Toggle navigation" title="Toggle navigation"><span class="ico ico-sidebar"></span></button>
-            <label class="tb-find"><span class="ico ico-search"></span><input id="console-search" type="search" placeholder="Search operations and SQL" aria-label="Search operations and SQL" autocomplete="off" spellcheck="false" /></label>
+            <label class="tb-find"><span class="ico ico-search"></span><input id="console-search" type="search" placeholder="Search operations and SQL" aria-label="Search operations and SQL" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" /></label>
             <button class="btn" id="console-errors" aria-pressed="false" title="Show only operations that failed or ran a failing query">Errors only</button>
             <span id="console-count" class="muted small" aria-live="polite"></span>
             <span class="spacer"></span>
@@ -199,7 +199,7 @@
         <section id="view-objects" class="view hidden">
           <header class="toolbar">
             <button class="icon-btn sidebar-toggle" aria-label="Toggle navigation" title="Toggle navigation"><span class="ico ico-sidebar"></span></button>
-            <input id="ob-search" class="field" type="search" placeholder="Search objects…" autocomplete="off" aria-label="Search objects" />
+            <input id="ob-search" class="field" type="search" placeholder="Search objects…" autocomplete="off" aria-label="Search objects" autocapitalize="off" autocorrect="off" spellcheck="false" />
             <button class="btn hidden" id="ob-schema" type="button" aria-haspopup="listbox" aria-expanded="false"><span class="ico ico-db"></span><span id="ob-schema-label">All schemas</span><span class="ico ico-chevron"></span></button>
             <span class="spacer"></span>
             <button class="btn primary" id="ob-new" aria-haspopup="menu" aria-expanded="false"><span class="ico ico-plus"></span> New <span class="ico ico-chevron"></span></button>
@@ -216,7 +216,7 @@
         <section id="view-queries" class="view hidden">
           <header class="toolbar">
             <button class="icon-btn sidebar-toggle" aria-label="Toggle navigation" title="Toggle navigation"><span class="ico ico-sidebar"></span></button>
-            <input id="q-filter" class="field" type="search" placeholder="Filter queries…" autocomplete="off" aria-label="Filter queries" />
+            <input id="q-filter" class="field" type="search" placeholder="Filter queries…" autocomplete="off" aria-label="Filter queries" autocapitalize="off" autocorrect="off" spellcheck="false" />
             <label class="check"><input type="checkbox" id="q-studio" /> Include Studio's own queries</label>
             <label class="check"><input type="checkbox" id="q-errors" /> Errors only</label>
             <label class="toggle"><input type="checkbox" id="q-live" checked /><span class="track"></span> Live</label>

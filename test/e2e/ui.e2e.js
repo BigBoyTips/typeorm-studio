@@ -4000,6 +4000,27 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("a phone's keyboard leaves what is typed as it is", async () => {
+    const tab = await browser.newPage();
+    try {
+      await tab.goto(`${BASE}#table=post&view=table`);
+      await tab.waitForSelector('#grid tbody tr[data-r="0"]');
+      const off = () => tab.$$eval("textarea, input:not([type=checkbox]):not([type=file]):not([type=number])", (all) => all.filter((x) => x.id !== "pg-input" && !x.closest(".cm-editor") && !(x.autocapitalize === "none" && x.getAttribute("autocorrect") === "off" && x.getAttribute("spellcheck") === "false" && x.autocomplete === "off")).map((x) => x.outerHTML.slice(0, 120)).join("\n"));
+      const column = (await tab.$$eval("#grid thead th", (all) => all.map((h) => h.querySelector(".name")?.textContent))).indexOf("title") - 1;
+      await tab.locator(`#grid td[data-r="0"][data-c="${column}"]`).dblclick();
+      await tab.waitForSelector("#popover textarea, #popover input");
+      assert(!(await off()), `the page and a cell's editor: ${await off()}`);
+      await tab.keyboard.press("Escape");
+      await tab.goto("about:blank");
+      const filter = { kind: "FilterGroup", id: "g", after: "and", filters: [{ kind: "ColumnFilter", id: "a", column: "title", operator: "contains", value: "a", after: "and" }] };
+      await tab.goto(`${BASE}#table=post&view=table&filter=${encodeURIComponent(JSON.stringify(filter))}`);
+      await tab.waitForSelector("#filter-bar input");
+      assert(!(await off()), `a filter: ${await off()}`);
+    } finally {
+      await tab.close();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

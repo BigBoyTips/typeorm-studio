@@ -15,8 +15,11 @@
   /* ================================================================ */
   const API = "api";
   const $ = (s) => document.querySelector(s);
+  /** What is typed is data, a name or SQL: a phone's keyboard shouldn't start it with a capital or put another word in its place. */
+  const AS_TYPED = { autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false" };
   const el = (tag, attrs = {}, ...children) => {
     const n = document.createElement(tag);
+    if (tag === "input" || tag === "textarea") attrs = { ...AS_TYPED, ...attrs };
     for (const [k, v] of Object.entries(attrs)) {
       if (v === undefined || v === null || v === false) continue;
       if (k === "class") n.className = v;

@@ -656,6 +656,8 @@ All notable changes to this project are listed here. The format follows
   the editor, nor does Escape throw the edit away. The same goes for the search boxes, filters and dialogs.
 - **Shortcuts on keyboards of other scripts** (Russian, Greek, Arabic, Khmer…): Ctrl/⌘ with S, Z, Y, D, A, K and F did
   nothing there, or what the browser does with them. Typing a Khmer or Hindi letter of two characters now starts an edit.
+- **Phones and tablets:** the keyboard no longer starts a cell's value, a filter or a name with a capital, nor replaces
+  words in it.
 
 ## [2.2.2] - 2026-12-20
 
