@@ -570,6 +570,8 @@ All notable changes to this project are listed here. The format follows
   them off when it reads, so Studio did too, and undoing an edit wrote 19. An import that updates such a row to 19 left it at 19.99.
 - **MySQL's and MariaDB's 0000-00-00 is shown as it is**, not as 1899-11-30 or an empty cell, and so are dates such as
   2026-03-00 and those before the year 100, which were shown in 1901 or 2001. Undoing an edit of one stored the wrong date.
+- **PostgreSQL: a `date` before the year 1 or after 9999** is shown as the database writes it, `0044-03-15 BC`, and not
+  as `0-43-03-15`. It can be filtered by, typed, imported and undone, which was refused.
 
 ## [2.2.2] - 2026-12-20
 

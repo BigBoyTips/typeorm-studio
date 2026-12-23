@@ -4164,3 +4164,38 @@ test("MySQL's 0000-00-00 and its years before 1000 are shown, found, copied and 
     await own.destroy();
   }
 });
+
+test("PostgreSQL's dates before the year 1 and after 9999 are shown, found and undone", { skip: DB !== "postgres" }, async () => {
+  const own = await new DataSource({
+    ...CONNECTIONS[DB],
+    entities: [new EntitySchema({ name: "StudioEra", tableName: "studio_era", columns: { id: { type: Number, primary: true }, d: { type: "date", nullable: true } } })],
+    synchronize: true,
+  }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const stored = () => own.query("SELECT id, CAST(d AS TEXT) AS d FROM studio_era ORDER BY id");
+    await own.query("INSERT INTO studio_era VALUES (1, '0044-03-15 BC'), (2, '0001-12-31 BC'), (3, '0001-01-01'), (4, '12026-01-05'), (5, 'infinity')");
+    const before = await stored();
+    const query = async (filter) => {
+      const r = await run({ procedure: "query", table: "StudioEra", pageIndex: 0, pageSize: 9, sortOrder: [{ column: "id", direction: "asc" }], ...(filter ? { filter: { kind: "FilterGroup", id: "g", after: "and", filters: [{ kind: "ColumnFilter", id: "f", column: "d", after: "and", ...filter }] } } : {}) });
+      assert.equal(r.ok, true, r.error?.message);
+      return JSON.parse(JSON.stringify(r.result.rows, (k, v) => (v === Infinity ? "Infinity" : v)));
+    };
+    const rows = await query();
+    assert.deepEqual(rows.map((r) => r.d), ["0044-03-15 BC", "0001-12-31 BC", "0001-01-01", "12026-01-05", "Infinity"]);
+    const raw = await run({ procedure: "raw", sql: "SELECT d FROM studio_era ORDER BY id LIMIT 4" });
+    assert.deepEqual(raw.result.rows.map((r) => r.d), rows.slice(0, 4).map((r) => r.d));
+    for (const r of rows) assert.deepEqual((await query({ operator: "=", value: r.d })).map((x) => x.id), [r.id]);
+    assert.deepEqual((await query({ operator: "<", value: "0001-12-31 bc" })).map((x) => x.id), [1]);
+    const update = (changes) => run({ procedure: "update", table: "StudioEra", updates: rows.map((r) => ({ row: { id: r.id }, changes: { d: changes(r) } })) });
+    assert.equal((await update(() => null)).ok, true);
+    const undone = await update((r) => r.d);
+    assert.equal(undone.ok, true, undone.error?.message);
+    assert.deepEqual(await stored(), before);
+    const none = await run({ procedure: "update", table: "StudioEra", updates: [{ row: { id: 1 }, changes: { d: "0044-02-30 BC" } }] });
+    assert.match(none.error.message, /out of range/);
+  } finally {
+    await own.query("DROP TABLE studio_era");
+    await own.destroy();
+  }
+});

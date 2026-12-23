@@ -1831,7 +1831,9 @@ export class TypeormStudioAdapter {
       }
       if (g === "boolean") return parseBoolean(v, c.databaseName);
       if (g === "datetime") {
-        const d = t === "date" ? readDay(v) : readMoment(v);
+        // PostgreSQL's dates go back to 4713 BC and on to the year 5874897, and it says itself if there is no such day
+        const far = t === "date" && /postgres|cockroach/.test(this.dataSource.options.type) && /^\s*(\d{5,7}-\d\d-\d\d|\d{4}-\d\d-\d\d\s+BC)\s*$/i.exec(v);
+        const d = far ? far[1] : t === "date" ? readDay(v) : readMoment(v);
         if (d === undefined || (d instanceof Date && Number.isNaN(d.getTime()))) throw new StudioError(`"${v}" is not a valid date (${c.databaseName})`);
         return d;
       }

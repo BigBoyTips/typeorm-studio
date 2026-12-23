@@ -44,6 +44,8 @@ const pad = (n: number, width = 2) => String(n).padStart(width, "0");
 /** A date without a time, which drivers return as midnight somewhere: `offset` minutes from UTC, or the server's own zone. */
 export const dateOnly = (offset: number | null): Read => (v) => {
   if (!(v instanceof Date) || Number.isNaN(v.getTime())) return v;
+  // as PostgreSQL writes it: JavaScript's year 0 is 1 BC
+  if (offset === null && v.getFullYear() < 1) return `${pad(1 - v.getFullYear(), 4)}-${pad(v.getMonth() + 1)}-${pad(v.getDate())} BC`;
   if (offset === null) return `${pad(v.getFullYear(), 4)}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}`;
   const d = new Date(v.getTime() + offset * 60_000);
   return `${pad(d.getUTCFullYear(), 4)}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
