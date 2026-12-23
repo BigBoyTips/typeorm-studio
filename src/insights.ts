@@ -264,7 +264,7 @@ function capture(sql: string, parameters: unknown, ms: number, error: string | n
   log.push({
     sql,
     parameters: Array.isArray(parameters)
-      ? parameters.map((p) => (p instanceof Date ? p.toISOString() : Buffer.isBuffer(p) ? "<binary>" : typeof p === "bigint" ? p.toString() : p))
+      ? parameters.map((p) => (p instanceof Date ? p.toISOString() : p instanceof Uint8Array ? "<binary>" : typeof p === "bigint" ? p.toString() : p))
       : [],
     durationMs: Math.round(ms * 100) / 100,
     error,
