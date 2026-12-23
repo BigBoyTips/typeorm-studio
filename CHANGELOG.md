@@ -628,6 +628,8 @@ All notable changes to this project are listed here. The format follows
 - **Studio behind a proxy, or in Koa, Hono and other frameworks:** opened without the slash at the end of its address, the
   page came up bare when the path it is mounted at is hidden from it. And when the proxy put its own name in the `Host`
   header, as nginx does unless told otherwise, every request was refused.
+- **The CLI opens data source files that call `initialize()` themselves**, as TypeORM's guide shows; they ended in "already
+  connected". It also takes an exported promise of a data source, and ES modules with an `await` at the top.
 
 ## [2.2.2] - 2026-12-20
 

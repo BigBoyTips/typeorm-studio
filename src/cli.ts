@@ -169,7 +169,23 @@ function registerEsModules(): boolean {
   }
 }
 
-/** Same lookup rule as the TypeORM CLI: any exported DataSource instance, or the module itself. */
+/** Data sources that their own file has begun to initialize, as TypeORM's guide shows. */
+const starting = new WeakMap<object, Promise<unknown>>();
+/** Notes who calls `initialize()`: a second call fails, and `isInitialized` is set before the entities are read. */
+function noteInitialize(Source: typeof DataSource) {
+  const { initialize } = Source.prototype;
+  Source.prototype.initialize = function () {
+    const done = initialize.call(this);
+    // a second call fails: the first is the one to wait for
+    if (!starting.has(this)) {
+      starting.set(this, done);
+      done.catch(() => starting.delete(this));
+    }
+    return done;
+  };
+}
+
+/** Same lookup rule as the TypeORM CLI: any exported DataSource instance or promise of one, or the module itself. */
 async function loadDataSource(file: string): Promise<DataSource> {
   const full = path.resolve(process.cwd(), file);
   const esm = isEsModule(full) && registerEsModules();
@@ -186,21 +202,32 @@ async function loadDataSource(file: string): Promise<DataSource> {
     }
   }
   if (!fs.existsSync(full)) throw new Error(`Data source file not found: ${file} (looked for ${full})`);
+  if (fs.statSync(full).isDirectory()) throw new Error(`${file} is a folder. Give the file in it that exports your DataSource`);
+  noteInitialize(DataSource);
+  try {
+    // the project's own copy of TypeORM, where it isn't the one Studio has
+    const own = (projectRequire("typeorm") as { DataSource: typeof DataSource }).DataSource;
+    if (own !== DataSource) noteInitialize(own);
+  } catch {
+    /* the file says what is missing */
+  }
   // The one dynamic load in the package: the data-source file the user passed with -d,
   // exactly as the TypeORM CLI does. Nothing else is loaded from a computed path.
   let mod: Record<string, unknown>;
+  let candidates: unknown[];
   try {
     try {
       mod = esm ? await import(pathToFileURL(full).href) : require(full);
     } catch (e) {
-      if ((e as { code?: string }).code !== "ERR_REQUIRE_ESM") throw e;
+      // an ES module, or one with an `await` outside of its functions
+      if (!["ERR_REQUIRE_ESM", "ERR_REQUIRE_ASYNC_MODULE"].includes((e as { code?: string }).code ?? "")) throw e;
       mod = await import(pathToFileURL(full).href);
     }
+    // `module.exports = dataSource` (CommonJS) makes the module itself the DataSource
+    candidates = await Promise.all([mod, mod.default, ...Object.values(mod)]);
   } catch (e) {
     throw new Error(`Could not load ${file}: ${describeLoadError(e)}`);
   }
-  // `module.exports = dataSource` (CommonJS) makes the module itself the DataSource
-  const candidates = [mod, mod.default, ...Object.values(mod)];
   const ds = candidates.find((v) => v instanceof DataSource || (v && (v as DataSource).constructor?.name === "DataSource"));
   if (!ds) throw new Error(`${file} does not export a DataSource`);
   return ds as DataSource;
@@ -275,9 +302,10 @@ async function main() {
     process.exit(1);
   }
   const ds = await loadDataSource(args.dataSource);
-  if (!ds.isInitialized) {
+  const started = starting.get(ds);
+  if (started || !ds.isInitialized) {
     try {
-      await ds.initialize();
+      await (started ?? ds.initialize());
     } catch (e) {
       throw new Error(describeConnectError(e, ds));
     }

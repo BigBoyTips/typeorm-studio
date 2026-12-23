@@ -65,3 +65,32 @@ test("a TypeScript data source of an ES module project loads, with its entity gl
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a data source that its file initializes itself, a promise of one, and a module with top-level await load", { skip }, () => {
+  // inside this package, so that its typeorm is found
+  const dir = fs.mkdtempSync(path.join(__dirname, "own-"));
+  try {
+    const put = (name, text) => (fs.writeFileSync(path.join(dir, name), text), path.join(dir, name));
+    const make = `new DataSource({ type: "better-sqlite3", database: ":memory:", entities: [new EntitySchema({ name: "P", columns: { id: { type: Number, primary: true } } })] })`;
+    const typeorm = `const { DataSource, EntitySchema } = require("typeorm");\n`;
+    // stops once Studio says that it is up; a driver that takes its time to connect, as one over the network does
+    const script = `const { BetterSqlite3Driver: D } = require("typeorm/driver/better-sqlite3/BetterSqlite3Driver"); const c = D.prototype.connect; D.prototype.connect = async function () { await new Promise((r) => setTimeout(r, 50)); return c.call(this); };
+      process.argv.splice(1, 1, ${JSON.stringify(CLI)}); const log = console.log; console.log = (...a) => { log(...a); if (/is up/.test(a[0])) process.exit(); }; require(${JSON.stringify(CLI)});`;
+    const load = (file) => spawnSync(process.execPath, ["-e", script, "-", "-d", file, "--no-token", "-p", "0"], { cwd: __dirname, encoding: "utf8", timeout: 20000 });
+    const files = [
+      put("starts.js", `${typeorm}const ds = ${make};\nds.initialize().then(() => console.log("connected"));\nmodule.exports.AppDataSource = ds;\n`),
+      put("promise.js", `${typeorm}module.exports = Promise.resolve(${make});\n`),
+      put("named.js", `${typeorm}exports.AppDataSource = (async () => ${make})();\n`),
+      put("awaits.mjs", `import { DataSource, EntitySchema } from "typeorm";\nconst ds = ${make};\nawait ds.initialize();\nexport default ds;\n`),
+    ];
+    for (const file of files) {
+      const r = load(file);
+      assert.match(r.stdout, /is up on http.*\(1 entities, better-sqlite3\)/, `${file}: ${r.stderr}`);
+    }
+    const failed = load(put("fails.js", `module.exports = Promise.reject(new Error("the vault is closed"));\n`));
+    assert.match(failed.stderr, /^Could not load .*fails\.js: the vault is closed$/m);
+    assert.match(load(dir).stderr, /is a folder/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
