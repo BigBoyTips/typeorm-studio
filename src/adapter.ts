@@ -2701,8 +2701,15 @@ export class TypeormStudioAdapter {
       for (const e of exact) this.setValue(set, e.column, () => e.sql);
       const res = await em.createQueryBuilder().update(m.target).set(set).setParameters(Object.assign(keys, ...exact.map((e) => e.params))).where(...this.keyCondition(m, u.row, (c) => this.esc(c.databaseName))).execute();
       // MySQL reports 0 affected rows for no-op updates, so confirm before failing.
-      if (res.affected === 0 && !(await this.lockedRow(em, m, u.row))) {
-        throw new StudioError(`Row no longer exists in ${m.name}`);
+      if (res.affected === 0) {
+        const now = await this.lockedRow(em, m, u.row);
+        if (!now) throw new StudioError(`Row no longer exists in ${m.name}`);
+        // PostgreSQL and SQLite count a row that is written as it was, so here a trigger or a rule took the change away.
+        // A view with an INSTEAD OF trigger counts none either, but has the new values
+        const t = String(this.dataSource.options.type);
+        if ((t === "postgres" || SQLITE.test(t)) && u.original && Object.keys(u.changes).every((k) => k in u.original! && sameSentValue(now[k], u.original![k]) && !sameSentValue(now[k], u.changes[k]))) {
+          throw new StudioError(`Not saved: the database left ${describeKey(this.pkOnly(m, u.row))} of ${m.name} as it is, without an error. A trigger or a rule on the table refuses the change.`);
+        }
       }
       await place?.();
     }

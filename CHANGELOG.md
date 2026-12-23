@@ -700,6 +700,8 @@ All notable changes to this project are listed here. The format follows
 - **Indexes and constraints** of a table are shown as the database has them: the columns in the order of the index, not of
   the table, and expressions such as `lower(name)`, which were left out or empty. The columns that an index only
   carries along (`INCLUDE`) and the condition of a partial index of SQLite are told as such.
+- **A change that a trigger throws away** without an error, as one of PostgreSQL or SQLite can, was reported as saved. It is
+  reported as not saved now, and the edit stays.
 
 ## [2.2.2] - 2026-12-20
 

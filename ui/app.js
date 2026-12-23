@@ -4246,7 +4246,8 @@
       undo.inserted = r.inserted;
       // a moment with the digits after its milliseconds, which the grid doesn't show
       r.former?.forEach((x, i) => Object.assign(undo.revert[i].changes, x));
-      if (undo.inserted.length !== rows.length) undoable = false;
+      // a trigger may have given the row another key, or on SQL Server an answer of its own that hides it
+      if (undo.inserted.length !== rows.length || undo.inserted.some((x) => !x)) undoable = false;
       if (here()) {
         S.newRows = S.newRows.filter((d) => !drafts.includes(d));
         drafts.forEach((d, i) => {

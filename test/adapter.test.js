@@ -5356,3 +5356,35 @@ test("table-structure: the columns of each index in its own order, with expressi
     await own.destroy();
   }
 });
+
+test("an update that a trigger throws away isn't reported as saved", { skip: !["postgres", "sqlite"].includes(DB) }, async () => {
+  const columns = { id: { type: Number, primary: true }, name: { type: String, nullable: true }, n: { type: Number, nullable: true } };
+  const entities = [new EntitySchema({ name: "StudioKept", tableName: "studio_kept", columns }), new EntitySchema({ name: "StudioShown", tableName: "studio_shown", columns })];
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities }).initialize();
+  const all = async (...sql) => { for (const s of sql) await own.query(s); };
+  try {
+    await all("CREATE TABLE studio_kept (id int PRIMARY KEY, name varchar(20), n int)", "INSERT INTO studio_kept VALUES (1, 'a', 1), (2, 'b', 2)", "CREATE VIEW studio_shown AS SELECT * FROM studio_kept WHERE id < 100");
+    if (DB === "postgres") await all(
+      "CREATE FUNCTION studio_keep() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN IF NEW.id = 1 THEN RETURN NULL; END IF; RETURN NEW; END'",
+      "CREATE TRIGGER studio_keep BEFORE UPDATE ON studio_kept FOR EACH ROW EXECUTE FUNCTION studio_keep()",
+    );
+    else await all(
+      "CREATE TRIGGER studio_keep BEFORE UPDATE ON studio_kept WHEN new.id = 1 BEGIN SELECT RAISE(IGNORE); END",
+      "CREATE TRIGGER studio_show INSTEAD OF UPDATE ON studio_shown BEGIN UPDATE studio_kept SET name = new.name, n = new.n WHERE id = old.id; END",
+    );
+    const run = createStudioDispatcher(own);
+    const update = (table, ...updates) => run({ procedure: "update", table, updates: updates.map(([id, changes, original]) => ({ row: { id }, changes, original })) });
+    const kept = await update("StudioKept", [2, { name: "x" }, { name: "b" }], [1, { name: "y" }, { name: "a" }]);
+    assert.match(kept.error?.message ?? "", /^Not saved: the database left id 1 of StudioKept as it is/);
+    assert.deepEqual(kept.error.at, { in: "updates", index: 1 });
+    assert.deepEqual((await own.query("SELECT name FROM studio_kept ORDER BY id")).map((r) => r.name), ["a", "b"], "nothing of it is stored");
+    for (const [table, name, was] of [["StudioKept", "c", "b"], ["StudioShown", "d", "c"]]) {
+      const r = await update(table, [2, { name }, { name: was }]);
+      assert.equal(r.result?.rows[0].name, name, r.error?.message);
+    }
+  } finally {
+    await all("DROP VIEW IF EXISTS studio_shown", "DROP TABLE IF EXISTS studio_kept");
+    if (DB === "postgres") await own.query("DROP FUNCTION IF EXISTS studio_keep()");
+    await own.destroy();
+  }
+});
