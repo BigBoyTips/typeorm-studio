@@ -114,10 +114,10 @@ jobs:
           # A pre-release (such as 2.4.0-beta.0) goes to the "next" dist-tag, so
           # a plain `npm install typeorm-studio` doesn't pick it up.
           if [ "$PRERELEASE" = true ]; then tag=next; else tag=latest; fi
+          # Authenticates with npm trusted publishing (OIDC, via id-token: write):
+          # no NPM_TOKEN secret is used. The trusted publisher on npmjs.com is
+          # BigBoyTips/typeorm-studio, workflow publish.yml.
           npm publish --provenance --access public --tag "$tag"
-        env:
-          # Leave the NPM_TOKEN secret unset if the package uses npm trusted publishing.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   github-release:
     needs: [check, publish]
