@@ -643,6 +643,8 @@ All notable changes to this project are listed here. The format follows
   "Not found".
 - **The CLI warns when SQLite made a new, empty database** because the file wasn't there, as when a relative path is opened
   from another folder. Every table then said "no such table".
+- **Foreign keys declared with `@ForeignKey()`,** without a relation, are foreign keys in Studio too: with the link to the
+  row, its name on hover, the picker, sample rows that fit, and a line in the diagram. So are those of a closure table.
 
 ## [2.2.2] - 2026-12-20
 

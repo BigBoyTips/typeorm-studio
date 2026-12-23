@@ -668,8 +668,17 @@ export class TypeormStudioAdapter {
               relation: rel.propertyPath,
               ...(parts && parts.length > 1 ? { key: parts.map((p) => ({ column: p.databaseName, references: p.referencedColumn!.databaseName })) } : {}),
             }
-          : null,
+          : this.keyWithoutRelation(c),
     };
+  }
+
+  /** A foreign key that is declared by itself, with `@ForeignKey()`; also those of a closure table. The shortest that has the column. */
+  private keyWithoutRelation(c: ColumnMetadata): StudioColumn["fk"] {
+    const at = (key: EntityMetadata["foreignKeys"][number]) => key.columns.findIndex((x) => x.databaseName === c.databaseName);
+    const [key] = c.entityMetadata.foreignKeys.filter((k) => at(k) >= 0).sort((a, b) => a.columns.length - b.columns.length);
+    if (!key) return null;
+    const pairs = key.columns.map((x, i) => ({ column: x.databaseName, references: key.referencedColumns[i].databaseName }));
+    return { entity: this.ids.of(key.referencedEntityMetadata), column: pairs[at(key)].references, relation: null, ...(pairs.length > 1 ? { key: pairs } : {}) };
   }
 
   /**

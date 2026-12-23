@@ -4979,3 +4979,35 @@ test("Studio's code without its page, as in a bundled app, says what to do", asy
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("foreign keys declared by themselves, without a relation, are foreign keys: of one column, of two, and of a closure table", async () => {
+  const own = await new DataSource({ ...CONNECTIONS[DB], synchronize: true, entities: [
+    new EntitySchema({ name: "StudioFkUser", tableName: "studio_fk_user", columns: { id: { type: Number, primary: true }, code: { type: String, length: 20, unique: true } } }),
+    new EntitySchema({ name: "StudioFkPair", tableName: "studio_fk_pair", columns: { a: { type: Number, primary: true }, b: { type: Number, primary: true } } }),
+    new EntitySchema({
+      name: "StudioFkOrder", tableName: "studio_fk_order",
+      columns: { id: { type: Number, primary: true }, userId: { type: Number, nullable: true, foreignKey: { target: "StudioFkUser" } }, userCode: { type: String, length: 20, nullable: true, foreignKey: { target: "StudioFkUser", inverseSide: "code" } }, pa: { type: Number, nullable: true }, pb: { type: Number, nullable: true } },
+      foreignKeys: [{ target: "StudioFkPair", columnNames: ["pa", "pb"], referencedColumnNames: ["a", "b"] }],
+    }),
+    new EntitySchema({ name: "StudioFkNode", tableName: "studio_fk_node", trees: [{ type: "closure-table" }], columns: { id: { type: Number, primary: true } }, relations: { parent: { type: "many-to-one", target: "StudioFkNode", treeParent: true, nullable: true }, children: { type: "one-to-many", target: "StudioFkNode", inverseSide: "parent", treeChildren: true } } }),
+  ] }).initialize();
+  try {
+    const run = createStudioDispatcher(own);
+    const { tables } = (await run({ procedure: "introspect" })).result;
+    const keys = (id) => Object.fromEntries(tables.find((t) => t.id === id).columns.filter((c) => c.fk).map((c) => [c.name, c.fk]));
+    const pair = [{ column: "pa", references: "a" }, { column: "pb", references: "b" }];
+    assert.deepEqual(keys("StudioFkOrder"), {
+      userId: { entity: "StudioFkUser", column: "id", relation: null },
+      userCode: { entity: "StudioFkUser", column: "code", relation: null },
+      pa: { entity: "StudioFkPair", column: "a", relation: null, key: pair },
+      pb: { entity: "StudioFkPair", column: "b", relation: null, key: pair },
+    });
+    assert.deepEqual(keys("StudioFkUser"), {});
+    assert.deepEqual(Object.values(keys("StudioFkNode")), [{ entity: "StudioFkNode", column: "id", relation: "parent" }]);
+    const closure = tables.find((t) => t.tableName === "studio_fk_node_closure");
+    assert.deepEqual(closure.columns.map((c) => c.fk), [0, 1].map(() => ({ entity: "StudioFkNode", column: "id", relation: null })));
+  } finally {
+    for (const t of ["studio_fk_order", "studio_fk_user", "studio_fk_pair", "studio_fk_node_closure", "studio_fk_node"]) await own.query(`DROP TABLE ${t}`);
+    await own.destroy();
+  }
+});

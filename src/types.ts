@@ -57,11 +57,12 @@ export interface StudioColumn {
   /** Digits in all and after the point, where the entity says so: 4 and 2 for `decimal(4,2)`. */
   precision?: number;
   scale?: number;
-  /** Foreign key target when this column is a relation join column. */
+  /** Foreign key target when this column is a relation's join column, or has a key of its own (`@ForeignKey()`). */
   fk: {
     entity: string;
     column: string;
-    relation: string;
+    /** The relation it belongs to, if any. */
+    relation: string | null;
     /** Every column of the key, this one included, where it has more than one: they point to a row together. */
     key?: { column: string; references: string }[];
   } | null;

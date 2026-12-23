@@ -3844,6 +3844,48 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("a foreign key without a relation has its link, its picker, its line in the diagram and sample rows", async () => {
+    const repo = require("module").createRequire(`${process.cwd()}/package.json`);
+    const { DataSource, EntitySchema } = repo("typeorm");
+    const { startStudio } = repo("./dist");
+    const ds = await new DataSource({ type: "better-sqlite3", database: ":memory:", synchronize: true, entities: [
+      new EntitySchema({ name: "Person", columns: { id: { type: Number, primary: true }, name: { type: String } } }),
+      new EntitySchema({ name: "Visit", columns: { id: { type: Number, primary: true, generated: true }, personId: { type: Number, foreignKey: { target: "Person" } } } }),
+    ] }).initialize();
+    await ds.getRepository("Person").save([{ id: 7, name: "Ada" }, { id: 8, name: "Grace" }]);
+    await ds.getRepository("Visit").save([{ personId: 7 }]);
+    const studio = await startStudio(ds, { port: 0, host: "127.0.0.1", token: false, open: false, logger: false });
+    const at = `http://127.0.0.1:${studio.address().port}/`;
+    const tab = await browser.newPage();
+    try {
+      await tab.goto(`${at}#table=Visit&view=table`);
+      const cell = tab.locator('#grid td[data-r="0"][data-c="1"]');
+      await cell.dblclick();
+      await tab.locator("#popover").getByText("Grace").click();
+      await tab.waitForFunction(() => /Save 1 row/.test(document.querySelector("#save-btn").textContent));
+      await tab.click("#save-btn");
+      await tab.waitForFunction(() => /Saved 1 row/.test(document.querySelector("#toast").textContent));
+      assert((await ds.query("SELECT personId FROM visit"))[0].personId === 8, "the picked row's key is saved");
+      await tab.click("#insert-more");
+      await tab.getByText("Generate sample rows").click();
+      await tab.locator("#popover .btn.primary").click();
+      await tab.waitForFunction(() => /Save \d+ rows/.test(document.querySelector("#save-btn").textContent));
+      await tab.click("#save-btn");
+      await tab.waitForFunction(() => /Saved \d+ rows/.test(document.querySelector("#toast").textContent));
+      await tab.locator('#grid td[data-r="0"][data-c="1"]').hover();
+      await tab.locator('#grid td[data-r="0"][data-c="1"] .fk-go').click();
+      await tab.waitForFunction(() => document.querySelector("#grid thead").textContent.includes("name") && document.querySelectorAll("#grid tbody tr[data-r]").length === 1);
+      assert(/Grace/.test(await tab.textContent("#grid tbody")), "the row it points to");
+      await tab.goto("about:blank");
+      await tab.goto(`${at}#view=visualizer`);
+      await tab.waitForSelector("#viz-lines path[data-b=Person]", { state: "attached" });
+    } finally {
+      await tab.close();
+      studio.close();
+      await ds.destroy();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");
