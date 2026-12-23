@@ -1,25 +1,40 @@
 import type { DataSource, EntityMetadata, ObjectLiteral } from "typeorm";
-import type { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
+import { Budget } from "./raw-result";
+import type { ColumnMetadata } from "./adapter";
 import {
   describeKey,
+  enumTexts,
   EditConflict,
   FILTER_OPERATORS,
-  MAX_PAGE_SIZE,
   parseBoolean,
   SEARCH_TIMEOUT_MESSAGE,
+  STATS_TIMEOUT_MESSAGE,
   SEARCH_TIMEOUT_MS,
-  sameSentValue,
+  sameSentValue, sentBinary,
   StudioError,
   rangeBounds,
   stringifyDefault,
   typeGroup,
   typeName,
   wholeDay,
+  assertSaved,
+  namingRow,
+  RowExists,
+  inTurns,
+  pageOf,
+  sortTerms,
+  changedColumns,
+  notDeleted,
 } from "./adapter";
+import { connectionId } from "./connection-id";
+import { EntityIds } from "./entity-id";
 import { logStudioOperation } from "./insights";
+import { nameFailedRules } from "./mongo-validation";
 import { relativeDate, relativeDay } from "./relative-date";
+import { readMoment } from "./zone";
+import { EjsonLib, fromExtendedJson, toExtendedJson } from "./extended-json";
 import { BsonFactory, parseShell, parseShellValue, ShellCommand, ShellParseError, shellCollection, shellStringify } from "./mongo-shell";
-import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable, TableStructure, RowEstimates, ColumnStats } from "./types";
+import type { ColumnFilter, DataTypeGroup, FilterGroup, IntrospectResult, QueryDetails, QueryResult, SqlFilter, StudioColumn, StudioTable, TableStructure, RowEstimates, ColumnStats, SaveDetails, SentRow } from "./types";
 
 /* Minimal structural types for the parts of the `mongodb` driver Studio uses. */
 type Doc = Record<string, unknown>;
@@ -30,8 +45,11 @@ interface Cursor<T = Doc> {
   project(p: Doc): Cursor<T>;
   maxTimeMS(ms: number): Cursor<T>;
   toArray(): Promise<T[]>;
+  [Symbol.asyncIterator](): AsyncIterator<T>;
   close(): Promise<void>;
 }
+/** Runs one document's save, so that it can be put back if a later one fails. */
+type Write = <R>(id: unknown, save: () => Promise<R>, saved?: () => unknown) => Promise<R>;
 interface Collection {
   find(filter: Doc, options?: Doc): Cursor;
   findOne(filter: Doc, options?: Doc): Promise<Doc | null>;
@@ -41,6 +59,7 @@ interface Collection {
   estimatedDocumentCount(): Promise<number>;
   distinct(key: string, filter?: Doc): Promise<unknown[]>;
   deleteMany(filter: Doc): Promise<{ deletedCount: number }>;
+  replaceOne(filter: Doc, doc: Doc): Promise<unknown>;
   [method: string]: unknown;
 }
 interface Db {
@@ -52,6 +71,8 @@ interface MongoLib {
   ObjectId: (new (hex?: string) => unknown) & { isValid(v: unknown): boolean };
   Decimal128: { fromString(s: string): unknown };
   Long: { fromString(s: string): unknown };
+  Binary: new (data: Uint8Array, subType?: number) => unknown;
+  BSON: { EJSON: EjsonLib };
 }
 
 /** Cursor-returning reads, write methods and scalar reads the console understands. */
@@ -67,8 +88,25 @@ const DB_METHODS = new Set(["runCommand", "getCollectionNames", "getCollectionIn
 /** mongosh spellings that are other names for supported calls. */
 const COLLECTION_ALIASES: Record<string, string> = { count: "countDocuments", getIndexes: "indexes" };
 const MAX_RAW_ROWS = 1000;
+/** The documents of a cursor that fit in the budget. */
+async function keep(cursor: Cursor, budget: Budget): Promise<Doc[]> {
+  const kept: Doc[] = [];
+  for await (const doc of cursor) {
+    if (!budget.keeps(kept.length, doc)) break; // which closes the cursor
+    kept.push(doc);
+  }
+  return kept;
+}
+/** The server ended an operation that took longer than its maxTimeMS. */
+const isTooLong = (e: unknown) => (e as { codeName?: string }).codeName === "MaxTimeMSExpired" || (e as { code?: number }).code === 50;
 /** Server-side JavaScript is never accepted in filter-bar queries. */
 const FORBIDDEN_OPERATORS = new Set(["$where", "$function", "$accumulator"]);
+
+/** An integer in digits that fits MongoDB's 64-bit integer. */
+function isLongText(s: string) {
+  if (!/^\s*[+-]?\d+\s*$/.test(s)) return false;
+  return BigInt.asIntN(64, BigInt(s.trim().replace(/^\+/, ""))) === BigInt(s.trim().replace(/^\+/, ""));
+}
 
 function escapeRegex(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -105,13 +143,20 @@ function getPath(doc: unknown, path: string): unknown {
  * MongoDB counterpart of TypeormStudioAdapter: same procedures and wire
  * format, but collections are read with the native driver (TypeORM has no
  * query builder for MongoDB) and written through TypeORM's MongoRepository
- * so entity listeners, subscribers and transformers still run.
+ * so entity listeners and subscribers still run. A column's `transformer` does not: TypeORM leaves
+ * it out on MongoDB, and the application reads and stores the value as it is.
  *
  * Rows are keyed by each column's dotted document path (`address.city` for
  * embedded documents), which is also what Mongo filters, sorts and $set use.
  */
 export class MongoStudioAdapter {
   constructor(private readonly dataSource: DataSource) {}
+
+  private entityIds?: EntityIds;
+
+  private get ids(): EntityIds {
+    return (this.entityIds ??= new EntityIds(this.dataSource));
+  }
 
   private get lib(): MongoLib {
     return (this.dataSource.driver as unknown as { mongodb: MongoLib }).mongodb;
@@ -123,13 +168,15 @@ export class MongoStudioAdapter {
       objectId: (hex) => (hex ? new lib.ObjectId(hex) : new lib.ObjectId()),
       decimal: (s) => lib.Decimal128.fromString(s),
       long: (s) => lib.Long.fromString(s),
+      binary: (base64, subType) => new lib.Binary(Buffer.from(base64, "base64"), subType),
     };
   }
 
   private db(name?: string): Db {
-    const driver = this.dataSource.driver as unknown as { database?: string; queryRunner?: { databaseConnection: { db(n?: string): Db } } };
+    const driver = this.dataSource.driver as unknown as { database?: string; queryRunner?: { databaseConnection: { db(n?: string, options?: Doc): Db } } };
     if (!driver.queryRunner) throw new StudioError("The MongoDB connection is not initialized");
-    return driver.queryRunner.databaseConnection.db(name ?? driver.database);
+    // whatever the application has its own queries read
+    return driver.queryRunner.databaseConnection.db(name ?? driver.database, { promoteValues: true, promoteLongs: true, promoteBuffers: false });
   }
 
   private collection(m: EntityMetadata): Collection {
@@ -144,6 +191,7 @@ export class MongoStudioAdapter {
       logStudioOperation(text, performance.now() - started, null);
       return out;
     } catch (e) {
+      nameFailedRules(e);
       logStudioOperation(text, performance.now() - started, (e as Error).message);
       throw e;
     }
@@ -160,6 +208,7 @@ export class MongoStudioAdapter {
     return {
       driver: ds.options.type,
       database: driver.database ?? null,
+      connection: connectionId(ds),
       tables,
       filterOperators: FILTER_OPERATORS,
     };
@@ -168,7 +217,7 @@ export class MongoStudioAdapter {
   private describe(m: EntityMetadata): StudioTable {
     const view = m.tableType === "view";
     return {
-      id: m.name,
+      id: this.ids.of(m),
       tableName: m.tableName,
       schema: m.database ?? null,
       kind: view ? "view" : "entity",
@@ -207,9 +256,11 @@ export class MongoStudioAdapter {
       generationStrategy: c.isObjectId ? "objectId" : (c.generationStrategy ?? null),
       isManaged: generated || c.isCreateDate || c.isUpdateDate || c.isDeleteDate || c.isVersion,
       isDeleteDate: c.isDeleteDate,
+      isInsertable: c.isInsert,
+      isUpdatable: c.isUpdate,
       isMasked: !c.isSelect,
       defaultValue: stringifyDefault(c.default),
-      enumValues: (c.enum ?? []).map(String),
+      enumValues: enumTexts(c),
       length: c.length ? String(c.length) : null,
       comment: c.comment || null,
       fk: null,
@@ -230,9 +281,7 @@ export class MongoStudioAdapter {
   /* ---------- helpers ---------- */
 
   private meta(entity: string): EntityMetadata {
-    const m = this.dataSource.entityMetadatas.find((x) => x.name === entity);
-    if (!m) throw new StudioError(`Unknown entity "${entity}"`);
-    return m;
+    return this.ids.find(entity);
   }
 
   private column(m: EntityMetadata, name: string): ColumnMetadata {
@@ -263,39 +312,67 @@ export class MongoStudioAdapter {
     }
     const g = this.group(c);
     const t = typeName(c);
+    if (g === "binary") {
+      const bytes = sentBinary(v);
+      return bytes ? new this.lib.Binary(bytes.data, bytes.subType) : v;
+    }
     if (typeof v === "string") {
       if (g === "numeric") {
         const n = Number(v);
         if (v.trim() === "" || Number.isNaN(n)) throw new StudioError(`"${v}" is not a number (${c.databasePath})`);
-        return n;
+        if (/decimal|numeric/.test(t)) return this.lib.Decimal128.fromString(v.trim());
+        return isLongText(v) && !Number.isSafeInteger(n) ? this.lib.Long.fromString(v.trim()) : n;
       }
       if (g === "boolean") return parseBoolean(v, c.databasePath);
       if (g === "datetime") {
-        const d = new Date(v);
+        const d = readMoment(v);
         if (Number.isNaN(d.getTime())) throw new StudioError(`"${v}" is not a valid date (${c.databasePath})`);
         return d;
       }
       if (g === "json") {
+        let x: unknown;
         try {
-          return parseShellValue(v, this.bson);
+          x = parseShellValue(v, this.bson);
         } catch {
           if (t === "array") return v.split(",").map((s) => s.trim());
           throw new StudioError(`Invalid JSON for ${c.databasePath}`);
         }
+        return this.typedJson(c, x);
       }
-      if (t === "simple-array") return v.split(",");
-    }
+      if (t === "simple-array") {
+        try {
+          const x = JSON.parse(v);
+          if (Array.isArray(x)) return x;
+        } catch {
+          // a,b
+        }
+        return v.split(",");
+      }
+    } else if (g === "json") return this.typedJson(c, v);
     return v;
   }
 
-  /** Entity-space value → stored value (column transformers), for filter parameters. */
-  private persist(c: ColumnMetadata, v: unknown): unknown {
-    if (v === null || v === undefined) return v;
+  /** A JSON field's value with its ObjectIds, dates and other typed values, which JSON can only describe. */
+  private typedJson(c: ColumnMetadata, v: unknown): unknown {
     try {
-      return this.dataSource.driver.preparePersistentValue(v, c);
-    } catch {
-      return v;
+      return fromExtendedJson(v, this.lib.BSON.EJSON);
+    } catch (e) {
+      throw new StudioError(`${(e as Error).message} (${c.databasePath})`);
     }
+  }
+
+  /** A field's value as replies send it: see {@link toExtendedJson} for what is inside JSON fields. */
+  private sent(c: ColumnMetadata, v: unknown): unknown {
+    if (v === null || typeof v !== "object") return v;
+    if (this.group(c) === "json") return toExtendedJson(v, this.lib.BSON.EJSON);
+    const type = (v as { _bsontype?: string })._bsontype;
+    // as text, like bigint and decimal columns on the SQL databases
+    if (type === "Long" || type === "Decimal128") return String(v);
+    if (type === "Binary" && this.group(c) === "binary") {
+      const { sub_type: subType, buffer } = v as { sub_type: number; buffer: Uint8Array };
+      return { $binary: Buffer.from(buffer).toString("base64"), ...(subType ? { subType } : {}) };
+    }
+    return v;
   }
 
   private hydrate(m: EntityMetadata, doc: Doc | null | undefined): Record<string, unknown> {
@@ -304,12 +381,17 @@ export class MongoStudioAdapter {
     for (const c of m.columns) {
       const v = getPath(doc, c.databasePath);
       try {
-        out[c.databasePath] = v === undefined ? null : this.dataSource.driver.prepareHydratedValue(v, c);
+        out[c.databasePath] = v === undefined ? null : this.sent(c, v);
       } catch {
         out[c.databasePath] = v ?? null;
       }
     }
     return out;
+  }
+
+  /** `=` and `!=` on a fraction: 12.3 as MongoDB's usual number isn't equal to the Decimal128 12.3, so both are looked for. */
+  private alike(c: ColumnMetadata, v: unknown, text: string): unknown[] {
+    return typeof v === "number" && !Number.isInteger(v) && Number.isFinite(v) ? [v, this.lib.Decimal128.fromString(text.trim() || String(v))] : [v];
   }
 
   /* ---------- filtering (FilterGroup tree → Mongo query document) ---------- */
@@ -387,7 +469,7 @@ export class MongoStudioAdapter {
         throw new StudioError(`${(e as Error).message} (${c.databasePath})`);
       }
     };
-    const val = () => this.persist(c, this.coerce(c, relative(value)));
+    const val = () => this.coerce(c, relative(value));
     // MongoDB dates always carry a time: a plain date means that whole (local) day, as the grid shows it
     const day = ["=", "!=", ">", ">=", "<", "<="].includes(f.operator) ? wholeDay({ name: "datetime", group: this.group(c) }, relativeDay(value) ?? value) : undefined;
     if (day) {
@@ -425,7 +507,16 @@ export class MongoStudioAdapter {
       case "not in": {
         const list = Array.isArray(value) ? value : str.split(",").map((s) => s.trim()).filter(Boolean);
         // On an array field $in / $nin test its elements, so each item is an element, not a whole array.
-        const item = typeName(c) === "array" ? (v: unknown) => this.element(v) : (v: unknown) => this.persist(c, this.coerce(c, relative(v)));
+        const item = typeName(c) === "array" ? (v: unknown) => this.element(v) : (v: unknown) => this.coerce(c, relative(v));
+        const days = list.map((v) => (typeName(c) === "array" ? undefined : wholeDay({ name: "datetime", group: this.group(c) }, relativeDay(v) ?? v)));
+        if (days.some(Boolean)) {
+          // as with "=": a date is that whole day
+          const any = [
+            ...days.flatMap((d) => (d ? [{ [path]: { $gte: d.start, $lt: d.end } }] : [])),
+            { [path]: { $in: list.filter((_, i) => !days[i]).map(item) } },
+          ];
+          return { [f.operator === "in" ? "$or" : "$nor"]: any };
+        }
         // $nin also matches documents where the field is null or missing, like the SQL adapter
         return { [path]: { [f.operator === "in" ? "$in" : "$nin"]: list.map(item) } };
       }
@@ -435,11 +526,13 @@ export class MongoStudioAdapter {
         const end = (operator: ">=" | "<=", v: ColumnFilter["value"]) => (v === null ? {} : (this.condition(m, { ...f, operator, value: v })[path] as Doc));
         return { [path]: { ...end(">=", lo), ...end("<=", hi) } };
       }
-      case "=":
-        return { [path]: val() };
+      case "=": {
+        const same = this.alike(c, val(), str);
+        return { [path]: same.length > 1 ? { $in: same } : same[0] };
+      }
       case "!=":
         // $ne alone also matches a missing or null field: leave those out, as the SQL databases do
-        return { [path]: { $nin: [val(), null] } };
+        return { [path]: { $nin: [...this.alike(c, val(), str), null] } };
       case ">":
         return { [path]: { $gt: val() } };
       case ">=":
@@ -470,11 +563,10 @@ export class MongoStudioAdapter {
 
   /* ---------- reading ---------- */
 
-  async query(d: QueryDetails, _opts: { count?: boolean } = {}): Promise<QueryResult> {
+  async query(d: QueryDetails, { count = d.count !== false, limit, budget }: { count?: boolean; limit?: number; whole?: boolean; budget?: Budget } = {}): Promise<QueryResult> {
     if (d.joins?.length) throw new StudioError("Joined columns aren't available for MongoDB");
     const m = this.meta(d.table);
-    const pageSize = Math.min(Math.max(1, Math.floor(d.pageSize) || 50), MAX_PAGE_SIZE);
-    const pageIndex = Math.max(0, Math.floor(d.pageIndex) || 0);
+    const { pageSize, offset } = pageOf(d, limit);
     const parts: Doc[] = [];
     if (d.filter && d.filter.filters.length) {
       const f = this.buildFilter(m, d.filter);
@@ -485,7 +577,7 @@ export class MongoStudioAdapter {
     const filter: Doc = parts.length === 0 ? {} : parts.length === 1 ? parts[0] : { $and: parts };
 
     const sort: Doc = {};
-    for (const s of d.sortOrder ?? []) sort[this.column(m, s.column).databasePath] = s.direction === "desc" ? -1 : 1;
+    for (const s of sortTerms(d.sortOrder)) sort[this.column(m, s.column).databasePath] = s.direction === "desc" ? -1 : 1;
     // Stable pagination: fall back to the primary key (_id).
     for (const pk of m.primaryColumns) if (!(pk.databasePath in sort)) sort[pk.databasePath] = 1;
 
@@ -493,26 +585,37 @@ export class MongoStudioAdapter {
     const limits = search ? { maxTimeMS: SEARCH_TIMEOUT_MS } : {};
     const coll = this.collection(m);
     const name = shellCollection(m.tableName);
-    const findText = `${name}.find(${shellStringify(filter)}).sort(${shellStringify(sort)}).skip(${pageIndex * pageSize}).limit(${pageSize})`;
+    const findText = `${name}.find(${shellStringify(filter)}).sort(${shellStringify(sort)}).skip(${offset}).limit(${pageSize})`;
     const countText = `${name}.countDocuments(${shellStringify(filter)})`;
     const started = Date.now();
+    // the server ends a count that takes longer than the page may wait for it
+    const within = search ? 0 : Math.min(Number(d.countWithin) || 0, 60_000);
+    let counting = false;
+    const counted = (): Promise<number> =>
+      this.track(countText, () => coll.countDocuments(filter, within > 0 ? { maxTimeMS: Math.ceil(within) } : limits)).catch((e) => {
+        if (!(within > 0) || !isTooLong(e)) throw e;
+        counting = true;
+        return -1;
+      });
     try {
-      const [docs, count] = await Promise.all([
-        this.track(findText, () =>
-          coll.find(filter, { sort, skip: pageIndex * pageSize, limit: pageSize, allowDiskUse: true, ...limits }).toArray(),
-        ),
-        this.track(countText, () => coll.countDocuments(filter, limits)),
+      if (d.rows === false) return { rows: [], filteredRowCount: await counted(), sql: countText, durationMs: Date.now() - started };
+      const [docs, total] = await Promise.all([
+        this.track(findText, async () => {
+          const cursor = coll.find(filter, { sort, skip: offset, limit: pageSize, allowDiskUse: true, ...limits });
+          return budget ? keep(cursor, budget) : cursor.toArray();
+        }),
+        count ? counted() : -1,
       ]);
       return {
-        rows: docs.map((doc) => this.hydrate(m, doc)),
-        filteredRowCount: count,
+        rows: await inTurns(docs, (doc) => this.hydrate(m, doc)),
+        filteredRowCount: total,
+        ...(counting ? { counting: true as const } : {}),
         sql: findText,
         durationMs: Date.now() - started,
       };
     } catch (e) {
-      const err = e as Error & { codeName?: string; code?: number };
-      if (err.codeName === "MaxTimeMSExpired" || err.code === 50) throw new StudioError(SEARCH_TIMEOUT_MESSAGE, findText);
-      throw new StudioError(err.message, findText);
+      if (isTooLong(e)) throw new StudioError(SEARCH_TIMEOUT_MESSAGE, findText);
+      throw new StudioError((e as Error).message, findText);
     }
   }
 
@@ -541,44 +644,43 @@ export class MongoStudioAdapter {
       facets.distinct = [{ $match: present }, { $group: { _id: field } }, { $count: "n" }];
       facets.top = [{ $match: present }, { $group: { _id: field, n: { $sum: 1 } } }, { $sort: { n: -1, _id: 1 } }, { $limit: 10 }];
     }
-    const pipeline = [{ $match: match }, { $facet: facets }];
-    const text = `${shellCollection(m.tableName)}.aggregate(${shellStringify(pipeline)})`;
-    let out: Doc;
-    try {
-      [out] = (await this.track(text, () => this.collection(m).aggregate(pipeline, { maxTimeMS: SEARCH_TIMEOUT_MS, allowDiskUse: true }).toArray())) as Doc[];
-    } catch (e) {
-      const err = e as Error & { codeName?: string; code?: number };
-      if (err.codeName === "MaxTimeMSExpired" || err.code === 50) throw new StudioError(SEARCH_TIMEOUT_MESSAGE, text);
-      throw new StudioError(err.message, text);
-    }
-    const s = ((out.summary as Doc[])[0] ?? {}) as Doc;
-    const value = (v: unknown) => {
-      if (v === undefined || v === null) return null;
+    const read = async (parts: Doc): Promise<Doc> => {
+      const pipeline = [{ $match: match }, { $facet: parts }];
+      const text = `${shellCollection(m.tableName)}.aggregate(${shellStringify(pipeline)})`;
       try {
-        return this.dataSource.driver.prepareHydratedValue(v, c);
-      } catch {
-        return v;
+        return ((await this.track(text, () => this.collection(m).aggregate(pipeline, { maxTimeMS: SEARCH_TIMEOUT_MS, allowDiskUse: true }).toArray())) as Doc[])[0];
+      } catch (e) {
+        throw new StudioError(isTooLong(e) ? STATS_TIMEOUT_MESSAGE : (e as Error).message, text);
       }
     };
+    let partial = false;
+    const out = await read(facets).catch((e) => {
+      if (!groupable || e.message !== STATS_TIMEOUT_MESSAGE) throw e;
+      partial = true;
+      return read({ summary: facets.summary });
+    });
+    const s = ((out.summary as Doc[])[0] ?? {}) as Doc;
+    const value = (v: unknown) => v ?? null;
     const rows = Number(s.rows ?? 0);
     return {
       rows,
       nulls: rows - Number(s.nonnull ?? 0),
-      distinct: groupable ? Number(((out.distinct as Doc[])[0] as Doc | undefined)?.n ?? 0) : null,
+      distinct: groupable && !partial ? Number(((out.distinct as Doc[])[0] as Doc | undefined)?.n ?? 0) : null,
       ...(comparable ? { min: value(s.min), max: value(s.max) } : {}),
-      top: groupable ? (out.top as Doc[]).map((t) => ({ value: value(t._id), count: Number(t.n) })) : [],
+      top: groupable && !partial ? (out.top as Doc[]).map((t) => ({ value: value(t._id), count: Number(t.n) })) : [],
+      ...(partial ? { partial: true as const } : {}),
     };
   }
 
   async count(tables?: string[]): Promise<Record<string, number>> {
     const out: Record<string, number> = {};
-    const metas = this.dataSource.entityMetadatas.filter((m) => !tables || tables.includes(m.name));
+    const metas = this.dataSource.entityMetadatas.filter((m) => !tables || tables.includes(this.ids.of(m)));
     await Promise.all(
       metas.map(async (m) => {
         try {
-          out[m.name] = await this.track(`${shellCollection(m.tableName)}.estimatedDocumentCount()`, () => this.collection(m).estimatedDocumentCount());
+          out[this.ids.of(m)] = await this.track(`${shellCollection(m.tableName)}.estimatedDocumentCount()`, () => this.collection(m).estimatedDocumentCount());
         } catch {
-          out[m.name] = -1;
+          out[this.ids.of(m)] = -1;
         }
       }),
     );
@@ -598,7 +700,7 @@ export class MongoStudioAdapter {
     return this.hydrate(m, doc);
   }
 
-  /* ---------- writing (through TypeORM so listeners/subscribers/transformers run) ---------- */
+  /* ---------- writing (through TypeORM so listeners/subscribers run) ---------- */
 
   private assertWritable(m: EntityMetadata) {
     if (m.tableType === "view") throw new StudioError(`${m.name} is a view and cannot be modified`);
@@ -619,36 +721,130 @@ export class MongoStudioAdapter {
   private apply(m: EntityMetadata, entity: ObjectLiteral, values: Record<string, unknown>) {
     for (const [name, raw] of Object.entries(values)) {
       const c = this.column(m, name);
-      c.setEntityValue(entity, this.coerce(c, raw));
+      let v = this.coerce(c, raw);
+      // a field that holds a Decimal128 keeps doing so, with the digits as typed
+      if (typeof v === "number" && Number.isFinite(v) && (c.getEntityValue(entity) as { _bsontype?: string } | null)?._bsontype === "Decimal128") {
+        v = this.lib.Decimal128.fromString(String(raw).trim());
+      }
+      c.setEntityValue(entity, v);
     }
     return entity;
   }
 
-  async insert(table: string, rows: Record<string, unknown>[]) {
+  /** A document exactly as it is stored: numbers keep their type, which reading them for the grid drops. */
+  private async image(m: EntityMetadata, id: unknown): Promise<Doc | null> {
+    const filter = { [m.primaryColumns[0].databasePath]: id };
+    return this.collection(m).findOne(filter, { promoteValues: false, promoteLongs: false, bsonRegExp: true }) as Promise<Doc | null>;
+  }
+
+  /**
+   * Save several documents, or none. MongoDB transactions need a replica set and TypeORM does not drive
+   * them, so when one document can't be saved, those written before it are put back as they were, except
+   * where someone else has changed them since.
+   */
+  private async allOrNone<T>(m: EntityMetadata, work: (write: Write) => Promise<T>): Promise<T> {
+    const text = (d: Doc | null) => d && JSON.stringify(this.lib.BSON.EJSON.serialize(d, { relaxed: false }));
+    const same = (a: Doc | null, b: Doc | null) => text(a) === text(b);
+    const written: { id: unknown; before: Doc | null; after?: Doc | null }[] = [];
+    try {
+      return await work(async (id, save, saved) => {
+        const known = id !== null && id !== undefined;
+        const one: (typeof written)[number] = { id, before: known ? await this.image(m, id) : null };
+        written.push(one);
+        try {
+          return await save();
+        } finally {
+          one.id = known ? id : saved?.();
+          // it can be stored even though this failed: a listener that runs after the save may have thrown
+          if ((one.id ?? null) !== null) one.after = await this.image(m, one.id).catch(() => undefined);
+        }
+      });
+    } catch (e) {
+      nameFailedRules(e);
+      const key = m.primaryColumns[0].databasePath;
+      const left: unknown[] = [];
+      for (const { id, before, after } of written.reverse()) {
+        if ((id ?? null) === null || (after !== undefined && same(before, after))) continue;
+        try {
+          if (after === undefined || !same(await this.image(m, id), after)) left.push(id);
+          else if (before) await this.track(`${shellCollection(m.tableName)}.replaceOne(${shellStringify({ [key]: id })}, …)`, () => this.collection(m).replaceOne({ [key]: id }, before));
+          else await this.track(`${shellCollection(m.tableName)}.deleteMany(${shellStringify({ [key]: id })})`, () => this.collection(m).deleteMany({ [key]: id }));
+        } catch {
+          left.push(id);
+        }
+      }
+      if (!left.length) throw e;
+      const ids = left.slice(0, 5).map((id) => describeKey({ [key]: String(id) })).join(", ") + (left.length > 5 ? ` and ${left.length - 5} more` : "");
+      throw new StudioError(`${(e as Error).message}. ${left.length === 1 ? "One document" : `${left.length} documents`} of this save may be stored already and could not be put back: ${ids}`);
+    }
+  }
+
+  async insert(table: string, rows: Record<string, unknown>[], existing?: "update") {
+    return { rows: (await this.save(table, { rows, existing })).inserted };
+  }
+
+  async update(table: string, updates: NonNullable<SaveDetails["updates"]>) {
+    return { rows: (await this.save(table, { updates })).updated };
+  }
+
+  async delete(table: string, rows: Record<string, unknown>[], asLoaded = false) {
+    return { affected: (await this.save(table, { deletes: rows, asLoaded })).affected };
+  }
+
+  /** New documents, edits and deletions: all of them are stored, or none. Everything that can be is checked before the first write. */
+  async save(table: string, { existing, asLoaded, ...given }: SaveDetails) {
+    const rows = given.rows ?? [], updates = given.updates ?? [], deletes = given.deletes ?? [];
     const m = this.meta(table);
     this.assertWritable(m);
+    assertSaved(m.columns, rows, "insert", (c) => c.databasePath);
+    assertSaved(m.columns, updates.map((u) => u.changes), "update", (c) => c.databasePath);
+    return namingRow(async (busy) => {
+      const insert = await this.insertDocs(m, rows, busy, existing);
+      const update = await this.updateDocs(m, updates, busy);
+      const remove = await this.deleteDocs(m, deletes, asLoaded === true);
+      return this.allOrNone(m, async (write) => ({ inserted: await insert(write), updated: await update(write), affected: await remove() }));
+    });
+  }
+
+  private async insertDocs(m: EntityMetadata, rows: Record<string, unknown>[], busy: { at?: SentRow }, existing?: "update") {
     const repo = this.dataSource.getMongoRepository(m.target);
     const pk = m.primaryColumns[0];
     const out: Record<string, unknown>[] = [];
-    // MongoDB transactions need a replica set and TypeORM does not drive them, so rows are saved one by one.
-    for (const row of rows) {
+    const given = rows.map((row) => {
       const clean = Object.fromEntries(
         Object.entries(row).filter(([k, v]) => v !== undefined && (v !== "" || this.group(this.column(m, k)) === "string")),
       );
       if (pk.isObjectId && clean[pk.databasePath] === "") delete clean[pk.databasePath];
-      const entity = this.apply(m, repo.create(), clean);
-      const saved = await this.track(`${shellCollection(m.tableName)}.insertOne(${shellStringify(this.typed(m, clean))})`, () => repo.save(entity));
-      out.push(await this.reload(m, pk.getEntityValue(saved)));
+      return clean;
+    });
+    if (existing !== "update") {
+      const keys = given.filter((r) => (r[pk.databasePath] ?? null) !== null);
+      const ids = keys.map((r) => this.pkValue(m, r));
+      const seen = new Set((await this.collection(m).find({ [pk.databasePath]: { $in: ids } } as never, { projection: { [pk.databasePath]: 1 } }).toArray()).map((d) => String((d as Record<string, unknown>)[pk.databasePath])));
+      const taken = keys.filter((_, i) => seen.has(String(ids[i])) || !seen.add(String(ids[i])));
+      if (taken.length) throw new RowExists(m.name, taken.map((r) => ({ [pk.databasePath]: r[pk.databasePath] })));
     }
-    return { rows: out };
+    return async (write: Write) => {
+      for (const [index, clean] of given.entries()) {
+        busy.at = { in: "rows", index };
+        const entity = this.apply(m, repo.create(), clean);
+        const saved = await write(
+          pk.getEntityValue(entity),
+          () => this.track(`${shellCollection(m.tableName)}.insertOne(${shellStringify(this.typed(m, clean))})`, () => repo.save(entity)),
+          () => pk.getEntityValue(entity),
+        );
+        out.push(await this.reload(m, pk.getEntityValue(saved)));
+      }
+      busy.at = undefined;
+      return out;
+    };
   }
 
-  async update(table: string, updates: { row: Record<string, unknown>; changes: Record<string, unknown>; original?: Record<string, unknown> }[]) {
-    const m = this.meta(table);
-    this.assertWritable(m);
+  private async updateDocs(m: EntityMetadata, updates: NonNullable<SaveDetails["updates"]>, busy: { at?: SentRow }) {
     const repo = this.dataSource.getMongoRepository(m.target);
     const pk = m.primaryColumns[0];
-    // every document is checked before any is changed: MongoDB has no transaction around them here
+    if (updates.some((u) => pk.databasePath in u.changes)) throw new StudioError(`${pk.databasePath} can't be changed on MongoDB documents`);
+    // every document is checked before any is changed
     const conflicts: string[] = [];
     for (const u of updates) {
       if (!u.original || typeof u.original !== "object" || !Object.keys(u.changes).length) continue;
@@ -664,30 +860,58 @@ export class MongoStudioAdapter {
       );
     }
     const ids: unknown[] = [];
-    for (const u of updates) {
-      const id = this.pkValue(m, u.row);
-      ids.push(id);
-      if (!Object.keys(u.changes).length) continue;
-      if (pk.databasePath in u.changes) throw new StudioError(`${pk.databasePath} can't be changed on MongoDB documents`);
-      const filter = { [pk.databasePath]: id };
-      const text = `${shellCollection(m.tableName)}.updateOne(${shellStringify(filter)}, { $set: ${shellStringify(this.typed(m, u.changes))} })`;
-      await this.track(text, async () => {
-        // Load → change → save, so @UpdateDateColumn, @VersionColumn, listeners and subscribers behave as in the app.
-        const entity = await repo.findOne({ where: filter } as never);
-        if (!entity) throw new StudioError(`Row no longer exists in ${m.name}`);
-        await repo.save(this.apply(m, entity, u.changes));
-      });
-    }
-    return { rows: await Promise.all(ids.map((id) => this.reload(m, id))) };
+    return async (write: Write) => {
+      for (const [index, u] of updates.entries()) {
+        busy.at = { in: "updates", index };
+        const id = this.pkValue(m, u.row);
+        ids.push(id);
+        if (!Object.keys(u.changes).length) continue;
+        const filter = { [pk.databasePath]: id };
+        const text = `${shellCollection(m.tableName)}.updateOne(${shellStringify(filter)}, { $set: ${shellStringify(this.typed(m, u.changes))} })`;
+        await write(id, () => this.track(text, async () => {
+          // Load → change → save, so @UpdateDateColumn, @VersionColumn, listeners and subscribers behave as in the app.
+          const entity = await repo.findOne({ where: filter } as never);
+          if (!entity) throw new StudioError(`Row no longer exists in ${m.name}`);
+          await repo.save(this.apply(m, entity, u.changes));
+        }));
+      }
+      busy.at = undefined;
+      return this.readBack(m, ids);
+    };
   }
 
-  async delete(table: string, rows: Record<string, unknown>[]) {
-    const m = this.meta(table);
-    this.assertWritable(m);
+  /** The documents just saved, as they are now, in the order of `ids`. */
+  private async readBack(m: EntityMetadata, ids: unknown[]): Promise<Record<string, unknown>[]> {
+    const key = m.primaryColumns[0].databasePath;
+    const name = (id: unknown) => `${typeof id} ${String(id)}`;
+    const found = new Map<string, Doc>();
+    for (let i = 0; i < ids.length; i += 500) {
+      const filter = { [key]: { $in: ids.slice(i, i + 500) } };
+      const docs = await this.track(`${shellCollection(m.tableName)}.find(${shellStringify(filter)})`, () => this.collection(m).find(filter).toArray());
+      for (const doc of docs) found.set(name(doc[key]), doc);
+    }
+    const rows: Record<string, unknown>[] = [];
+    for (const id of ids) {
+      const doc = found.get(name(id));
+      rows.push(doc ? this.hydrate(m, doc) : await this.reload(m, id));
+    }
+    return rows;
+  }
+
+  private async deleteDocs(m: EntityMetadata, rows: Record<string, unknown>[], asLoaded: boolean) {
     const pk = m.primaryColumns[0];
+    const conflicts: string[] = [];
+    for (const row of asLoaded ? rows : []) {
+      const changed = changedColumns((await this.reload(m, this.pkValue(m, row))) as Record<string, unknown> | null, row);
+      if (changed) conflicts.push(`${describeKey({ [pk.databasePath]: row[pk.databasePath] })}${changed}`);
+    }
+    if (conflicts.length) throw notDeleted(m.name, conflicts);
     const filter = { [pk.databasePath]: { $in: rows.map((r) => this.pkValue(m, r)) } };
-    const res = await this.track(`${shellCollection(m.tableName)}.deleteMany(${shellStringify(filter)})`, () => this.collection(m).deleteMany(filter));
-    return { affected: res.deletedCount };
+    return async () => {
+      if (!rows.length) return 0;
+      const res = await this.track(`${shellCollection(m.tableName)}.deleteMany(${shellStringify(filter)})`, () => this.collection(m).deleteMany(filter));
+      return res.deletedCount;
+    };
   }
 
   /* ---------- query console (mongosh subset) ---------- */
@@ -736,7 +960,7 @@ export class MongoStudioAdapter {
       throw new StudioError((e as Error).message, sql);
     }
     if (!commands.length) throw new StudioError("Nothing to run. Try db.getCollectionNames()", sql);
-    let last: { rows: Doc[]; rowCount: number } = { rows: [], rowCount: 0 };
+    let last: { rows: Doc[]; rowCount: number; note?: string } = { rows: [], rowCount: 0 };
     for (const c of commands) {
       const text = sql.slice(c.from, c.to);
       try {
@@ -748,7 +972,7 @@ export class MongoStudioAdapter {
     return { ...last, durationMs: Date.now() - started };
   }
 
-  private async run(c: ShellCommand): Promise<{ rows: Doc[]; rowCount: number }> {
+  private async run(c: ShellCommand): Promise<{ rows: Doc[]; rowCount: number; note?: string }> {
     const db = this.db();
     const asRows = (v: unknown): Doc[] =>
       Array.isArray(v) ? v.map((x) => (x && typeof x === "object" && !Array.isArray(x) ? (x as Doc) : { value: x })) : v && typeof v === "object" ? [v as Doc] : [{ value: v }];
@@ -801,8 +1025,11 @@ export class MongoStudioAdapter {
       }
       // Never stream an unbounded collection into the browser.
       if (!limited) cursor = cursor.limit(MAX_RAW_ROWS + 1);
-      const docs = await cursor.toArray();
-      return { rows: docs.slice(0, limited ? undefined : MAX_RAW_ROWS), rowCount: docs.length };
+      const budget = new Budget();
+      const docs = await keep(cursor, budget);
+      if (budget.cut) return { rows: docs, rowCount: docs.length, note: `These are the first ${docs.length.toLocaleString("en-US")} documents: more would take too much memory` };
+      if (limited || docs.length <= MAX_RAW_ROWS) return { rows: docs, rowCount: docs.length };
+      return { rows: docs.slice(0, MAX_RAW_ROWS), rowCount: MAX_RAW_ROWS, note: `There are more than ${MAX_RAW_ROWS.toLocaleString("en-US")} documents: these are the first. Add .limit(n) to get others` };
     }
     const result = await (coll[c.method] as (...a: unknown[]) => Promise<unknown>).apply(coll, c.args);
     if (c.method === "indexes" || c.method === "listIndexes") {
@@ -829,7 +1056,7 @@ export class MongoStudioAdapter {
   sqlSchema() {
     const namespace: Record<string, string[]> = {};
     for (const m of this.dataSource.entityMetadatas) namespace[m.tableName] = m.columns.map((c) => c.databasePath);
-    return { dialect: "mongodb", namespace, entities: Object.fromEntries(this.dataSource.entityMetadatas.map((m) => [m.name, m.tableName])) };
+    return { dialect: "mongodb", namespace, entities: Object.fromEntries(this.dataSource.entityMetadatas.map((m) => [this.ids.of(m), m.tableName])) };
   }
 
   /** MongoDB commands have no SQL plan to show. */
@@ -845,12 +1072,13 @@ export class MongoStudioAdapter {
   async structure(entity: string): Promise<TableStructure> {
     const m = this.meta(entity);
     const base = { primaryKey: ["_id"], uniques: [], checks: [], exclusions: [] };
-    let list: { name?: string; key: Record<string, unknown>; unique?: boolean; partialFilterExpression?: unknown }[];
+    let list: { name?: string; key: Record<string, unknown>; unique?: boolean; partialFilterExpression?: unknown; weights?: Record<string, number>; expireAfterSeconds?: number }[];
     try {
       list = (await this.collection(m).indexes()) as unknown as typeof list;
     } catch (e) {
       // a collection that doesn't exist yet has no indexes
       if ((e as { codeName?: string }).codeName === "NamespaceNotFound") return { ...base, indexes: [], note: `The collection ${m.tableName} doesn't exist yet.` };
+      if ((e as { codeName?: string }).codeName === "CommandNotSupportedOnView") return { ...base, indexes: [], note: "A view has no indexes or constraints of its own." };
       throw new StudioError((e as Error).message);
     }
     const indexes = list
@@ -861,9 +1089,15 @@ export class MongoStudioAdapter {
         return {
           name: i.name ?? "",
           // ascending keys by name; others with their direction or type, as in mongosh
-          columns: Object.entries(i.key).map(([k, v]) => (v === 1 ? k : `${k} (${String(v)})`)),
+          columns: Object.entries(i.key).flatMap(([k, v]) => {
+            // a text index has names of its own for its fields, and lists them as its weights
+            if (k === "_ftsx") return [];
+            if (k === "_fts" && i.weights) return Object.keys(i.weights).map((name) => `${name} (text)`);
+            return v === 1 ? k : `${k} (${String(v)})`;
+          }),
           unique: !!i.unique,
           ...(kind ? { kind } : {}),
+          ...(typeof i.expireAfterSeconds === "number" ? { expireAfterSeconds: i.expireAfterSeconds } : {}),
           ...(i.partialFilterExpression ? { where: JSON.stringify(i.partialFilterExpression) } : {}),
         };
       })
