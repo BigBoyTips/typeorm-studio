@@ -406,6 +406,9 @@ SQL (or Query) view with one click.
   Studio rolls it back and says so.
   **Shift+Ctrl/⌘+Enter** runs the statement under the cursor and selects it,
   so in a file of several statements you can run one without selecting it.
+- **Stop** appears while a statement runs, and asks the database to cancel it
+  (PostgreSQL, MySQL, MariaDB, SQL Server). The rest of the script doesn't run;
+  what came before it stays, unless that is in a transaction, which is rolled back.
 - **Explain** shows how the database would run each statement (or each one in
   the selection) without running it: the plan as text on PostgreSQL, MySQL and
   SQL Server, as a tree on SQLite, and as a table on MariaDB.
@@ -688,7 +691,8 @@ times without a zone are then in that zone, and otherwise in the server's.
 | `delete` | `table, rows[] (pk), asLoaded?` | `{ affected }`. With `asLoaded: true`, `rows` hold the values as loaded, and nothing is deleted if one of them changed since (`EditConflict`). |
 | `save` | `table, rows[]?, existing?, updates[]?, deletes[]?, asLoaded?` | `{ inserted[], updated[], affected }`. New rows, edits and deletions (as in the three requests above) in one transaction, in this order: if one fails, nothing is saved. |
 | `rows-sql` | `table, rows[] (pk)` | `{ sql, rows }`: `INSERT` statements in the database's dialect (SQL databases only, at most 1,000 rows) |
-| `raw` | `sql`, `params?` (values for `:name` placeholders, bound by the driver) | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, durationMs, error }], error, note }` (`rows` and `rowCount` are the last statement's) |
+| `raw` | `sql`, `params?` (values for `:name` placeholders, bound by the driver), `runId?` (any text, with which `raw-cancel` can stop it) | `{ rows, rowCount, durationMs, results[{ statement, from, to, rows, rowCount, durationMs, error }], error, note }` (`rows` and `rowCount` are the last statement's) |
+| `raw-cancel` | `runId` | `{ cancelled }`. On PostgreSQL, MySQL, MariaDB and SQL Server the statement that runs is cancelled, elsewhere the ones after it don't run |
 | `count` | `tables?` | `{ [entity]: number }` |
 | `table-structure` | `table` | `{ primaryKey[], indexes[], uniques[], checks[], exclusions[], note? }`: read from the database catalog (MongoDB: the collection's indexes) |
 | `row-estimates` | none | `{ rows: { [entity]: number }, exact }`: from the catalog without scanning (PostgreSQL `reltuples`, InnoDB `TABLE_ROWS`, SQL Server partition rows, MongoDB `estimatedDocumentCount`); exact `COUNT(*)` on SQLite |

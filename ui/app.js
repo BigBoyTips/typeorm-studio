@@ -5908,8 +5908,17 @@
     $("#sql-results").classList.add("hidden");
     $("#sql-plan").classList.add("hidden");
     $("#sql-grid").classList.remove("hidden");
+    const runId = uid(), stop = $("#sql-stop");
+    // most are done before a button could be clicked
+    const slow = S.caps.sqlStop ? setTimeout(() => stop.classList.remove("hidden"), 400) : null;
+    stop.disabled = false;
+    stop.onclick = async () => {
+      stop.disabled = true;
+      $("#sql-status").textContent = "Stopping…";
+      await call("raw-cancel", { runId }).catch(() => undefined);
+    };
     try {
-      const r = await call("raw", params ? { sql, params } : { sql });
+      const r = await call("raw", { sql, runId, ...(params ? { params } : {}) });
       const remember = () => {
         const h = store.get(historyKey(), []).filter((q) => q !== sql);
         h.unshift(sql);
@@ -5948,8 +5957,11 @@
       const empty = $("#sql-empty");
       empty.classList.remove("hidden");
       empty.classList.add("error");
-      empty.replaceChildren(el("div", { class: "err-title" }, ico("err"), isMongo() ? "The command failed" : "The query failed"), el("pre", { class: "err-msg", text: e.message }));
+      if (e.message === "Stopped") empty.replaceChildren("Stopped. The statement didn't finish.");
+      else empty.replaceChildren(el("div", { class: "err-title" }, ico("err"), isMongo() ? "The command failed" : "The query failed"), el("pre", { class: "err-msg", text: e.message }));
     } finally {
+      clearTimeout(slow);
+      stop.classList.add("hidden");
       $("#sql-run").disabled = false;
     }
   }

@@ -4090,6 +4090,42 @@ const BASE = process.env.BASE || "http://127.0.0.1:5555/";
     }
   });
 
+  await step("SQL view: Stop appears while a statement takes long, and cancels it", async () => {
+    const tab = await browser.newPage();
+    try {
+      let running, asked;
+      // SQLite can't stop a statement: a database that can is played here
+      await tab.route("**/api", async (route) => {
+        const body = route.request().postDataJSON();
+        const answer = (json) => route.fulfill({ json });
+        if (body.procedure === "introspect") {
+          const json = await (await route.fetch()).json();
+          json.result.capabilities.sqlStop = true;
+          return answer(json);
+        }
+        if (body.procedure === "raw") return new Promise((done) => (running = { id: body.runId, stop: () => done(answer({ ok: false, error: { name: "StudioError", message: "Stopped" } })) }));
+        if (body.procedure !== "raw-cancel") return route.continue();
+        asked = body.runId;
+        await answer({ ok: true, result: { cancelled: true } });
+        running.stop();
+      });
+      await tab.goto(`${BASE}#view=sql`);
+      await tab.waitForSelector("#sql-editor .cm-content");
+      await tab.click("#sql-editor .cm-content");
+      await tab.keyboard.press("ControlOrMeta+a");
+      await tab.keyboard.type("SELECT 1");
+      await tab.keyboard.press("Escape");
+      assert(await tab.isHidden("#sql-stop"), "nothing to stop yet");
+      await tab.click("#sql-run");
+      await tab.click("#sql-stop");
+      await tab.waitForFunction(() => /^Stopped/.test(document.querySelector("#sql-empty").textContent));
+      assert(asked && asked === running.id, "the run that was started");
+      assert(await tab.isHidden("#sql-stop") && await tab.isEnabled("#sql-run"), "ready for the next one");
+    } finally {
+      await tab.close();
+    }
+  });
+
   await step("foreign keys of two columns: the link, the name on hover, the picker and sample rows go by the whole key", async () => {
     const repo = require("module").createRequire(`${process.cwd()}/package.json`);
     const { DataSource, EntitySchema } = repo("typeorm");

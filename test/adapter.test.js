@@ -5420,3 +5420,51 @@ test("database errors: what the server has beside its message, and nothing of th
     await own.destroy();
   }
 });
+
+test("a script is stopped while it runs, and its connection goes on for nobody", { skip: !["postgres", "mysql", "mariadb", "mssql"].includes(DB) }, async () => {
+  const own = await new DataSource({ ...CONNECTIONS[DB], entities: [] }).initialize();
+  const run = createStudioDispatcher(own);
+  const wait = { postgres: "SELECT pg_sleep(20)", mssql: "WAITFOR DELAY '00:00:20'" }[DB] ?? "SELECT COUNT(*) AS n, SUM(BENCHMARK(20000000, MD5(a.table_name))) AS b FROM information_schema.tables a"; // a SLEEP that MySQL stops ends without an error
+  const stopped = async (runId, sql) => {
+    const started = Date.now();
+    const answer = run({ procedure: "raw", sql, runId });
+    await new Promise((r) => setTimeout(r, 600));
+    assert.deepEqual((await run({ procedure: "raw-cancel", runId })).result, { cancelled: true });
+    const r = await answer;
+    assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
+    return r;
+  };
+  try {
+    assert.equal((await run({ procedure: "introspect" })).result.capabilities.sqlStop, true);
+    await own.query("DROP TABLE IF EXISTS studio_stop");
+    await own.query("CREATE TABLE studio_stop (id int PRIMARY KEY)");
+    const one = await stopped("one", wait);
+    assert.deepEqual([one.ok, one.error?.message], [false, "Stopped"]);
+    assert.equal(one.queries[0].sql, wait, "only what was asked for is listed");
+    const go = DB === "mssql" ? "\nGO\n" : ";\n";
+    const script = await stopped("two", ["INSERT INTO studio_stop VALUES (1)", wait, "INSERT INTO studio_stop VALUES (2)"].join(go));
+    assert.deepEqual(script.result.results.map((r) => r.error), [null, "Stopped"]);
+    assert.deepEqual(await own.query("SELECT id FROM studio_stop"), [{ id: 1 }], "what came before stays, and nothing after it ran");
+    // what the script left open is undone
+    const begin = DB === "mssql" ? "BEGIN TRANSACTION" : "START TRANSACTION";
+    await stopped("three", [begin, "INSERT INTO studio_stop VALUES (3)", wait].join(go));
+    assert.deepEqual(await own.query("SELECT id FROM studio_stop"), [{ id: 1 }]);
+    assert.deepEqual((await run({ procedure: "raw-cancel", runId: "one" })).result, { cancelled: false });
+    assert.equal(Number((await run({ procedure: "raw", sql: "SELECT 1 AS n", runId: "one" })).result.rows[0].n), 1);
+  } finally {
+    await own.query("DROP TABLE IF EXISTS studio_stop");
+    await own.destroy();
+  }
+  // a pool without a free connection can't pass the request on: the script ends by itself, and Studio doesn't hang
+  const busy = await new DataSource({ ...CONNECTIONS[DB], entities: [], ...(DB === "mssql" ? { pool: { max: 1 } } : { poolSize: 1 }) }).initialize();
+  try {
+    const slow = createStudioDispatcher(busy);
+    const answer = slow({ procedure: "raw", sql: { postgres: "SELECT pg_sleep(1)", mssql: "WAITFOR DELAY '00:00:01'" }[DB] ?? "SELECT SLEEP(1) AS n", runId: "x" });
+    await new Promise((r) => setTimeout(r, 300));
+    await slow({ procedure: "raw-cancel", runId: "x" });
+    await answer;
+    assert.equal(Number((await slow({ procedure: "raw", sql: "SELECT 1 AS n" })).result.rows[0].n), 1);
+  } finally {
+    await busy.destroy();
+  }
+});

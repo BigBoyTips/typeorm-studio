@@ -4,6 +4,7 @@ import { Brackets as OwnBrackets, Table as OwnTable, TableForeignKey as OwnTable
 import { connectionId, databaseName } from "./connection-id";
 import { inShare } from "./share";
 import { databaseMessage } from "./database-error";
+import { canceller, whenStopped } from "./stop";
 import { readIndexKeys, type IndexKeys } from "./index-keys";
 import type {
   TableStructure,
@@ -2908,13 +2909,14 @@ export class TypeormStudioAdapter {
    * pool clean. A single statement that fails throws; in a script, the results so far come back
    * with the failed statement's `error`, and nothing after it runs.
    * With `params`, `:name` placeholders are bound by the driver (see bindNamedParameters).
+   * Aborting `signal` cancels the statement that is running, as if it had failed, on databases that can (see canStop).
    */
-  async raw(sql: string, params?: Record<string, unknown>): Promise<RawResult> {
+  async raw(sql: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<RawResult> {
     const started = Date.now();
     const t = this.dataSource.options.type;
     // a missing value is reported before anything runs, not halfway through a script
     if (params) bindNamedParameters(sql, params, t);
-    if (t === "mssql") return this.mssqlRaw(sql, params);
+    if (t === "mssql") return this.mssqlRaw(sql, params, signal);
     // A MySQL routine's body holds statements of its own: without DELIMITER lines, such text goes as written.
     const parts = /mysql|mariadb/.test(t) && !hasDelimiter(sql) && definesRoutine(sql, t) ? [] : splitStatements(sql, t).filter((s) => hasCode(s.text, t));
     const statements = parts.length ? parts : [{ text: sql, from: 0, to: sql.length, leading: 0 }];
@@ -2925,18 +2927,21 @@ export class TypeormStudioAdapter {
     try {
       if (t === "oracle") close = await oracleSession(this.dataSource, runner);
       await runner.connect();
+      const cancel = signal ? await canceller(this.dataSource, runner) : null;
       for (const s of statements) {
         const t0 = Date.now();
         const base = { statement: s.text.trim(), from: s.from + s.leading, to: s.to };
         try {
           const [text, values] = params ? bindNamedParameters(s.text, params, t) : [s.text, []];
-          const sets = await runReadingColumns(this.dataSource, runner, text, values);
+          if (signal?.aborted) throw signal.reason;
+          const done = whenStopped(signal, () => cancel?.(text));
+          const sets = await runReadingColumns(this.dataSource, runner, text, values).finally(done);
           const durationMs = Date.now() - t0;
           // a MySQL procedure can answer with several results
           for (const r of sets) results.push({ ...base, ...r, durationMs, error: null });
         } catch (e) {
-          if (statements.length === 1) throw new StudioError(databaseMessage(e), sql);
-          results.push({ ...base, columns: [], rows: [], rowCount: 0, durationMs: Date.now() - t0, error: databaseMessage(e) });
+          if (statements.length === 1) throw signal?.aborted ? signal.reason : new StudioError(databaseMessage(e), sql);
+          results.push({ ...base, columns: [], rows: [], rowCount: 0, durationMs: Date.now() - t0, error: signal?.aborted ? signal.reason.message : databaseMessage(e) });
           break;
         }
       }
@@ -2963,7 +2968,7 @@ export class TypeormStudioAdapter {
    * SQL Server: the script's batches (`GO` lines end them), each with every result set. TypeORM's
    * query() returns only the first, and its pool may give each batch another connection.
    */
-  private async mssqlRaw(sql: string, params?: Record<string, unknown>): Promise<RawResult> {
+  private async mssqlRaw(sql: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<RawResult> {
     const started = Date.now();
     const found = splitBatches(sql);
     const batches = found.length ? found : [{ text: sql, from: 0, to: sql.length, leading: 0, times: 1 }];
@@ -2983,16 +2988,18 @@ export class TypeormStudioAdapter {
           request.arrayRowMode = true; // rows by position: two columns can have one name
           const [text, values] = params ? bindNamedParameters(b.text, params, "mssql") : [b.text, []];
           values.forEach((v, i) => request.input(String(i), v)); // @0, @1, …
-          const r = await (values.length ? request.query(text) : request.batch(text));
+          if (signal?.aborted) throw signal.reason;
+          const done = whenStopped(signal, () => request.cancel());
+          const r = await (values.length ? request.query(text) : request.batch(text)).finally(done);
           const durationMs = Date.now() - t0;
           logStudioOperation(b.text, durationMs, null);
           const sets = r.recordsets ?? [];
           if (sets.length) for (const set of sets) results.push({ ...base, ...mssqlTable(set, this.dataSource), durationMs, error: null });
           else results.push({ ...base, columns: [], rows: [], rowCount: (r.rowsAffected ?? []).reduce((n, x) => n + x, 0), durationMs, error: null });
         } catch (e) {
-          const message = mssqlMessage(e);
+          const message = signal?.aborted ? signal.reason.message : mssqlMessage(e);
           logStudioOperation(b.text, Date.now() - t0, message);
-          if (runs === 1) throw new StudioError(message, sql);
+          if (runs === 1) throw signal?.aborted ? signal.reason : new StudioError(message, sql);
           results.push({ ...base, columns: [], rows: [], rowCount: 0, durationMs: Date.now() - t0, error: message });
           break;
         }

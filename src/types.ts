@@ -420,7 +420,9 @@ export type StudioRequest = { timeZone?: string } & (
       procedure: "save";
       table: string;
     } & SaveDetails)
-  | { procedure: "raw"; sql: string; params?: Record<string, unknown> }
+  /** `runId`: a name of the caller's choice, with which `raw-cancel` can stop it while it runs. */
+  | { procedure: "raw"; sql: string; params?: Record<string, unknown>; runId?: string }
+  | { procedure: "raw-cancel"; runId: string }
   | { procedure: "sql-schema" }
   | { procedure: "table-ddl"; table: string }
   | { procedure: "sql-lint"; sql: string }

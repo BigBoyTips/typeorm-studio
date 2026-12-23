@@ -709,6 +709,8 @@ All notable changes to this project are listed here. The format follows
 - **Database errors say what helps:** on PostgreSQL also the detail and the hint, such as "Key (email)=(a@b.c) already exists."
   or "Perhaps you meant to reference the column …". Errors don't start with "Error: " or "SqliteError: " any more, and text
   too long for a SQL Server column is refused with its length and the column's, instead of a message about the protocol.
+- **A statement that takes too long can be stopped** in the SQL view: **Stop** appears while it runs, on PostgreSQL, MySQL,
+  MariaDB and SQL Server. Before, it went on, with one of the application's connections, even after the page was closed.
 
 ## [2.2.2] - 2026-12-20
 

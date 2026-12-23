@@ -1,4 +1,5 @@
 import { databaseMessage } from "./database-error";
+import { canStop } from "./stop";
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as http from "http";
@@ -183,18 +184,25 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
   const runs = new Map<string, AbortController>();
   const runTimeout = Math.max(0, Math.floor(Number(options.runTimeoutMs) || 0));
 
-  async function runObject(req: Extract<StudioRequest, { procedure: "db-object-run" }>) {
-    const runId = typeof req.runId === "string" && req.runId ? req.runId.slice(0, 100) : null;
+  /** Run what `cancelRun` can stop while it runs, if its caller gave it a name. */
+  async function stoppable<T>(id: unknown, timeout: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const runId = typeof id === "string" && id ? id.slice(0, 100) : null;
     if (runId && runs.has(runId)) throw new StudioError("A run with this id is already going");
     const controller = new AbortController();
     if (runId) runs.set(runId, controller);
-    const timer = runTimeout ? setTimeout(() => controller.abort(new StudioError(`Stopped after ${formatSeconds(runTimeout)}`)), runTimeout) : null;
+    const timer = timeout ? setTimeout(() => controller.abort(new StudioError(`Stopped after ${formatSeconds(timeout)}`)), timeout) : null;
     try {
-      return await runDbObject(dataSource, req.type, req.id, req.args, { rollback: req.rollback === true, signal: controller.signal });
+      return await work(controller.signal);
     } finally {
       if (timer) clearTimeout(timer);
       if (runId) runs.delete(runId);
     }
+  }
+
+  function cancelRun(runId: unknown, reason: string) {
+    const run = typeof runId === "string" ? runs.get(runId.slice(0, 100)) : undefined;
+    run?.abort(new StudioError(reason));
+    return { cancelled: !!run };
   }
 
   async function handle(req: StudioRequest): Promise<unknown> {
@@ -220,6 +228,8 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
           capabilities: {
             sqlEditor: !options.readOnly,
             sqlLint: !options.readOnly,
+            /** Stop a script of the SQL view while it runs (`raw-cancel`). */
+            sqlStop: !options.readOnly && canStop(dataSource),
             /** Explain in the SQL view: query plans, and whether Analyze (runs the statement, rolled back) is offered. */
             sqlExplain: !options.readOnly && !mongo && adapter.explainSupport() !== null,
             sqlExplainAnalyze: !options.readOnly && !mongo && adapter.explainSupport() === "analyze",
@@ -264,7 +274,9 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
       case "save":
         return adapter.save(req.table, req);
       case "raw":
-        return adapter.raw(req.sql, req.params);
+        return stoppable(req.runId, 0, (signal) => adapter.raw(req.sql, req.params, req.runId ? signal : undefined));
+      case "raw-cancel":
+        return cancelRun(req.runId, "Stopped");
       case "sql-schema":
         return adapter.sqlSchema();
       case "sql-explain":
@@ -295,13 +307,10 @@ export function createStudioDispatcher(dataSource: DataSource, options: StudioHa
         return saveDbObject(dataSource, req);
       case "db-object-run":
         assertDbObjects();
-        return runObject(req);
-      case "db-object-run-cancel": {
+        return stoppable(req.runId, runTimeout, (signal) => runDbObject(dataSource, req.type, req.id, req.args, { rollback: req.rollback === true, signal }));
+      case "db-object-run-cancel":
         assertDbObjects();
-        const run = typeof req.runId === "string" ? runs.get(req.runId) : undefined;
-        run?.abort(new StudioError("Cancelled"));
-        return { cancelled: !!run };
-      }
+        return cancelRun(req.runId, "Cancelled");
       case "db-object-call":
         assertDbObjects();
         return callDbObject(dataSource, req.type, req.id, req.args);
