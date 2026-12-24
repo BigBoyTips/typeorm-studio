@@ -22,7 +22,7 @@ logo are this project's own.
 
 ## Requirements
 
-- Node.js 20 or later. Bun and Deno work too (checked by hand with Bun 1.5 and Deno 2.9), in your application and
+- Node.js 24 or later. Bun and Deno work too (checked by hand with Bun 1.5 and Deno 2.9), in your application and
   as `bunx --bun typeorm-studio …` or `deno run -A npm:typeorm-studio …`
 - TypeORM 0.3.31 or newer, or TypeORM 1.x (a peer dependency: Studio uses your
   project's copy). Older 0.3 releases have known SQL-injection advisories.

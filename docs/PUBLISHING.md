@@ -74,7 +74,7 @@ add an email (`"Your Name <you@example.com> (https://…)"`) if you prefer.
 "prepublishOnly": "npm run build && npm test"
 ```
 
-The same checks run on GitHub for every push to `main` and every pull request (`.github/workflows/ci.yml`, on Node 20, 22 and 24). It installs with `pnpm install --frozen-lockfile`, so commit `pnpm-lock.yaml` whenever dependencies change.
+The same checks run on GitHub for every push to `main` and every pull request (`.github/workflows/ci.yml`, on Node 24 and 26). It installs with `pnpm install --frozen-lockfile`, so commit `pnpm-lock.yaml` whenever dependencies change.
 
 ---
 

@@ -195,6 +195,8 @@ All notable changes to this project are listed here. The format follows
 
 ### Changed
 
+- **Node.js 24 or later is required** (it was 20). Node 20 has reached its end
+  of life and Node 22 is in maintenance; CI now tests on Node 24 and 26.
 - Running a procedure or function returns at most 1,000 rows per result set and
   says which sets had more (`truncated`). Functions that return a table are asked
   for no more than that.

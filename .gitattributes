@@ -1,0 +1,3 @@
+# Check out text files with LF on every OS: the tests cut functions out of the
+# sources by matching "\n", and the package should ship the same bytes from anywhere.
+* text=auto eol=lf
