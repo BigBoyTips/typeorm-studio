@@ -99,7 +99,10 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-          registry-url: https://registry.npmjs.org
+          # No registry-url: with it, setup-node writes a placeholder token to .npmrc, and
+          # when the trusted-publishing exchange fails npm falls back to that token and the
+          # registry answers a misleading 404. Without it, the failure is an ENEEDAUTH error.
+          # npm publishes to registry.npmjs.org by default.
       - run: npm install -g npm@latest # trusted publishing needs npm 11.5.1 or later
       - run: pnpm install --frozen-lockfile
       - run: npm run typecheck
@@ -117,7 +120,10 @@ jobs:
           # Authenticates with npm trusted publishing (OIDC, via id-token: write):
           # no NPM_TOKEN secret is used. The trusted publisher on npmjs.com is
           # BigBoyTips/typeorm-studio, workflow publish.yml.
-          npm publish --provenance --access public --tag "$tag"
+          npm publish --provenance --access public --tag "$tag" || {
+            echo "::error::npm publish failed. If the error is ENEEDAUTH, E401 or E404, check the trusted publisher on npmjs.com (typeorm-studio → Settings): owner BigBoyTips, repository typeorm-studio, workflow publish.yml, no environment."
+            exit 1
+          }
 
   github-release:
     needs: [check, publish]
