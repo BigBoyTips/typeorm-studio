@@ -1,6 +1,6 @@
 {
   "name": "typeorm-studio",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Prisma-Studio-style data browser and editor for TypeORM",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
